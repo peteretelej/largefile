@@ -31,10 +31,10 @@ class TestSearchDirectoryWorkflows:
         result = search_directory(str(self.src_dir), "def ", include_pattern="*.py")
         assert result["total_matches"] > 0
         assert result["files_with_matches"] > 1
-        # The response byte budget caps real-tree searches before the full
-        # match count; truncation state must say so honestly
-        if result["truncated"]:
-            assert result["truncated_at"]
+        # The real src tree has enough matches that the response byte budget
+        # caps the walk before the full count; truncation state must say so
+        assert result["truncated"] is True
+        assert result["truncated_at"]
         files = [g["file"] for g in result["results"]]
         assert files, "expected at least one file group in results"
 

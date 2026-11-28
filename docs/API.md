@@ -45,10 +45,11 @@ def get_overview(
 - `binary_hint`: Hint about binary type (e.g., "image", "compressed") or `None`
 - `long_lines`: Object with detailed long line statistics
 - `outline`: Flat list of definitions via Tree-sitter (if supported), sorted by line number
-- `outline_status`: `"ok"` (semantic outline produced), `"parse_failed"` (the grammar failed to parse the file), or `"unsupported_language"` (no parser or heading extractor for this file type)
+- `outline_status`: `"ok"` (a semantic outline was produced - Tree-sitter parse and extraction, or the Markdown heading extractor), `"parse_failed"` (the semantic parse failed, e.g. the file has syntax errors, and a plain-text fallback outline was returned), or `"unsupported_language"` (no parser or heading extractor for this file type)
 - `search_hints`: Suggested search patterns for exploration
 - `warning` (binary files only): Message noting that text operations may not work correctly
 - `changed_symbols` (int, when `changed_lines` provided): Number of outline symbols that overlap with changed lines
+- `truncated` + `outline_truncated` (when present): The outline list hit the response byte budget and was cut short; `outline` reflects only the items returned
 
 For binary files the response returns early: `line_count` is 0, `encoding` is `None`, `outline` and `search_hints` are empty, and a `warning` key explains the detection.
 
@@ -225,7 +226,7 @@ def read_content(
 - `total_lines`: Total lines in file
 - `mode`: The mode used
 - `truncated`: True if more content exists beyond limit (lines mode), or if the response hit the byte budget
-- `next_offset`: Line to resume from when a byte budget truncated the response (lines and semantic modes)
+- `next_offset`: Line to resume from when a byte budget truncated the response (all modes)
 - `encoding_warning`: Present when the file had to be decoded with a fallback encoding (e.g. non-UTF-8 bytes); names the encoding used
 - `warnings`: Array of warnings about ignored parameters (if any)
 - Pattern match info (if pattern used): `pattern`, `match_line`, `similarity_score`
@@ -281,6 +282,7 @@ def read_enclosing(
 - `total_lines`: Total lines in file
 - `mode`: `"enclosing"` when a definition was found, `"context_window"` for the fallback
 - `enclosing_symbol`: Human-readable label of the enclosing definition (e.g. `"def process_data()"`, `"class UserModel"`), or `null` in fallback mode
+- `truncated` + `next_offset` (when present): The returned text hit the response byte budget and was cut short; `next_offset` is the line to resume from
 
 **Examples:**
 ```python
@@ -317,6 +319,8 @@ def edit_content(
 - `preview`: Dry-run mode - show the diff without applying changes (default: False, meaning changes are applied immediately)
 
 By default `edit_content` applies changes right away: it creates an automatic backup first, writes the file atomically, and returns the unified diff in the `preview` field so you can verify what changed (with `backup_created` set in the response). Pass `preview=true` for a dry run that shows the diff without touching the file.
+
+**Encoding preservation:** Edits write back in the file's detected encoding: a cp1252 file stays cp1252, CRLF line endings and UTF-16/UTF-8 BOMs are preserved, and no edit transcodes a file to UTF-8 behind your back. If the file contains bytes that no supported encoding can decode, the edit is refused with an error rather than silently rewriting those bytes as replacement characters (reads surface the same condition via `encoding_warning` fields). Backups are byte-exact copies, so `revert_edit` restores the original bytes exactly.
 
 **Validation:** Invalid input raises a tool error immediately: an empty `changes` array, more than `LARGEFILE_MAX_BATCH_CHANGES` (50) changes, or a change missing its `search` or `replace` field. A change with invalid content (empty `search`, `search` == `replace`, oversized text) fails that change and, since batches are all-or-nothing, errors the whole batch before anything is written.
 
@@ -391,15 +395,14 @@ for r in result["results"]:
 
 **Enhanced Error Messages:**
 
-When a change cannot be matched, the batch fails as a whole: nothing is written and the tool raises an MCP tool error. The error message reports the failure reason (`Pattern not found`) together with similar-pattern suggestions to help fix typos (in preview mode the same information is returned as a result dictionary instead of raising):
+When a change cannot be matched, the batch fails as a whole: nothing is written and the tool raises an MCP tool error. The error message summarizes the failure and lists per-change errors plus similar-pattern suggestions to help fix typos (in preview mode the same information is returned as a result dictionary instead of raising):
 ```python
 # Raises a tool error (isError=true) with a message like:
 #
-#   Edit failed: Change at index 0 failed: Pattern not found
-#   (searched: 'proces_data')
-#   Found 2 similar pattern(s). Use one as your search text.
-#     - line 42 (0.92): def process_data(
-#     - line 156 (0.85): def process_data_batch(
+#   Edit failed: Batch edit failed: 1 of 2 changes failed; no changes were written.
+#   - change 0: Pattern not found
+#     similar at line 1 (91% match): def process_data():
+#     similar at line 4 (78% match): def process_data_batch():
 #
 #   Suggestion: Check that the search text exists in the file
 ```

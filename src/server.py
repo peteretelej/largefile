@@ -50,8 +50,9 @@ def get_overview(
     long line stats, section headings, and suggested search patterns. For code
     files, uses Tree-sitter to extract functions, classes, and structure;
     Markdown files get ATX headings. The response includes outline_status:
-    "ok" (outline produced), "unsupported_language" (no parser/extractor for
-    the extension), or "parse_failed" (grammar error). Does NOT return file
+    "ok" (semantic outline produced), "unsupported_language" (no parser/
+    extractor for the extension), or "parse_failed" (semantic parse failed;
+    a plain-text fallback outline is returned). Does NOT return file
     content - use read_content or search_content for that.
     """
     return tools.get_overview(absolute_file_path, changed_lines=changed_lines)  # type: ignore[no-any-return]

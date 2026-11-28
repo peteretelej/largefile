@@ -668,16 +668,42 @@ def read_head(file_path: str, num_lines: int) -> dict:
     return result
 
 
-def write_file_content(file_path: str, content: str) -> None:
-    """Write content to file atomically using temp file + rename with auto-detected encoding."""
+def bom_write_encoding(file_path: str) -> str | None:
+    """Return a BOM-emitting codec when the file starts with a known BOM.
+
+    The encoding reported by the read path would silently drop the BOM on
+    write-back (a utf-8-sig file reads back as plain "utf-8"); these codecs
+    emit the BOM again. UTF-16/UTF-32 emission uses platform byte order.
+    """
+    sample = _read_bytes_sample(file_path, 4)
+    if sample.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
+    if sample.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return "utf-32"
+    if sample.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    return None
+
+
+def write_file_content(
+    file_path: str, content: str, encoding: str | None = None
+) -> None:
+    """Write content to file atomically using temp file + rename.
+
+    With encoding=None the encoding is auto-detected from the existing file
+    (utf-8 for new files). Pass encoding explicitly to control the encode
+    step; the edit path threads the read's encoding through here so a file
+    is written back in its own encoding.
+    """
     canonical_path = normalize_path(file_path)
     parent_dir = os.path.dirname(canonical_path) or "."
 
-    # Detect encoding from existing file, or default to utf-8 for new files
-    if os.path.exists(canonical_path):
-        encoding = detect_file_encoding(canonical_path)
-    else:
-        encoding = "utf-8"
+    if encoding is None:
+        # Detect encoding from existing file, or default to utf-8 for new files
+        if os.path.exists(canonical_path):
+            encoding = detect_file_encoding(canonical_path)
+        else:
+            encoding = "utf-8"
 
     temp_path: str | None = None
     try:
@@ -876,6 +902,10 @@ def create_backup(file_path: str) -> BackupInfo:
     - path_hash: first 8 chars of MD5(absolute_path) - prevents collisions
     - timestamp: Unix epoch nanoseconds, strictly increasing per process
 
+    The backup is a byte-exact copy (temp+rename, no decode/re-encode), so
+    reverting reproduces the file's exact bytes including line endings and
+    original encoding.
+
     Args:
         file_path: Path to the file to backup.
 
@@ -889,10 +919,15 @@ def create_backup(file_path: str) -> BackupInfo:
 
     backup_name = get_backup_filename(canonical_path)
     backup_path = backup_dir / backup_name
+    # The ns timestamp is only unique within this process; if another
+    # process already wrote a backup at this name, bump until unused so
+    # os.replace cannot silently overwrite it
+    while backup_path.exists():
+        backup_name = get_backup_filename(canonical_path)
+        backup_path = backup_dir / backup_name
 
     try:
-        content = read_file_content(canonical_path)
-        write_file_content(str(backup_path), content)
+        atomic_copy_file(canonical_path, str(backup_path))
 
         # Cleanup old backups
         cleanup_old_backups(canonical_path)

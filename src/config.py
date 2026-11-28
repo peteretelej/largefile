@@ -13,7 +13,6 @@ class Config:
     truncate_length: int = int(os.getenv("LARGEFILE_TRUNCATE_LENGTH", "500"))
 
     fuzzy_threshold: float = float(os.getenv("LARGEFILE_FUZZY_THRESHOLD", "0.8"))
-    max_search_results: int = int(os.getenv("LARGEFILE_MAX_SEARCH_RESULTS", "20"))
     context_lines: int = int(os.getenv("LARGEFILE_CONTEXT_LINES", "2"))
 
     similar_match_limit: int = int(os.getenv("LARGEFILE_SIMILAR_MATCH_LIMIT", "3"))
@@ -33,7 +32,7 @@ class Config:
     enable_tree_sitter: bool = (
         os.getenv("LARGEFILE_ENABLE_TREE_SITTER", "true").lower() == "true"
     )
-    search_timeout: int = int(os.getenv("LARGEFILE_SEARCH_TIMEOUT", "5"))
+    search_timeout: int = max(1, int(os.getenv("LARGEFILE_SEARCH_TIMEOUT", "5")))
 
     max_output_bytes: int = int(os.getenv("LARGEFILE_MAX_OUTPUT_BYTES", "16000"))
 

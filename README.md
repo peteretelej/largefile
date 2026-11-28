@@ -140,6 +140,7 @@ Environment variables for tuning (see the [Configuration Guide](docs/configurati
 LARGEFILE_MEMORY_THRESHOLD_MB=50      # RAM loading limit
 LARGEFILE_MMAP_THRESHOLD_MB=500       # Memory mapping limit
 LARGEFILE_FUZZY_THRESHOLD=0.8         # Match sensitivity (0.0-1.0)
+LARGEFILE_MAX_OUTPUT_BYTES=16000      # Response byte budget per tool call
 LARGEFILE_BACKUP_DIR=~/.largefile/backups
 LARGEFILE_MAX_BACKUPS=10              # Backups kept per file
 LARGEFILE_SEARCH_TIMEOUT=5            # Regex search time budget (seconds)

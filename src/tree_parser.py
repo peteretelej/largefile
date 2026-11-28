@@ -310,10 +310,36 @@ def outline_supported(file_path: str) -> bool:
 _ATX_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 
 
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def _fence_char(stripped: str) -> str | None:
+    """Return the fence character if the line opens/closes a code fence."""
+    match = _FENCE_RE.match(stripped)
+    if match:
+        return match.group(1)[0]
+    return None
+
+
 def generate_markdown_outline(file_path: str, content: str) -> list[OutlineItem]:
-    """Build an outline from ATX headings (``#`` to ``######``) with line numbers."""
+    """Build an outline from ATX headings (``#`` to ``######``) with line numbers.
+
+    Lines inside fenced code blocks (``` or ~~~) are skipped so commented-out
+    or example ``#`` text is not mistaken for headings.
+    """
     outline_items: list[OutlineItem] = []
+    open_fence: str | None = None
     for line_number, line in enumerate(content.splitlines(), 1):
+        stripped = line.strip()
+        fence = _fence_char(stripped)
+        if open_fence:
+            # Only a fence of the same character closes the block
+            if fence == open_fence:
+                open_fence = None
+            continue
+        if fence:
+            open_fence = fence
+            continue
         match = _ATX_HEADING_RE.match(line)
         if not match:
             continue
@@ -332,16 +358,37 @@ def generate_markdown_outline(file_path: str, content: str) -> list[OutlineItem]
     return outline_items
 
 
-def generate_outline(file_path: str, content: str) -> list[OutlineItem]:
-    """Generate a flat outline of definitions from AST."""
-    if Path(file_path).suffix.lower() in MARKDOWN_EXTENSIONS:
-        return generate_markdown_outline(file_path, content)
+def generate_outline(file_path: str, content: str) -> tuple[list[OutlineItem], str]:
+    """Generate a flat outline of definitions from AST.
 
-    tree = parse_file_content(file_path, content)
+    Returns (items, status) where status is "semantic" (a clean tree-sitter
+    parse plus extraction, or the Markdown heading extractor, produced the
+    outline), "text_fallback" (the semantic parse failed - errored, or
+    finished with syntax errors - and generate_simple_outline produced the
+    outline), or "empty" (the semantic path failed and the text fallback
+    found nothing).
+    """
+    if Path(file_path).suffix.lower() in MARKDOWN_EXTENSIONS:
+        return generate_markdown_outline(file_path, content), "semantic"
+
+    def _fallback() -> tuple[list[OutlineItem], str]:
+        items = generate_simple_outline(file_path, content)
+        return (items, "text_fallback" if items else "empty")
+
+    try:
+        tree = parse_file_content(file_path, content)
+    except Exception:
+        return _fallback()
 
     if not tree:
         # Fall back to simple text-based outline
-        return generate_simple_outline(file_path, content)
+        return _fallback()
+
+    # A parse that finished with ERROR/MISSING nodes did not cleanly
+    # succeed: any outline items come from error recovery, so treat it as
+    # a parse failure and return the plain-text fallback
+    if tree.root_node.has_error:
+        return _fallback()
 
     try:
         outline_items: list[OutlineItem] = []
@@ -351,11 +398,11 @@ def generate_outline(file_path: str, content: str) -> list[OutlineItem]:
         extract_outline_items(root_node, outline_items, 0, file_path)
 
         # Return flat list sorted by line number
-        return _flatten_outline_items(outline_items)
+        return _flatten_outline_items(outline_items), "semantic"
 
     except Exception:
         # Fall back to simple outline on any error
-        return generate_simple_outline(file_path, content)
+        return _fallback()
 
 
 def extract_outline_items(

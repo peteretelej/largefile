@@ -44,6 +44,17 @@ LARGEFILE_TRUNCATE_LENGTH=500
 - Original file content is never modified
 - Full content available via `read_content` tool
 
+### Response Byte Budget
+
+Cap how much data the search and read tools may return:
+
+```bash
+# Response byte budget for search/read tools (default: 16000)
+LARGEFILE_MAX_OUTPUT_BYTES=16000
+```
+
+When a response would exceed this budget, results stop early and `truncated` is set (plus `next_offset` where the read can be resumed). The budget applies to `search_content` results, `read_content` windows, `get_overview` outlines, `read_enclosing` output, and `search_directory` per-file results.
+
 ## Search Configuration
 
 ### Fuzzy Matching
@@ -69,7 +80,7 @@ LARGEFILE_FUZZY_THRESHOLD=0.8
 LARGEFILE_SEARCH_TIMEOUT=5
 ```
 
-Regex searches are bounded by this budget so pathological patterns cannot hang a session. When the budget is exhausted, the search stops and reports truncation.
+Regex searches are bounded by this budget so pathological patterns cannot hang a session. The interrupting timer is available on POSIX platforms on the main thread (how the MCP server dispatches tools); in other embedders - worker threads or Windows - the budget is best-effort, checked between lines. When the budget is exhausted the search raises an error (`Search timed out after Ns ...`); it does not return a truncation flag. Values below 1 are clamped to 1.
 
 ### Performance Settings
 

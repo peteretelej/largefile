@@ -28,6 +28,7 @@ from .data_models import (
 from .editor import batch_edit_content
 from .exceptions import EditError, FileAccessError, SearchError, TreeSitterError
 from .file_access import (
+    _split_lines,
     atomic_copy_file,
     create_backup,
     get_file_info,
@@ -130,21 +131,26 @@ def _fit_lines_to_budget(
 
 
 def _apply_budget_to_window(result: dict) -> None:
-    """Apply the output byte budget to a tail/head read window in place."""
+    """Apply the output byte budget to a tail/head read window in place.
+
+    Lines are split on \\n only (true file line numbers) and when the budget
+    cuts the window, lines_returned and end_line are recomputed from the
+    fitted content so they cannot contradict it.
+    """
     content = result.get("content", "")
     if not content:
         return
     start_line = result.get("start_line", 1)
-    entries = [
-        (start_line + i, line)
-        for i, line in enumerate(content.splitlines(keepends=True))
-    ]
+    entries = [(start_line + i, line) for i, line in enumerate(_split_lines(content))]
     fitted, truncated, next_offset = _fit_lines_to_budget(
         entries, config.max_output_bytes
     )
     if truncated:
         result["content"] = fitted
         result["truncated"] = True
+        fitted_count = len(_split_lines(fitted))
+        result["lines_returned"] = fitted_count
+        result["end_line"] = start_line + fitted_count - 1
         total_lines = result.get("total_lines")
         if next_offset is not None and (total_lines is None or next_offset <= total_lines):
             result["next_offset"] = next_offset
@@ -244,14 +250,19 @@ def get_overview(
 
     # Use tree-sitter for outline generation if available
     try:
-        outline = generate_outline(canonical_path, content)
-        outline_status = "ok"
+        outline, outline_generation = generate_outline(canonical_path, content)
     except Exception:
         # Fall back to simple outline
-        outline = []
-        outline_status = "parse_failed"
+        outline, outline_generation = [], "text_fallback"
     if not outline_supported(canonical_path):
         outline_status = "unsupported_language"
+    elif outline_generation == "semantic":
+        # Semantic parse/extraction and the Markdown heading extractor both
+        # produce the file's native outline
+        outline_status = "ok"
+    else:
+        # Text fallback (possibly empty): the semantic parse failed
+        outline_status = "parse_failed"
 
     # Mark changed symbols if changed_lines provided
     changed_count = 0
@@ -293,6 +304,20 @@ def get_overview(
         else:
             changed_fields["changed_symbols"] = changed_count
 
+    # Cap the serialized outline at the response byte budget so files with
+    # thousands of symbols cannot flood the caller's context
+    outline_entries: list[dict] = []
+    outline_truncated = False
+    outline_bytes = 0
+    for item in overview.outline:
+        entry = _serialize_outline_item(item, include_changes=changed_lines is not None)
+        entry_size = _payload_size_bytes(entry)
+        if outline_entries and outline_bytes + entry_size > config.max_output_bytes:
+            outline_truncated = True
+            break
+        outline_entries.append(entry)
+        outline_bytes += entry_size
+
     response: dict = {
         "line_count": overview.line_count,
         "file_size": overview.file_size,
@@ -305,14 +330,14 @@ def get_overview(
             "max_length": overview.long_lines.max_length,
             "threshold": overview.long_lines.threshold,
         },
-        "outline": [
-            _serialize_outline_item(item, include_changes=changed_lines is not None)
-            for item in overview.outline
-        ],
+        "outline": outline_entries,
         "outline_status": outline_status,
         "search_hints": overview.search_hints,
         **changed_fields,
     }
+    if outline_truncated:
+        response["truncated"] = True
+        response["outline_truncated"] = True
     if encoding_warning:
         response["encoding_warning"] = encoding_warning
     return response
@@ -557,7 +582,7 @@ def read_content(
             result["warnings"] = warnings
         return result
 
-    lines = read_file_lines(canonical_path)
+    lines, _encoding, encoding_warning = read_file_lines_with_info(canonical_path)
     file_content = "".join(lines)
     total_lines = len(lines)
 
@@ -588,14 +613,11 @@ def read_content(
                 canonical_path, file_content, start_line
             )
             entries = [
-                (sem_start + i, line + "\n")
-                for i, line in enumerate(chunk_content.splitlines())
+                (sem_start + i, line) for i, line in enumerate(_split_lines(chunk_content))
             ]
             fitted, budget_truncated, next_offset = _fit_lines_to_budget(
                 entries, config.max_output_bytes
             )
-            if budget_truncated and fitted.endswith("\n"):
-                fitted = fitted[:-1]
             result = {
                 "content": fitted,
                 "start_line": sem_start,
@@ -607,8 +629,13 @@ def read_content(
             }
             if budget_truncated:
                 result["truncated"] = True
+                fitted_count = len(_split_lines(fitted))
+                result["lines_returned"] = fitted_count
+                result["end_line"] = sem_start + fitted_count - 1
                 if next_offset is not None and next_offset <= total_lines:
                     result["next_offset"] = next_offset
+            if encoding_warning:
+                result["encoding_warning"] = encoding_warning
             if warnings:
                 result["warnings"] = warnings
             return result
@@ -642,6 +669,8 @@ def read_content(
     }
     if budget_truncated and next_offset is not None:
         result["next_offset"] = next_offset
+    if encoding_warning:
+        result["encoding_warning"] = encoding_warning
     if warnings:
         result["warnings"] = warnings
     return result
@@ -692,7 +721,7 @@ def read_enclosing(
 
     if result is not None:
         content_text, start_line, end_line, symbol_label = result
-        return {
+        response = {
             "content": content_text,
             "start_line": start_line,
             "end_line": end_line,
@@ -701,6 +730,8 @@ def read_enclosing(
             "mode": "enclosing",
             "enclosing_symbol": symbol_label,
         }
+        _apply_budget_to_window(response)
+        return response
 
     # Fallback: centered context window
     start = max(1, line - context_lines // 2)
@@ -709,7 +740,7 @@ def read_enclosing(
     if end - start + 1 < context_lines:
         start = max(1, end - context_lines + 1)
     content_text = "".join(lines[start - 1 : end])
-    return {
+    response = {
         "content": content_text,
         "start_line": start,
         "end_line": end,
@@ -718,6 +749,8 @@ def read_enclosing(
         "mode": "context_window",
         "enclosing_symbol": None,
     }
+    _apply_budget_to_window(response)
+    return response
 
 
 def _change_result_to_dict(r: ChangeResult) -> dict:

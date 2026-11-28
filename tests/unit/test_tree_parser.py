@@ -102,7 +102,7 @@ def function_two():
 
         # Generate outline - should not crash even with tree-sitter issues
         try:
-            outline = generate_outline("test.py", python_content)
+            outline, _status = generate_outline("test.py", python_content)
             # Should always return a list (may be empty)
             assert isinstance(outline, list)
         except Exception:
@@ -112,7 +112,7 @@ def function_two():
 
         # Test with empty content - should not crash
         try:
-            empty_outline = generate_outline("test.py", "")
+            empty_outline, _status = generate_outline("test.py", "")
             assert isinstance(empty_outline, list)
             assert len(empty_outline) == 0
         except Exception:
@@ -121,7 +121,7 @@ def function_two():
 
         # Test with non-Python file
         try:
-            js_outline = generate_outline("test.js", "function test() { return 42; }")
+            js_outline, _status = generate_outline("test.js", "function test() { return 42; }")
             assert isinstance(js_outline, list)
         except Exception:
             # Tree-sitter compatibility issues are acceptable
@@ -338,13 +338,13 @@ class TestJavaSupport:
     def test_java_outline_from_snippet(self):
         """generate_outline returns a list for Java snippet (no crash)."""
         java_content = "public class Hello {\n    public void greet() {}\n}\n"
-        outline = generate_outline("Hello.java", java_content)
+        outline, _status = generate_outline("Hello.java", java_content)
         assert isinstance(outline, list)
 
     def test_java_outline_contains_class(self):
         """generate_outline extracts class when tree-sitter parses Java."""
         java_content = "public class Hello {\n    public void greet() {}\n}\n"
-        outline = generate_outline("Hello.java", java_content)
+        outline, _status = generate_outline("Hello.java", java_content)
         if outline:  # only assert if tree-sitter parsed successfully
             types = [item.type for item in outline]
             assert "class" in types
@@ -471,7 +471,7 @@ class TestJavaSupport:
             "    public int subtract(int a, int b) { return a - b; }\n"
             "}\n"
         )
-        outline = generate_outline("Calculator.java", java_content)
+        outline, _status = generate_outline("Calculator.java", java_content)
         assert isinstance(outline, list)
         if any(item.type == "class" for item in outline):
             # When tree-sitter is active, methods must also be in the flat list

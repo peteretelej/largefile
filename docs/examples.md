@@ -355,7 +355,7 @@ if recent_errors:
 # AI configures for minimal memory usage
 import os
 os.environ["LARGEFILE_MEMORY_THRESHOLD_MB"] = "10"    # Conservative memory
-os.environ["LARGEFILE_MAX_SEARCH_RESULTS"] = "5"      # Limit results
+os.environ["LARGEFILE_MAX_OUTPUT_BYTES"] = "8000"     # Smaller responses
 
 # AI processes file in chunks
 large_file = "/path/to/large_dataset.csv"

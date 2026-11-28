@@ -79,7 +79,7 @@ def function_two():
     return 42
 """
 
-        outline = generate_outline("test.py", content)
+        outline, _status = generate_outline("test.py", content)
 
         # Should generate detailed outline
         assert len(outline) > 0, "Should generate outline items"
@@ -161,7 +161,7 @@ def main():
         assert tree is not None
 
         # Generate outline with detailed information
-        outline = generate_outline("calculator.py", content)
+        outline, _status = generate_outline("calculator.py", content)
 
         # Should have hierarchical structure
         class_items = [item for item in outline if item.type == "class"]
