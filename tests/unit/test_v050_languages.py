@@ -377,3 +377,232 @@ class TestCppSupport:
         broken.write_text("class Broken {\n  int method(:\n};\n")
         result = get_overview(str(broken))
         assert result["outline_status"] == "parse_failed"
+
+
+class TestRubySupport:
+    """Ruby (`.rb`) semantic navigation via tree-sitter-ruby."""
+
+    FIXTURE = _TEST_DATA_DIR / "ruby" / "task-runner.rb"
+
+    def test_extension_registered(self):
+        assert SUPPORTED_LANGUAGES[".rb"] == "ruby"
+
+    def test_outline_supported(self):
+        assert outline_supported(str(self.FIXTURE))
+
+    def test_parser_loads_and_parses_cleanly(self):
+        parser = get_language_parser(".rb")
+        assert parser is not None
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert tree is not None
+        assert not tree.root_node.has_error
+
+    def test_outline_definitions_and_line_numbers(self):
+        items, status = generate_outline(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert status == "semantic"
+        found = {(item.name, item.line_number) for item in items}
+        expected = [
+            ("module Jobs", 3),
+            ("class TaskRunner", 4),
+            ("def initialize", 7),
+            ("def add", 11),
+            ("def self.merge", 15),
+        ]
+        for name, line in expected:
+            assert (name, line) in found, (
+                f"missing outline item {name!r} at line {line}"
+            )
+
+    def test_enclosing_method_returns_method_then_class(self):
+        result = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 12
+        )
+        assert result is not None
+        _, start, end, label = result
+        assert "def add" in label
+        assert start == 11
+        assert end == 13
+
+        parent = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 12, depth=2
+        )
+        assert parent is not None
+        assert "class TaskRunner" in parent[3]
+
+    def test_enclosing_singleton_method(self):
+        result = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 17
+        )
+        assert result is not None
+        _, start, end, label = result
+        assert "def self.merge" in label
+        assert start == 15
+        assert end == 20
+
+    def test_semantic_context_agrees_with_outline(self):
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        context = extract_semantic_context(tree, 12)
+        assert "def add" in context
+        assert "class TaskRunner" in context
+        assert "module Jobs" in context
+
+    def test_broken_syntax_reports_parse_failed(self, tmp_path: Path):
+        broken = tmp_path / "broken.rb"
+        broken.write_text("def broken(:\n  1\nend\n")
+        result = get_overview(str(broken))
+        assert result["outline_status"] == "parse_failed"
+
+
+class TestPhpSupport:
+    """PHP (`.php`) semantic navigation via tree-sitter-php."""
+
+    FIXTURE = _TEST_DATA_DIR / "php" / "order-repository.php"
+
+    def test_extension_registered(self):
+        assert SUPPORTED_LANGUAGES[".php"] == "php"
+
+    def test_outline_supported(self):
+        assert outline_supported(str(self.FIXTURE))
+
+    def test_parser_loads_and_parses_cleanly(self):
+        parser = get_language_parser(".php")
+        assert parser is not None
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert tree is not None
+        assert not tree.root_node.has_error
+
+    def test_outline_definitions_and_line_numbers(self):
+        items, status = generate_outline(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert status == "semantic"
+        found = {(item.name, item.line_number) for item in items}
+        expected = [
+            ("interface OrderSource", 5),
+            ("  all()", 7),
+            ("trait Timestamped", 10),
+            ("  stamp()", 12),
+            ("class OrderRepository", 18),
+            ("property $orders", 22),
+            ("  add()", 24),
+            ("  all()", 29),
+            ("function make_repository()", 35),
+        ]
+        for name, line in expected:
+            assert (name, line) in found, (
+                f"missing outline item {name!r} at line {line}"
+            )
+
+    def test_enclosing_method_returns_method_then_class(self):
+        result = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 26
+        )
+        assert result is not None
+        _, start, end, label = result
+        assert "add()" in label
+        assert start == 24
+        assert end == 27
+
+        parent = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 26, depth=2
+        )
+        assert parent is not None
+        assert "class OrderRepository" in parent[3]
+
+    def test_enclosing_top_level_function(self):
+        result = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 37
+        )
+        assert result is not None
+        _, start, end, label = result
+        assert "function make_repository()" in label
+        assert start == 35
+        assert end == 38
+
+    def test_semantic_context_agrees_with_outline(self):
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        context = extract_semantic_context(tree, 26)
+        assert "method add()" in context
+        assert "class OrderRepository" in context
+
+    def test_broken_syntax_reports_parse_failed(self, tmp_path: Path):
+        broken = tmp_path / "broken.php"
+        broken.write_text("<?php\nclass Broken {\n    function broken(:\n")
+        result = get_overview(str(broken))
+        assert result["outline_status"] == "parse_failed"
+
+
+class TestKotlinSupport:
+    """Kotlin (`.kt`/`.kts`) semantic navigation via tree-sitter-kotlin."""
+
+    FIXTURE = _TEST_DATA_DIR / "kotlin" / "shape-utils.kt"
+
+    def test_extensions_registered(self):
+        assert SUPPORTED_LANGUAGES[".kt"] == "kotlin"
+        assert SUPPORTED_LANGUAGES[".kts"] == "kotlin"
+
+    def test_outline_supported(self):
+        assert outline_supported(str(self.FIXTURE))
+
+    def test_parser_loads_and_parses_cleanly(self):
+        parser = get_language_parser(".kt")
+        assert parser is not None
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert tree is not None
+        assert not tree.root_node.has_error
+
+    def test_outline_definitions_and_line_numbers(self):
+        items, status = generate_outline(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert status == "semantic"
+        found = {(item.name, item.line_number, item.type) for item in items}
+        expected = [
+            # The grammar has no interface_declaration: interfaces are
+            # class_declaration nodes with an interface keyword child
+            ("interface Surface", 3, "interface"),
+            ("fun area()", 4, "function"),
+            ("class Rect", 7, "class"),
+            ("fun area()", 8, "function"),
+            ("object Registry", 11, "object"),
+            ("class Kind", 15, "class"),
+            ("fun describe()", 17, "function"),
+        ]
+        for name, line, item_type in expected:
+            entry = (name, line, item_type)
+            assert entry in found, f"missing outline item {name!r} at line {line}"
+
+    def test_enclosing_interface_function_returns_interface_at_depth2(self):
+        # Line 4 is the fun area() signature inside the interface body
+        result = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 4
+        )
+        assert result is not None
+        _, start, end, label = result
+        assert "fun area()" in label
+        assert start == 4
+
+        parent = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 4, depth=2
+        )
+        assert parent is not None
+        assert "interface Surface" in parent[3]
+
+    def test_enclosing_function_returns_function(self):
+        result = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 18
+        )
+        assert result is not None
+        text, start, end, label = result
+        assert "fun describe()" in label
+        assert start == 17
+        assert end == 19
+        assert "surface.area()" in text
+
+    def test_semantic_context_agrees_with_outline(self):
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        context = extract_semantic_context(tree, 8)
+        assert "function area()" in context
+        assert "class Rect" in context
+
+    def test_broken_syntax_reports_parse_failed(self, tmp_path: Path):
+        broken = tmp_path / "broken.kt"
+        broken.write_text("fun broken(:\n")
+        result = get_overview(str(broken))
+        assert result["outline_status"] == "parse_failed"

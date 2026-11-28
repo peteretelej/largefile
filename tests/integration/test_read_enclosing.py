@@ -91,3 +91,27 @@ class TestReadEnclosingLanguages:
         assert result["mode"] == "enclosing"
         assert "greet()" in result["enclosing_symbol"]
         assert result["start_line"] <= 11 <= result["end_line"]
+
+    def test_enclosing_read_on_ruby_method(self):
+        ruby_file = self.test_data_dir / "ruby" / "task-runner.rb"
+        # Line 12 is inside the add method body
+        result = read_enclosing(str(ruby_file), line=12)
+        assert result["mode"] == "enclosing"
+        assert "def add" in result["enclosing_symbol"]
+        assert result["start_line"] <= 12 <= result["end_line"]
+
+    def test_enclosing_read_on_php_method(self):
+        php_file = self.test_data_dir / "php" / "order-repository.php"
+        # Line 26 is inside the add() method body
+        result = read_enclosing(str(php_file), line=26)
+        assert result["mode"] == "enclosing"
+        assert "add()" in result["enclosing_symbol"]
+        assert result["start_line"] <= 26 <= result["end_line"]
+
+    def test_enclosing_read_on_kotlin_function(self):
+        kotlin_file = self.test_data_dir / "kotlin" / "shape-utils.kt"
+        # Line 18 is inside the describe() function body
+        result = read_enclosing(str(kotlin_file), line=18)
+        assert result["mode"] == "enclosing"
+        assert "fun describe()" in result["enclosing_symbol"]
+        assert result["start_line"] <= 18 <= result["end_line"]

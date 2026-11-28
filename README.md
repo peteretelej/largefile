@@ -7,7 +7,7 @@ Navigate, search, and edit large codebases, logs, and data files that exceed AI 
 ## Why Largefile?
 
 - **Go beyond context limits** - Read, search, and edit files too large to fit in AI context windows
-- **Semantic code navigation** - Tree-sitter extracts functions/classes for Python, JS/TS, Rust, Go, Java, C#, PowerShell, Bash, C/C++
+- **Semantic code navigation** - Tree-sitter extracts functions/classes for Python, JS/TS, Rust, Go, Java, C#, PowerShell, Bash, C/C++, Ruby, PHP, Kotlin
 - **Fewer LLM errors** - Search/replace editing eliminates line number mistakes common with line-based edits
 - **Smart search** - Fuzzy matching, regex, case-insensitive, inverted, and count-only modes
 - **No size limits** - Handles multi-GB files via tiered memory strategy (RAM → mmap → streaming)
@@ -124,7 +124,7 @@ errors = search_content("/var/log/app.log", r"ERROR.*timeout", regex=True)
 
 ## Supported Languages
 
-Tree-sitter semantic analysis for: **Python**, **JavaScript/JSX**, **TypeScript/TSX**, **Rust**, **Go**, **Java**, **C#**, **PowerShell**, **Bash**, **C/C++**
+Tree-sitter semantic analysis for: **Python**, **JavaScript/JSX**, **TypeScript/TSX**, **Rust**, **Go**, **Java**, **C#**, **PowerShell**, **Bash**, **C/C++**, **Ruby**, **PHP**, **Kotlin**
 
 Other file types use text-based analysis with graceful fallback.
 

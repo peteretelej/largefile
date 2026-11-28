@@ -295,6 +295,12 @@ def get_overview(
         search_hints = ["#include ", "struct ", "enum ", "static ", "void "]
     elif file_ext in [".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"]:
         search_hints = ["#include ", "class ", "namespace ", "template ", "struct "]
+    elif file_ext == ".rb":
+        search_hints = ["def ", "class ", "module ", "require ", "attr_"]
+    elif file_ext == ".php":
+        search_hints = ["function ", "class ", "public ", "namespace ", "use "]
+    elif file_ext in [".kt", ".kts"]:
+        search_hints = ["fun ", "class ", "object ", "val ", "import "]
     else:
         search_hints = ["TODO", "FIXME", "NOTE", "HACK"]
 

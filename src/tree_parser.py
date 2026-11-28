@@ -37,6 +37,12 @@ DEFINITION_NODE_TYPES: frozenset[str] = frozenset(
         "enum_specifier",
         "class_specifier",
         "namespace_definition",
+        "method",
+        "singleton_method",
+        "class",
+        "module",
+        "trait_declaration",
+        "object_declaration",
     }
 )
 
@@ -69,6 +75,10 @@ SUPPORTED_LANGUAGES = {
     ".hpp": "cpp",
     ".hh": "cpp",
     ".hxx": "cpp",
+    ".rb": "ruby",
+    ".php": "php",
+    ".kt": "kotlin",
+    ".kts": "kotlin",
 }
 
 # Shell script extensions: function_definition labels use bare ``name()``
@@ -156,6 +166,20 @@ def get_language_parser(file_extension: str) -> Any | None:
             import tree_sitter_cpp
 
             language_capsule = tree_sitter_cpp.language()
+        elif language_name == "ruby":
+            import tree_sitter_ruby
+
+            language_capsule = tree_sitter_ruby.language()
+        elif language_name == "php":
+            import tree_sitter_php
+
+            # Newer tree-sitter-php wheels expose language_php for full
+            # PHP (language_php_only handles embedded PHP)
+            language_capsule = tree_sitter_php.language_php()
+        elif language_name == "kotlin":
+            import tree_sitter_kotlin
+
+            language_capsule = tree_sitter_kotlin.language()
         else:
             return None
 
@@ -327,17 +351,51 @@ def get_node_context(node: Any) -> str | None:
         return f"namespace {name}" if name else "namespace"
 
     elif node_type == "interface_declaration":
-        name = extract_node_name(node, ("type_identifier", "identifier"))
+        name = extract_node_name(node, ("type_identifier", "identifier", "name"))
         return f"interface {name}" if name else "interface"
 
     elif node_type == "class_declaration":
-        name = extract_node_name(node, "identifier")
+        # Kotlin models interfaces as class_declaration nodes
+        kotlin_interface = _kotlin_interface_name(node)
+        if kotlin_interface:
+            return f"interface {kotlin_interface}"
+        name = extract_node_name(node, ("identifier", "name"))
         return f"class {name}" if name else "class"
 
     elif node_type == "method_declaration":
-        # Java uses identifier for the name; Go uses field_identifier
-        name = extract_node_name(node, ("identifier", "field_identifier"))
+        # Java uses identifier for the name; Go field_identifier; PHP name
+        name = extract_node_name(node, ("identifier", "field_identifier", "name"))
         return f"method {name}()" if name else "method"
+
+    elif node_type == "method":
+        # Ruby instance methods
+        name = extract_node_name(node, "identifier")
+        return f"def {name}" if name else "def"
+
+    elif node_type == "singleton_method":
+        # Ruby class methods (def self.name)
+        name = extract_node_name(node, "identifier")
+        return f"def self.{name}" if name else "def self."
+
+    elif node_type == "class":
+        # Ruby classes
+        name = extract_node_name(node, "constant")
+        return f"class {name}" if name else "class"
+
+    elif node_type == "module":
+        # Ruby modules
+        name = extract_node_name(node, "constant")
+        return f"module {name}" if name else "module"
+
+    elif node_type == "trait_declaration":
+        # PHP traits
+        name = extract_node_name(node, "name")
+        return f"trait {name}" if name else "trait"
+
+    elif node_type == "object_declaration":
+        # Kotlin objects
+        name = extract_node_name(node, "identifier")
+        return f"object {name}" if name else "object"
 
     elif node_type == "function_declaration":
         # Go top-level funcs and JS/TS function declarations
@@ -354,7 +412,7 @@ def get_node_context(node: Any) -> str | None:
         return f"constructor {name}()" if name else "constructor"
 
     elif node_type == "enum_declaration":
-        name = extract_node_name(node, "identifier")
+        name = extract_node_name(node, ("identifier", "name"))
         return f"enum {name}" if name else "enum"
 
     elif node_type == "annotation_type_declaration":
@@ -362,8 +420,8 @@ def get_node_context(node: Any) -> str | None:
         return f"@interface {name}" if name else "@interface"
 
     elif node_type == "property_declaration":
-        # C# class properties
-        name = extract_node_name(node, ("identifier", "name"))
+        # C# class properties; PHP grammars share the node type
+        name = _extract_property_name(node)
         return f"property {name}" if name else "property"
 
     elif node_type == "record_declaration":
@@ -550,11 +608,16 @@ def create_outline_item_from_node(
     # Map node types to outline items
     if node_type == "function_definition":
         # Python uses a direct identifier child; shell and C/C++ are
-        # labeled bare ``name()``, not ``def name()``
+        # labeled bare ``name()``, PHP ``function name()``
         name = _extract_function_definition_name(node)
         if name:
             ext = Path(file_path).suffix.lower()
-            label = f"{name}()" if ext in _BARE_NAME_EXTENSIONS else f"def {name}()"
+            if ext in _BARE_NAME_EXTENSIONS:
+                label = f"{name}()"
+            elif ext == ".php":
+                label = f"function {name}()"
+            else:
+                label = f"def {name}()"
             return OutlineItem(
                 name=label,
                 type="function",
@@ -589,12 +652,17 @@ def create_outline_item_from_node(
             )
 
     elif node_type == "function_declaration":
-        # Go top-level funcs and JS/TS function declarations; the name
-        # node is a plain identifier in both grammars
+        # Go top-level funcs and JS/TS/Kotlin function declarations; the
+        # name node is a plain identifier in all three grammars
         name = extract_node_name(node, "identifier")
         if name:
-            is_go = Path(file_path).suffix.lower() == ".go"
-            label = f"func {name}()" if is_go else f"function {name}()"
+            ext = Path(file_path).suffix.lower()
+            if ext == ".go":
+                label = f"func {name}()"
+            elif ext in (".kt", ".kts"):
+                label = f"fun {name}()"
+            else:
+                label = f"function {name}()"
             return OutlineItem(
                 name=label,
                 type="function",
@@ -687,7 +755,7 @@ def create_outline_item_from_node(
             )
 
     elif node_type == "interface_declaration":
-        name = extract_node_name(node, ("type_identifier", "identifier"))
+        name = extract_node_name(node, ("type_identifier", "identifier", "name"))
         if name:
             return OutlineItem(
                 name=f"interface {name}",
@@ -698,9 +766,20 @@ def create_outline_item_from_node(
                 line_count=node.end_point[0] - node.start_point[0] + 1,
             )
 
-    # Java and TypeScript declaration nodes
+    # Java, TypeScript, PHP, and Kotlin declaration nodes
     elif node_type == "class_declaration":
-        name = extract_node_name(node, "identifier")
+        # Kotlin models interfaces as class_declaration nodes
+        kotlin_interface = _kotlin_interface_name(node)
+        if kotlin_interface:
+            return OutlineItem(
+                name=f"interface {kotlin_interface}",
+                type="interface",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+        name = extract_node_name(node, ("identifier", "name"))
         if name:
             return OutlineItem(
                 name=f"class {name}",
@@ -712,12 +791,90 @@ def create_outline_item_from_node(
             )
 
     elif node_type == "method_declaration":
-        # Java uses identifier for the name; Go uses field_identifier
-        name = extract_node_name(node, ("identifier", "field_identifier"))
+        # Java uses identifier for the name; Go field_identifier; PHP name
+        name = extract_node_name(node, ("identifier", "field_identifier", "name"))
         if name:
             return OutlineItem(
                 name=f"  {name}()",
                 type="method",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "method":
+        # Ruby instance methods
+        name = extract_node_name(node, "identifier")
+        if name:
+            return OutlineItem(
+                name=f"def {name}",
+                type="method",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "singleton_method":
+        # Ruby class methods (def self.name)
+        name = extract_node_name(node, "identifier")
+        if name:
+            return OutlineItem(
+                name=f"def self.{name}",
+                type="method",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "class":
+        # Ruby classes
+        name = extract_node_name(node, "constant")
+        if name:
+            return OutlineItem(
+                name=f"class {name}",
+                type="class",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "module":
+        # Ruby modules
+        name = extract_node_name(node, "constant")
+        if name:
+            return OutlineItem(
+                name=f"module {name}",
+                type="module",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "trait_declaration":
+        # PHP traits
+        name = extract_node_name(node, "name")
+        if name:
+            return OutlineItem(
+                name=f"trait {name}",
+                type="trait",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "object_declaration":
+        # Kotlin objects
+        name = extract_node_name(node, "identifier")
+        if name:
+            return OutlineItem(
+                name=f"object {name}",
+                type="object",
                 line_number=node.start_point[0] + 1,
                 end_line=node.end_point[0] + 1,
                 children=[],
@@ -737,7 +894,7 @@ def create_outline_item_from_node(
             )
 
     elif node_type == "enum_declaration":
-        name = extract_node_name(node, "identifier")
+        name = extract_node_name(node, ("identifier", "name"))
         if name:
             return OutlineItem(
                 name=f"enum {name}",
@@ -761,8 +918,8 @@ def create_outline_item_from_node(
             )
 
     elif node_type == "property_declaration":
-        # C# class properties
-        name = extract_node_name(node, ("identifier", "name"))
+        # C# class properties; PHP grammars share the node type
+        name = _extract_property_name(node)
         if name:
             return OutlineItem(
                 name=f"property {name}",
@@ -926,6 +1083,32 @@ def _extract_function_definition_name(node: Any) -> str | None:
     return _extract_c_function_name(node)
 
 
+def _extract_property_name(node: Any) -> str | None:
+    """Extract the declared name from a property_declaration node.
+
+    C# uses a direct ``identifier`` child; PowerShell a ``variable``;
+    PHP wraps the ``variable_name`` inside a ``property_element``.
+    """
+    name = extract_node_name(node, ("identifier", "name", "variable"))
+    if name:
+        return name
+    for child in node.children:
+        if child.type == "property_element":
+            return extract_node_name(child, "variable_name")
+    return None
+
+
+def _kotlin_interface_name(node: Any) -> str | None:
+    """Return the interface name for a Kotlin class_declaration that is an interface.
+
+    The Kotlin grammar has no interface_declaration node: interfaces are
+    class_declaration nodes carrying an ``interface`` keyword child.
+    """
+    if any(child.type == "interface" for child in node.children):
+        return extract_node_name(node, "identifier")
+    return None
+
+
 def _is_definition_node(node: Any) -> bool:
     """Check whether a node is a real definition, not a bare type reference.
 
@@ -1045,6 +1228,36 @@ def generate_simple_outline(file_path: str, content: str) -> list[OutlineItem]:
             ("void ", "function"),
             ("int ", "function"),
         ]
+    elif file_extension == ".rb":
+        patterns = [
+            ("def ", "function"),
+            ("class ", "class"),
+            ("module ", "module"),
+            ("require ", "import"),
+        ]
+    elif file_extension == ".php":
+        patterns = [
+            ("function ", "function"),
+            ("public function ", "function"),
+            ("private function ", "function"),
+            ("protected function ", "function"),
+            ("class ", "class"),
+            ("interface ", "interface"),
+            ("trait ", "trait"),
+            ("namespace ", "namespace"),
+            ("use ", "import"),
+        ]
+    elif file_extension in [".kt", ".kts"]:
+        patterns = [
+            ("fun ", "function"),
+            ("class ", "class"),
+            ("object ", "object"),
+            ("interface ", "interface"),
+            ("enum class ", "enum"),
+            ("data class ", "class"),
+            ("import ", "import"),
+            ("package ", "package"),
+        ]
     else:
         patterns = [
             ("TODO", "todo"),
@@ -1146,21 +1359,57 @@ def _build_definition_label(node: Any, file_path: str) -> str:
 
     if node_type == "function_definition":
         # Python uses a direct identifier child; shell and C/C++ are
-        # labeled bare ``name()``, not ``def name()``
+        # labeled bare ``name()``, PHP ``function name()``
         name = _extract_function_definition_name(node)
         ext = Path(file_path).suffix.lower()
         if ext in _BARE_NAME_EXTENSIONS:
             return f"{name}()" if name else "()"
+        if ext == ".php":
+            return f"function {name}()" if name else "function()"
         return f"def {name}()" if name else "def ()"
 
     if node_type in ("class_definition", "class_declaration"):
-        name = extract_node_name(node, "identifier")
+        # Kotlin models interfaces as class_declaration nodes
+        kotlin_interface = _kotlin_interface_name(node)
+        if kotlin_interface:
+            return f"interface {kotlin_interface}"
+        name = extract_node_name(node, ("identifier", "name"))
         return f"class {name}" if name else "class"
 
     if node_type == "method_declaration":
-        # Java uses identifier for the name; Go uses field_identifier
-        name = extract_node_name(node, ("identifier", "field_identifier"))
+        # Java uses identifier for the name; Go field_identifier; PHP name
+        name = extract_node_name(node, ("identifier", "field_identifier", "name"))
         return f"{name}()" if name else "method()"
+
+    if node_type == "method":
+        # Ruby instance methods
+        name = extract_node_name(node, "identifier")
+        return f"def {name}" if name else "def"
+
+    if node_type == "singleton_method":
+        # Ruby class methods (def self.name)
+        name = extract_node_name(node, "identifier")
+        return f"def self.{name}" if name else "def self."
+
+    if node_type == "class":
+        # Ruby classes
+        name = extract_node_name(node, "constant")
+        return f"class {name}" if name else "class"
+
+    if node_type == "module":
+        # Ruby modules
+        name = extract_node_name(node, "constant")
+        return f"module {name}" if name else "module"
+
+    if node_type == "trait_declaration":
+        # PHP traits
+        name = extract_node_name(node, "name")
+        return f"trait {name}" if name else "trait"
+
+    if node_type == "object_declaration":
+        # Kotlin objects
+        name = extract_node_name(node, "identifier")
+        return f"object {name}" if name else "object"
 
     if node_type == "function_item":
         name = extract_node_name(node, "identifier")
@@ -1196,11 +1445,11 @@ def _build_definition_label(node: Any, file_path: str) -> str:
         return f"namespace {name}" if name else "namespace"
 
     if node_type == "interface_declaration":
-        name = extract_node_name(node, ("type_identifier", "identifier"))
+        name = extract_node_name(node, ("type_identifier", "identifier", "name"))
         return f"interface {name}" if name else "interface"
 
     if node_type == "enum_declaration":
-        name = extract_node_name(node, "identifier")
+        name = extract_node_name(node, ("identifier", "name"))
         return f"enum {name}" if name else "enum"
 
     if node_type == "annotation_type_declaration":
@@ -1208,8 +1457,8 @@ def _build_definition_label(node: Any, file_path: str) -> str:
         return f"@interface {name}" if name else "@interface"
 
     if node_type == "property_declaration":
-        # C# class properties
-        name = extract_node_name(node, ("identifier", "name"))
+        # C# class properties; PHP grammars share the node type
+        name = _extract_property_name(node)
         return f"property {name}" if name else "property"
 
     if node_type == "record_declaration":
@@ -1248,6 +1497,8 @@ def _build_definition_label(node: Any, file_path: str) -> str:
         ext = Path(file_path).suffix.lower()
         if ext == ".go":
             return f"func {name}()" if name else "func()"
+        if ext in (".kt", ".kts"):
+            return f"fun {name}()" if name else "fun ()"
         return f"function {name}()" if name else "function()"
 
     if node_type == "arrow_function":
