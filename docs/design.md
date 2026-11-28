@@ -272,6 +272,7 @@ class FileOverview:
     search_hints: list[str]  # Common patterns for exploration
     changed_symbols: int = 0  # Count of symbols overlapping changed lines
 
+
 @dataclass
 class OutlineItem:
     name: str
@@ -281,6 +282,7 @@ class OutlineItem:
     children: list[OutlineItem]  # Nested structure
     line_count: int
     changes: str | None = None  # "added", "modified", "removed", or None
+
 
 @dataclass
 class SearchResult:
@@ -292,6 +294,7 @@ class SearchResult:
     similarity_score: float  # For fuzzy matches (0.0-1.0)
     truncated: bool
     submatches: list[dict[str, int]]  # [{"start": 10, "end": 15}]
+
 
 @dataclass
 class EditResult:
@@ -437,7 +440,9 @@ for match in result["results"]:
 overview = get_overview(file_path)
 functions = search_content(file_path, "def ")
 specific_func = search_content(file_path, "def process_data")
-implementation = read_content(file_path, offset=specific_func["results"][0]["line_number"])
+implementation = read_content(
+    file_path, offset=specific_func["results"][0]["line_number"]
+)
 ```
 
 **Safe Refactoring (v0.2.0)**

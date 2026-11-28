@@ -42,12 +42,16 @@ long_methods = search_content("/path/to/django-models.py", "def ", max_results=5
 overview = get_overview("/path/to/vscode-extension.ts")
 
 # AI searches for export patterns
-exports = search_content("/path/to/vscode-extension.ts", "export", fuzzy=True, max_results=30)
+exports = search_content(
+    "/path/to/vscode-extension.ts", "export", fuzzy=True, max_results=30
+)
 
 # AI reads each exported function
 for export in exports:
     if "function" in export.match.lower():
-        func_code = read_content("/path/to/vscode-extension.ts", export.line_number, mode="semantic")
+        func_code = read_content(
+            "/path/to/vscode-extension.ts", export.line_number, mode="semantic"
+        )
         # Shows complete function with types and documentation
 ```
 
@@ -63,10 +67,14 @@ structs = search_content("/path/to/docker-daemon.go", "type.*struct", max_result
 # AI finds methods for each struct
 for struct in structs:
     struct_name = struct.match.split()[1]  # Extract struct name
-    methods = search_content("/path/to/docker-daemon.go", f"func.*{struct_name}", fuzzy=True)
-    
+    methods = search_content(
+        "/path/to/docker-daemon.go", f"func.*{struct_name}", fuzzy=True
+    )
+
     # AI reads complete struct definition
-    struct_def = read_content("/path/to/docker-daemon.go", struct.line_number, mode="semantic")
+    struct_def = read_content(
+        "/path/to/docker-daemon.go", struct.line_number, mode="semantic"
+    )
 ```
 
 ## Documentation Examples
@@ -78,7 +86,9 @@ for struct in structs:
 **AI Assistant workflow:**
 ```python
 # AI finds installation instructions
-install_sections = search_content("/path/to/readme.md", "install", fuzzy=True, context_lines=3)
+install_sections = search_content(
+    "/path/to/readme.md", "install", fuzzy=True, context_lines=3
+)
 
 # AI reads the installation section
 install_content = read_content("/path/to/readme.md", "## Installation", mode="semantic")
@@ -88,7 +98,7 @@ edit_result = edit_content(
     "/path/to/readme.md",
     search_text="pip install anthropic",
     replace_text="uv add anthropic",
-    preview=True
+    preview=True,
 )
 ```
 
@@ -98,7 +108,7 @@ edit_result = edit_content(
 
 **AI Assistant workflow:**
 ```python
-# AI analyzes document structure  
+# AI analyzes document structure
 overview = get_overview("/path/to/api-docs.md")
 # Returns: Section outline, headings, suggested search patterns
 
@@ -107,10 +117,14 @@ methods = search_content("/path/to/api-docs.md", "###", max_results=30)
 # Returns: All method headings with context
 
 # AI searches for authentication examples
-auth_examples = search_content("/path/to/api-docs.md", "auth", fuzzy=True, context_lines=5)
+auth_examples = search_content(
+    "/path/to/api-docs.md", "auth", fuzzy=True, context_lines=5
+)
 
 # AI reads complete authentication section
-auth_section = read_content("/path/to/api-docs.md", "## Authentication", mode="semantic")
+auth_section = read_content(
+    "/path/to/api-docs.md", "## Authentication", mode="semantic"
+)
 ```
 
 ### Updating Documentation
@@ -147,7 +161,9 @@ recent = read_content("/path/to/production.log", 2000, mode="tail")
 # No need to know total line count - just get the end of the file
 
 # AI searches for critical errors in recent entries
-errors = search_content("/path/to/production.log", "CRITICAL|ERROR", fuzzy=True, max_results=10)
+errors = search_content(
+    "/path/to/production.log", "CRITICAL|ERROR", fuzzy=True, max_results=10
+)
 
 # AI examines context around each error
 for error in errors:
@@ -165,7 +181,9 @@ for error in errors:
 overview = get_overview("/path/to/app.conf")
 
 # AI searches for performance-related settings
-perf_settings = search_content("/path/to/app.conf", "timeout|cache|pool|thread", fuzzy=True)
+perf_settings = search_content(
+    "/path/to/app.conf", "timeout|cache|pool|thread", fuzzy=True
+)
 
 # AI examines each setting's context
 for setting in perf_settings:
@@ -182,14 +200,16 @@ for setting in perf_settings:
 **AI Assistant workflow:**
 ```python
 # AI finds all usages
-usages = search_content("/path/to/codebase.py", "process_data", fuzzy=False, max_results=50)
+usages = search_content(
+    "/path/to/codebase.py", "process_data", fuzzy=False, max_results=50
+)
 
 # AI previews the changes
 preview = edit_content(
     "/path/to/codebase.py",
     search_text="process_data",
-    replace_text="transform_data", 
-    preview=True
+    replace_text="transform_data",
+    preview=True,
 )
 
 # AI applies changes after confirmation
@@ -197,7 +217,7 @@ result = edit_content(
     "/path/to/codebase.py",
     search_text="process_data",
     replace_text="transform_data",
-    preview=False
+    preview=False,
 )
 # Creates automatic backup before changes
 ```
@@ -209,12 +229,14 @@ result = edit_content(
 **AI Assistant workflow:**
 ```python
 # AI finds old-style formatting
-old_format = search_content("/path/to/legacy.py", "%s|%d|.format", fuzzy=True, max_results=50)
+old_format = search_content(
+    "/path/to/legacy.py", "%s|%d|.format", fuzzy=True, max_results=50
+)
 
 # AI examines each case and updates appropriately
 for match in old_format:
     context = read_content("/path/to/legacy.py", match.line_number, mode="lines")
-    
+
     # AI identifies specific pattern and updates
     if ".format(" in context:
         # Update .format() to f-string
@@ -222,7 +244,7 @@ for match in old_format:
             "/path/to/legacy.py",
             search_text=match.match,
             replace_text="f'...'",  # AI generates appropriate f-string
-            preview=True
+            preview=True,
         )
 ```
 
@@ -241,13 +263,13 @@ old_funcs = search_content("/path/to/code.py", "old_api_call|legacy_method", fuz
 # AI removes or updates each deprecated usage
 for dep in deprecated:
     func_context = read_content("/path/to/code.py", dep.line_number, mode="semantic")
-    
+
     # AI determines replacement and applies
     edit_result = edit_content(
         "/path/to/code.py",
         search_text=dep.match,
         replace_text="new_api_call",  # AI determines correct replacement
-        preview=True
+        preview=True,
     )
 ```
 
@@ -267,7 +289,9 @@ header = read_content("/path/to/large_data.csv", 1, mode="lines")
 
 # AI searches for potential data issues
 empty_fields = search_content("/path/to/large_data.csv", ",,|, ,", max_results=20)
-invalid_dates = search_content("/path/to/large_data.csv", "[0-9]{2}/[0-9]{2}/[0-9]{2}", fuzzy=True)
+invalid_dates = search_content(
+    "/path/to/large_data.csv", "[0-9]{2}/[0-9]{2}/[0-9]{2}", fuzzy=True
+)
 
 # AI samples different sections of the file
 middle_line = overview.line_count // 2
@@ -284,12 +308,16 @@ sample_data = read_content("/path/to/large_data.csv", middle_line, mode="lines")
 overview = get_overview("/path/to/LICENSES.md")
 
 # AI searches for common license patterns
-licenses = search_content("/path/to/LICENSES.md", "MIT|Apache|GPL|BSD|ISC", fuzzy=True, max_results=50)
+licenses = search_content(
+    "/path/to/LICENSES.md", "MIT|Apache|GPL|BSD|ISC", fuzzy=True, max_results=50
+)
 
 # AI reads each license section
 license_types = set()
 for license_match in licenses:
-    license_section = read_content("/path/to/LICENSES.md", license_match.line_number, mode="semantic")
+    license_section = read_content(
+        "/path/to/LICENSES.md", license_match.line_number, mode="semantic"
+    )
     # AI extracts license type from context
 ```
 
@@ -302,23 +330,19 @@ for license_match in licenses:
 **AI Assistant workflow:**
 ```python
 # AI analyzes multiple files
-project_files = [
-    "/path/to/main.py",
-    "/path/to/service.py", 
-    "/path/to/handlers.py"
-]
+project_files = ["/path/to/main.py", "/path/to/service.py", "/path/to/handlers.py"]
 
 all_imports = {}
 for file_path in project_files:
     # AI finds imports in each file
     imports = search_content(file_path, "shared_utils", fuzzy=True, max_results=20)
-    
+
     # AI examines usage context
     usages = []
     for imp in imports:
         usage_context = read_content(file_path, imp.line_number, mode="semantic")
         usages.append(usage_context)
-    
+
     all_imports[file_path] = usages
 ```
 
@@ -335,7 +359,9 @@ huge_file = "/path/to/very_large_file.log"  # 2GB log file
 
 # Overview works efficiently regardless of size
 overview = get_overview(huge_file)
-print(f"Huge file: {overview.line_count:,} lines ({overview.file_size/1024/1024/1024:.2f} GB)")
+print(
+    f"Huge file: {overview.line_count:,} lines ({overview.file_size / 1024 / 1024 / 1024:.2f} GB)"
+)
 
 # Search uses streaming for large files
 recent_errors = search_content(huge_file, "ERROR", max_results=10)
@@ -354,15 +380,18 @@ if recent_errors:
 ```python
 # AI configures for minimal memory usage
 import os
-os.environ["LARGEFILE_MEMORY_THRESHOLD_MB"] = "10"    # Conservative memory
-os.environ["LARGEFILE_MAX_OUTPUT_BYTES"] = "8000"     # Smaller responses
+
+os.environ["LARGEFILE_MEMORY_THRESHOLD_MB"] = "10"  # Conservative memory
+os.environ["LARGEFILE_MAX_OUTPUT_BYTES"] = "8000"  # Smaller responses
 
 # AI processes file in chunks
 large_file = "/path/to/large_dataset.csv"
 overview = get_overview(large_file)
 
 # AI searches for specific data patterns
-data_sections = search_content(large_file, "^[0-9]{4}-", max_results=10)  # Date patterns
+data_sections = search_content(
+    large_file, "^[0-9]{4}-", max_results=10
+)  # Date patterns
 for section in data_sections:
     section_data = read_content(large_file, section.line_number, mode="lines")
     # Process each section individually
@@ -386,7 +415,7 @@ result = edit_content(
         {"search": "from old_api import", "replace": "from new_api import"},
         {"search": "API_V1_URL", "replace": "API_V2_URL"},
     ],
-    preview=True
+    preview=True,
 )
 
 # Check results - partial success is supported
@@ -413,7 +442,7 @@ result = edit_content(
     "/path/to/code.py",
     search_text="def proces_data(",  # Typo!
     replace_text="def transform_data(",
-    preview=True
+    preview=True,
 )
 
 # Result includes helpful suggestions
@@ -423,7 +452,9 @@ if not result["success"]:
 
     # Similar matches help identify the correct pattern
     for match in result["similar_matches"]:
-        print(f"  Line {match['line']}: {match['content']} (similarity: {match['similarity']:.0%})")
+        print(
+            f"  Line {match['line']}: {match['content']} (similarity: {match['similarity']:.0%})"
+        )
 
     # Output:
     # Search failed for: def proces_data(
@@ -465,7 +496,9 @@ result = revert_edit("/path/to/code.py", backup_id="20240115_100000")
 
 # Get last 500 lines efficiently
 recent = read_content("/path/to/huge.log", 500, mode="tail")
-print(f"Read {recent['lines_read']} lines from file with {recent['total_lines']} total lines")
+print(
+    f"Read {recent['lines_read']} lines from file with {recent['total_lines']} total lines"
+)
 
 # Now search within those recent lines
 # Or process the content directly
@@ -497,7 +530,7 @@ result = edit_content(
         {"search": ": UserManager", "replace": ": UserService"},  # Type hints
         {"search": "-> UserManager", "replace": "-> UserService"},  # Return types
     ],
-    preview=True
+    preview=True,
 )
 
 # Step 3: Review preview
@@ -508,7 +541,7 @@ if input("Apply changes? (y/n): ") == "y":
     result = edit_content(
         "/path/to/app.py",
         changes=[...],  # Same changes
-        preview=False
+        preview=False,
     )
     print(f"Backup created: {result['backup_created']}")
 
@@ -534,8 +567,7 @@ chunks = list_chunks("/path/to/diff.patch")
 
 # Step 2: Get diff-aware overview
 overview = get_overview(
-    "/path/to/src/auth.py",
-    changed_lines=[[10, 15, "added"], [45, 52, "modified"]]
+    "/path/to/src/auth.py", changed_lines=[[10, 15, "added"], [45, 52, "modified"]]
 )
 # Response includes:
 # {
@@ -553,8 +585,9 @@ overview = get_overview(
 # Step 3: Focus review on changed functions
 changed = [s for s in overview["outline"] if s["changes"]]
 for symbol in changed:
-    code = read_content("/path/to/src/auth.py", offset=symbol["line_number"],
-                        limit=symbol["line_count"])
+    code = read_content(
+        "/path/to/src/auth.py", offset=symbol["line_number"], limit=symbol["line_count"]
+    )
 ```
 
 ---

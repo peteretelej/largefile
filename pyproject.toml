@@ -99,6 +99,7 @@ target-version = "py310"
 line-length = 88
 exclude = [
     "tests/test_data",
+    "docs/3rd-party",
 ]
 
 [tool.ruff.lint]

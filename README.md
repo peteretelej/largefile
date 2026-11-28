@@ -89,10 +89,14 @@ code = read_enclosing("/path/to/large_module.py", line=412)
 
 ```python
 # Preview rename across file
-preview = edit_content("/path/to/api.py", changes=[
-    {"search": "process_data", "replace": "transform_data"},
-    {"search": "old_endpoint", "replace": "new_endpoint"}
-], preview=True)
+preview = edit_content(
+    "/path/to/api.py",
+    changes=[
+        {"search": "process_data", "replace": "transform_data"},
+        {"search": "old_endpoint", "replace": "new_endpoint"},
+    ],
+    preview=True,
+)
 
 # Apply changes (creates automatic backup)
 result = edit_content("/path/to/api.py", changes=[...], preview=False)

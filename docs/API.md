@@ -58,10 +58,10 @@ When `changed_lines` is provided, each outline item gains a `changes` field: `"a
 **Long Lines Object:**
 ```python
 {
-    "has_long_lines": True,      # Any line exceeds threshold
-    "count": 47,                  # Number of long lines
-    "max_length": 15000,          # Longest line length
-    "threshold": 1000             # Configured threshold
+    "has_long_lines": True,  # Any line exceeds threshold
+    "count": 47,  # Number of long lines
+    "max_length": 15000,  # Longest line length
+    "threshold": 1000,  # Configured threshold
 }
 ```
 
@@ -79,15 +79,16 @@ else:
 
 # Check for long lines
 if overview["long_lines"]["has_long_lines"]:
-    print(f"Warning: {overview['long_lines']['count']} lines exceed {overview['long_lines']['threshold']} chars")
+    print(
+        f"Warning: {overview['long_lines']['count']} lines exceed {overview['long_lines']['threshold']} chars"
+    )
 ```
 
 **Diff-Aware Overview Example:**
 ```python
 # Pass changed line ranges from a diff to highlight affected symbols
 overview = get_overview(
-    "/path/to/src/auth.py",
-    changed_lines=[[10, 15, "added"], [45, 52, "modified"]]
+    "/path/to/src/auth.py", changed_lines=[[10, 15, "added"], [45, 52, "modified"]]
 )
 print(f"{overview['changed_symbols']} symbols affected by changes")
 
@@ -175,7 +176,7 @@ results = search_content(
     "/path/to/server.log",
     r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}",
     regex=True,
-    fuzzy=False
+    fuzzy=False,
 )
 
 # Count errors without returning content (efficient for large files)
@@ -288,7 +289,9 @@ def read_enclosing(
 ```python
 # Get the function containing line 42
 result = read_enclosing("/path/to/file.py", line=42)
-print(f"{result['enclosing_symbol']}: lines {result['start_line']}-{result['end_line']}")
+print(
+    f"{result['enclosing_symbol']}: lines {result['start_line']}-{result['end_line']}"
+)
 
 # Get the class containing a method (walk up one more level)
 result = read_enclosing("/path/to/file.py", line=42, depth=2)
@@ -327,9 +330,9 @@ By default `edit_content` applies changes right away: it creates an automatic ba
 **Change Object:**
 ```python
 {
-    "search": "text to find",       # Required
+    "search": "text to find",  # Required
     "replace": "replacement text",  # Required
-    "fuzzy": True                   # Optional: override global fuzzy setting
+    "fuzzy": True,  # Optional: override global fuzzy setting
 }
 ```
 
@@ -356,8 +359,7 @@ Batches are all-or-nothing: when any change fails with `preview=False` (the defa
 ```python
 # Single edit - applied immediately, creates an automatic backup
 result = edit_content(
-    "/path/to/file.py",
-    changes=[{"search": "old_name", "replace": "new_name"}]
+    "/path/to/file.py", changes=[{"search": "old_name", "replace": "new_name"}]
 )
 print(result["preview"])  # unified diff of what was applied
 print(f"Backup created at: {result['backup_created']}")
@@ -366,14 +368,13 @@ print(f"Backup created at: {result['backup_created']}")
 result = edit_content(
     "/path/to/file.py",
     changes=[{"search": "old_name", "replace": "new_name"}],
-    preview=True
+    preview=True,
 )
 print(result["preview"])
 
 # Apply the change (default preview=False: applies immediately, creates backup)
 result = edit_content(
-    "/path/to/file.py",
-    changes=[{"search": "old_name", "replace": "new_name"}]
+    "/path/to/file.py", changes=[{"search": "old_name", "replace": "new_name"}]
 )
 print(f"Backup created at: {result['backup_created']}")
 
@@ -384,7 +385,7 @@ result = edit_content(
         {"search": "old_func_1", "replace": "new_func_1"},
         {"search": "old_func_2", "replace": "new_func_2"},
         {"search": "exact_match_only", "replace": "replacement", "fuzzy": False},
-    ]
+    ],
 )
 
 # Check individual results
@@ -451,10 +452,10 @@ for backup in result["available_backups"]:
 **Backup Info Structure:**
 ```python
 {
-    "id": "1764316000",                 # Epoch-based unique backup ID for revert_edit
-    "timestamp": "2025-11-28T12:26:40", # ISO 8601 timestamp
-    "size": 4523,                       # File size in bytes
-    "path": "/home/user/.largefile/backups/file.a1b2c3d4.1764316000"
+    "id": "1764316000",  # Epoch-based unique backup ID for revert_edit
+    "timestamp": "2025-11-28T12:26:40",  # ISO 8601 timestamp
+    "size": 4523,  # File size in bytes
+    "path": "/home/user/.largefile/backups/file.a1b2c3d4.1764316000",
 }
 ```
 
@@ -562,12 +563,16 @@ def search_directory(
 **Examples:**
 ```python
 # Find all TODO comments in Python files
-result = search_directory("/path/to/project", "TODO", include_pattern="*.py", fuzzy=False)
+result = search_directory(
+    "/path/to/project", "TODO", include_pattern="*.py", fuzzy=False
+)
 for file_result in result["results"]:
     print(f"{file_result['file']}: {len(file_result['matches'])} TODOs")
 
 # Case-insensitive search (explicit)
-result = search_directory("/path/to/project", "error", case_sensitive=False, fuzzy=False)
+result = search_directory(
+    "/path/to/project", "error", case_sensitive=False, fuzzy=False
+)
 
 # Regex pattern across TypeScript files
 result = search_directory(
@@ -579,8 +584,12 @@ result = search_directory(
 )
 
 # Find non-test files that import a specific module (invert not useful here, but invert works)
-result = search_directory("/path/to/src", "import React", include_pattern="*.tsx", fuzzy=False)
-print(f"Searched {result['files_searched']} files, found {result['total_matches']} matches")
+result = search_directory(
+    "/path/to/src", "import React", include_pattern="*.tsx", fuzzy=False
+)
+print(
+    f"Searched {result['files_searched']} files, found {result['total_matches']} matches"
+)
 print(f"Truncated: {result['truncated']}")
 ```
 
@@ -598,11 +607,11 @@ print(f"Truncated: {result['truncated']}")
         "has_long_lines": True,
         "count": 47,
         "max_length": 15000,
-        "threshold": 1000
+        "threshold": 1000,
     },
     "outline": [...],
     "outline_status": "ok",
-    "search_hints": [...]
+    "search_hints": [...],
 }
 ```
 
@@ -618,7 +627,7 @@ Binary files return `encoding: null`, `is_binary: true` with a `binary_hint`, an
     "semantic_context": "inside class DataProcessor",
     "similarity_score": 1.0,
     "truncated": False,
-    "match_type": "exact"
+    "match_type": "exact",
 }
 ```
 
@@ -630,11 +639,17 @@ Binary files return `encoding: null`, `is_binary: true` with a `binary_hint`, an
     "changes_failed": 0,
     "results": [
         {"index": 0, "success": True, "line_number": 42, "match_type": "exact"},
-        {"index": 1, "success": True, "line_number": 87, "match_type": "fuzzy", "similarity": 0.95},
-        {"index": 2, "success": True, "line_number": 156, "match_type": "exact"}
+        {
+            "index": 1,
+            "success": True,
+            "line_number": 87,
+            "match_type": "fuzzy",
+            "similarity": 0.95,
+        },
+        {"index": 2, "success": True, "line_number": 156, "match_type": "exact"},
     ],
     "preview": "--- before\n+++ after\n...",
-    "backup_created": "/home/user/.largefile/backups/file.a1b2c3d4.1764316000"
+    "backup_created": "/home/user/.largefile/backups/file.a1b2c3d4.1764316000",
 }
 ```
 
@@ -644,7 +659,7 @@ Binary files return `encoding: null`, `is_binary: true` with a `binary_hint`, an
     "id": "1764316000",
     "timestamp": "2025-11-28T12:26:40",
     "size": 4523,
-    "path": "/home/user/.largefile/backups/file.a1b2c3d4.1764316000"
+    "path": "/home/user/.largefile/backups/file.a1b2c3d4.1764316000",
 }
 ```
 
