@@ -7,7 +7,7 @@ Navigate, search, and edit large codebases, logs, and data files that exceed AI 
 ## Why Largefile?
 
 - **Go beyond context limits** - Read, search, and edit files too large to fit in AI context windows
-- **Semantic code navigation** - Tree-sitter extracts functions/classes for Python, JS/TS, Rust, Go
+- **Semantic code navigation** - Tree-sitter extracts functions/classes for Python, JS/TS, Rust, Go, Java
 - **Fewer LLM errors** - Search/replace editing eliminates line number mistakes common with line-based edits
 - **Smart search** - Fuzzy matching, regex, case-insensitive, inverted, and count-only modes
 - **No size limits** - Handles multi-GB files via tiered memory strategy (RAM → mmap → streaming)
@@ -27,6 +27,20 @@ Navigate, search, and edit large codebases, logs, and data files that exceed AI 
 }
 ```
 
+Alternative: install with pip and run the server directly (`largefile` package, `largefile-mcp` command):
+
+```bash
+pip install largefile
+largefile-mcp
+```
+
+Windows tip: `uvx` has a slow cold start there. Prefer installing the tools once instead:
+
+```bash
+uv tool install largefile
+uv tool install diffchunk
+```
+
 ## Tools
 
 | Tool               | Use For                                                |
@@ -34,6 +48,7 @@ Navigate, search, and edit large codebases, logs, and data files that exceed AI 
 | `get_overview`     | File structure and semantic outline before diving in   |
 | `search_content`   | Finding patterns, counting occurrences, regex matching |
 | `read_content`     | Reading specific sections; tail/head modes for logs    |
+| `read_enclosing`   | Full function/class containing a given line            |
 | `edit_content`     | Safe search/replace with automatic backups             |
 | `revert_edit`      | Recovering from bad edits                              |
 | `list_directory`   | Browse directory trees with recursive depth control    |
@@ -58,7 +73,7 @@ Navigate, search, and edit large codebases, logs, and data files that exceed AI 
 
 ### Large Codebase Navigation
 
-```pythonß
+```python
 # Get semantic structure of a large Python file
 overview = get_overview("/path/to/large_module.py")
 # Returns: 2,847 lines, 15 classes, function outline via Tree-sitter
@@ -66,8 +81,8 @@ overview = get_overview("/path/to/large_module.py")
 # Find all class definitions
 classes = search_content("/path/to/large_module.py", "class ", fuzzy=False)
 
-# Read complete class with semantic chunking
-code = read_content("/path/to/large_module.py", pattern="class UserModel", mode="semantic")
+# Read the class containing a specific line
+code = read_enclosing("/path/to/large_module.py", line=412)
 ```
 
 ### Batch Refactoring
@@ -119,14 +134,15 @@ Other file types use text-based analysis with graceful fallback.
 
 ## Configuration
 
-Environment variables for tuning:
+Environment variables for tuning (see the [Configuration Guide](docs/configuration.md) for the full list):
 
 ```bash
 LARGEFILE_MEMORY_THRESHOLD_MB=50      # RAM loading limit
 LARGEFILE_MMAP_THRESHOLD_MB=500       # Memory mapping limit
 LARGEFILE_FUZZY_THRESHOLD=0.8         # Match sensitivity (0.0-1.0)
-LARGEFILE_MAX_SEARCH_RESULTS=20       # Results per search
 LARGEFILE_BACKUP_DIR=~/.largefile/backups
+LARGEFILE_MAX_BACKUPS=10              # Backups kept per file
+LARGEFILE_SEARCH_TIMEOUT=5            # Regex search time budget (seconds)
 ```
 
 ## Documentation
