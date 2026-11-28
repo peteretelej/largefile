@@ -43,3 +43,27 @@ class TestReadEnclosingIntegration:
         assert isinstance(result["content"], str)
         assert len(result["content"]) > 0
         assert result["lines_returned"] <= 20
+
+
+class TestReadEnclosingLanguages:
+    """Tool-path enclosing reads across the v0.5.0 language wave."""
+
+    @property
+    def test_data_dir(self) -> Path:
+        return Path(__file__).parent.parent / "test_data"
+
+    def test_enclosing_read_on_csharp_method(self):
+        csharp_file = self.test_data_dir / "csharp" / "inventory-service.cs"
+        # Line 35 is inside the Value() method body
+        result = read_enclosing(str(csharp_file), line=35)
+        assert result["mode"] == "enclosing"
+        assert "Value()" in result["enclosing_symbol"]
+        assert result["start_line"] <= 35 <= result["end_line"]
+
+    def test_enclosing_read_on_powershell_function(self):
+        ps_file = self.test_data_dir / "powershell" / "deploy-pipeline.ps1"
+        # Line 7 is inside the Resolve-Target function body
+        result = read_enclosing(str(ps_file), line=7)
+        assert result["mode"] == "enclosing"
+        assert "Resolve-Target" in result["enclosing_symbol"]
+        assert result["start_line"] <= 7 <= result["end_line"]

@@ -285,6 +285,10 @@ def get_overview(
         search_hints = ["fn ", "struct ", "impl ", "use "]
     elif file_ext == ".java":
         search_hints = ["class ", "interface ", "enum ", "import ", "@interface "]
+    elif file_ext == ".cs":
+        search_hints = ["class ", "interface ", "record ", "namespace ", "using "]
+    elif file_ext in [".ps1", ".psm1"]:
+        search_hints = ["function ", "param(", "enum ", "class "]
     else:
         search_hints = ["TODO", "FIXME", "NOTE", "HACK"]
 

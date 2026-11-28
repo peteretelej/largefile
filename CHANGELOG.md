@@ -5,6 +5,10 @@ Notable changes to the Largefile MCP Server are documented here. For versions
 
 ## Unreleased
 
+### Languages
+
+- Semantic code navigation (outlines, semantic context, and `read_enclosing`) extended to C# (`.cs`) and PowerShell (`.ps1`/`.psm1`) via Tree-sitter.
+
 ## 0.4.0
 
 ### Search and Read

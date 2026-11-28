@@ -27,6 +27,14 @@ DEFINITION_NODE_TYPES: frozenset[str] = frozenset(
         "function_declaration",
         "function_item",
         "arrow_function",
+        "property_declaration",
+        "record_declaration",
+        "struct_declaration",
+        "function_statement",
+        "class_statement",
+        "enum_statement",
+        "class_method_definition",
+        "class_property_definition",
     }
 )
 
@@ -40,6 +48,9 @@ SUPPORTED_LANGUAGES = {
     ".rs": "rust",
     ".go": "go",
     ".java": "java",
+    ".cs": "c_sharp",
+    ".ps1": "powershell",
+    ".psm1": "powershell",
 }
 
 # Extensions handled by the Markdown heading extractor
@@ -97,6 +108,14 @@ def get_language_parser(file_extension: str) -> Any | None:
             import tree_sitter_java
 
             language_capsule = tree_sitter_java.language()
+        elif language_name == "c_sharp":
+            import tree_sitter_c_sharp
+
+            language_capsule = tree_sitter_c_sharp.language()
+        elif language_name == "powershell":
+            import tree_sitter_powershell
+
+            language_capsule = tree_sitter_powershell.language()
         else:
             return None
 
@@ -286,6 +305,42 @@ def get_node_context(node: Any) -> str | None:
     elif node_type == "annotation_type_declaration":
         name = extract_node_name(node, "identifier")
         return f"@interface {name}" if name else "@interface"
+
+    elif node_type == "property_declaration":
+        # C# class properties
+        name = extract_node_name(node, ("identifier", "name"))
+        return f"property {name}" if name else "property"
+
+    elif node_type == "record_declaration":
+        # C# records
+        name = extract_node_name(node, ("identifier", "name"))
+        return f"record {name}" if name else "record"
+
+    elif node_type == "struct_declaration":
+        # C# structs
+        name = extract_node_name(node, ("identifier", "name"))
+        return f"struct {name}" if name else "struct"
+
+    elif node_type == "function_statement":
+        # PowerShell functions
+        name = extract_node_name(node, "function_name")
+        return f"function {name}()" if name else "function"
+
+    elif node_type in ["class_statement", "enum_statement"]:
+        # PowerShell class and enum statements
+        name = extract_node_name(node, "simple_name")
+        kind = "class" if node_type == "class_statement" else "enum"
+        return f"{kind} {name}" if name else kind
+
+    elif node_type == "class_method_definition":
+        # PowerShell class methods
+        name = extract_node_name(node, "simple_name")
+        return f"method {name}()" if name else "method"
+
+    elif node_type == "class_property_definition":
+        # PowerShell class properties (name is a $variable)
+        name = extract_node_name(node, "variable")
+        return f"property {name}" if name else "property"
 
     # Return None for nodes we don't have specific handling for
     return None
@@ -612,6 +667,98 @@ def create_outline_item_from_node(
                 line_count=node.end_point[0] - node.start_point[0] + 1,
             )
 
+    elif node_type == "property_declaration":
+        # C# class properties
+        name = extract_node_name(node, ("identifier", "name"))
+        if name:
+            return OutlineItem(
+                name=f"property {name}",
+                type="property",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "record_declaration":
+        # C# records
+        name = extract_node_name(node, ("identifier", "name"))
+        if name:
+            return OutlineItem(
+                name=f"record {name}",
+                type="record",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "struct_declaration":
+        # C# structs
+        name = extract_node_name(node, ("identifier", "name"))
+        if name:
+            return OutlineItem(
+                name=f"struct {name}",
+                type="struct",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "function_statement":
+        # PowerShell functions
+        name = extract_node_name(node, "function_name")
+        if name:
+            return OutlineItem(
+                name=f"function {name}",
+                type="function",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type in ["class_statement", "enum_statement"]:
+        # PowerShell class and enum statements
+        name = extract_node_name(node, "simple_name")
+        if name:
+            kind = "class" if node_type == "class_statement" else "enum"
+            return OutlineItem(
+                name=f"{kind} {name}",
+                type=kind,
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "class_method_definition":
+        # PowerShell class methods
+        name = extract_node_name(node, "simple_name")
+        if name:
+            return OutlineItem(
+                name=f"  {name}()",
+                type="method",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "class_property_definition":
+        # PowerShell class properties (name is a $variable)
+        name = extract_node_name(node, "variable")
+        if name:
+            return OutlineItem(
+                name=f"property {name}",
+                type="property",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
     return None
 
 
@@ -694,6 +841,31 @@ def generate_simple_outline(file_path: str, content: str) -> list[OutlineItem]:
             ("import ", "import"),
             ("@interface ", "annotation_type"),
             ("@", "annotation"),
+        ]
+    elif file_extension == ".cs":
+        patterns = [
+            # Access-modifier variants first (most specific match wins)
+            ("public class ", "class"),
+            ("internal class ", "class"),
+            ("abstract class ", "class"),
+            ("class ", "class"),
+            ("public interface ", "interface"),
+            ("interface ", "interface"),
+            ("public enum ", "enum"),
+            ("enum ", "enum"),
+            ("public record ", "record"),
+            ("record ", "record"),
+            ("public struct ", "struct"),
+            ("struct ", "struct"),
+            ("using ", "import"),
+            ("namespace ", "namespace"),
+        ]
+    elif file_extension in [".ps1", ".psm1"]:
+        patterns = [
+            ("function ", "function"),
+            ("param(", "param"),
+            ("enum ", "enum"),
+            ("class ", "class"),
         ]
     else:
         patterns = [
@@ -829,6 +1001,42 @@ def _build_definition_label(node: Any, file_path: str) -> str:
     if node_type == "annotation_type_declaration":
         name = extract_node_name(node, "identifier")
         return f"@interface {name}" if name else "@interface"
+
+    if node_type == "property_declaration":
+        # C# class properties
+        name = extract_node_name(node, ("identifier", "name"))
+        return f"property {name}" if name else "property"
+
+    if node_type == "record_declaration":
+        # C# records
+        name = extract_node_name(node, ("identifier", "name"))
+        return f"record {name}" if name else "record"
+
+    if node_type == "struct_declaration":
+        # C# structs
+        name = extract_node_name(node, ("identifier", "name"))
+        return f"struct {name}" if name else "struct"
+
+    if node_type == "function_statement":
+        # PowerShell functions
+        name = extract_node_name(node, "function_name")
+        return f"function {name}" if name else "function"
+
+    if node_type in ("class_statement", "enum_statement"):
+        # PowerShell class and enum statements
+        name = extract_node_name(node, "simple_name")
+        kind = "class" if node_type == "class_statement" else "enum"
+        return f"{kind} {name}" if name else kind
+
+    if node_type == "class_method_definition":
+        # PowerShell class methods
+        name = extract_node_name(node, "simple_name")
+        return f"{name}()" if name else "method()"
+
+    if node_type == "class_property_definition":
+        # PowerShell class properties (name is a $variable)
+        name = extract_node_name(node, "variable")
+        return f"property {name}" if name else "property"
 
     if node_type == "function_declaration":
         name = extract_node_name(node, "identifier")
