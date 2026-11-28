@@ -14,6 +14,7 @@ from src.exceptions import FileAccessError
 from src.file_access import (
     _read_file_lines_streaming,
     _read_file_streaming,
+    atomic_copy_file,
     choose_file_strategy,
     detect_file_encoding,
     get_file_info,
@@ -1136,3 +1137,70 @@ class TestWritePermissionError:
                 write_file_content(str(f), "new content")
         finally:
             os.chmod(str(subdir), 0o755)  # Restore for cleanup
+
+
+class TestLineEndingPreservation:
+    """Read/write must not translate line endings (R1)."""
+
+    def test_read_file_content_preserves_crlf(self, tmp_path):
+        """Memory-strategy reads return CRLF untranslated."""
+        file = tmp_path / "crlf.txt"
+        file.write_bytes(b"a\r\nb\r\n")
+
+        assert read_file_content(str(file)) == "a\r\nb\r\n"
+
+    def test_write_read_roundtrip_preserves_crlf(self, tmp_path):
+        """A CRLF write/read round trip is byte-stable."""
+        file = tmp_path / "crlf.txt"
+        write_file_content(str(file), "a\r\nb\r\n")
+
+        assert file.read_bytes() == b"a\r\nb\r\n"
+        assert read_file_content(str(file)) == "a\r\nb\r\n"
+
+    def test_write_leaves_no_temp_files_behind(self, tmp_path):
+        """Successful writes clean up their unique temp files."""
+        file = tmp_path / "plain.txt"
+        write_file_content(str(file), "content 1")
+        write_file_content(str(file), "content 2")
+
+        assert file.read_text() == "content 2"
+        assert list(tmp_path.glob("*.tmp")) == []
+
+    def test_write_failure_leaves_target_untouched(self, tmp_path):
+        """A failed rename leaves the original file and cleans up the temp file."""
+        file = tmp_path / "plain.txt"
+        file.write_text("original")
+
+        with patch("src.file_access.os.replace", side_effect=OSError("boom")):
+            with pytest.raises(FileAccessError):
+                write_file_content(str(file), "replacement")
+
+        assert file.read_text() == "original"
+        assert list(tmp_path.glob("*.tmp")) == []
+
+
+class TestAtomicCopyFile:
+    """Byte-exact atomic copy used by revert restore (R2)."""
+
+    def test_copies_bytes_exactly(self, tmp_path):
+        src = tmp_path / "src.bin"
+        src.write_bytes(b"\x00\xff\r\n mixed \x01")
+        dst = tmp_path / "dst.bin"
+        dst.write_bytes(b"old")
+
+        atomic_copy_file(str(src), str(dst))
+
+        assert dst.read_bytes() == b"\x00\xff\r\n mixed \x01"
+
+    def test_failure_leaves_target_untouched_and_cleans_temp(self, tmp_path):
+        src = tmp_path / "src.bin"
+        src.write_bytes(b"new")
+        dst = tmp_path / "dst.bin"
+        dst.write_bytes(b"original")
+
+        with patch("src.file_access.os.replace", side_effect=OSError("boom")):
+            with pytest.raises(FileAccessError):
+                atomic_copy_file(str(src), str(dst))
+
+        assert dst.read_bytes() == b"original"
+        assert list(tmp_path.glob("*.tmp")) == []

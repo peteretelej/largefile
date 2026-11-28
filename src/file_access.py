@@ -2,6 +2,8 @@ import hashlib
 import logging
 import mmap
 import os
+import shutil
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -300,7 +302,9 @@ def read_file_content(file_path: str) -> str:
 def _read_file_memory(file_path: str, encoding: str = "utf-8") -> str:
     """Read file content into memory (for small files)."""
     try:
-        with open(file_path, encoding=encoding) as f:
+        # newline="" keeps the file's original line endings untranslated so
+        # edit round-trips do not rewrite them
+        with open(file_path, encoding=encoding, newline="") as f:
             return f.read()
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
         raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
@@ -331,7 +335,8 @@ def _read_file_streaming(file_path: str, encoding: str = "utf-8") -> str:
     """Read file content in chunks (for very large files)."""
     try:
         chunks = []
-        with open(file_path, encoding=encoding) as f:
+        # newline="" keeps original line endings, matching the other strategies
+        with open(file_path, encoding=encoding, newline="") as f:
             while True:
                 chunk = f.read(config.streaming_chunk_size)
                 if not chunk:
@@ -541,7 +546,7 @@ def read_head(file_path: str, num_lines: int) -> dict:
 def write_file_content(file_path: str, content: str) -> None:
     """Write content to file atomically using temp file + rename with auto-detected encoding."""
     canonical_path = normalize_path(file_path)
-    temp_path = f"{canonical_path}.tmp"
+    parent_dir = os.path.dirname(canonical_path) or "."
 
     # Detect encoding from existing file, or default to utf-8 for new files
     if os.path.exists(canonical_path):
@@ -549,29 +554,68 @@ def write_file_content(file_path: str, content: str) -> None:
     else:
         encoding = "utf-8"
 
+    temp_path: str | None = None
     try:
-        # Clean up any existing temp file first
-        if os.path.exists(temp_path):
-            os.unlink(temp_path)
-
-        with open(temp_path, "w", encoding=encoding) as f:
+        # Unique temp name so concurrent writers cannot clobber each other's
+        # temp file mid-write
+        fd, temp_path = tempfile.mkstemp(
+            dir=parent_dir,
+            prefix=f"{os.path.basename(canonical_path)}.",
+            suffix=".tmp",
+        )
+        # newline="" writes the content's line endings untranslated
+        with os.fdopen(fd, "w", encoding=encoding, newline="") as f:
             f.write(content)
 
-        # Windows requires removing the target file before rename
-        if os.name == "nt" and os.path.exists(canonical_path):
-            os.unlink(canonical_path)
+        # mkstemp creates the temp file 0600; keep the target's existing mode
+        if os.path.exists(canonical_path):
+            os.chmod(temp_path, os.stat(canonical_path).st_mode & 0o777)
 
-        os.rename(temp_path, canonical_path)
+        # os.replace is atomic and replaces an existing target on all platforms
+        os.replace(temp_path, canonical_path)
+        temp_path = None
     except PermissionError as e:
-        if os.path.exists(temp_path):
-            os.unlink(temp_path)
         raise FileAccessError(
             f"Permission denied (file may be read-only): {file_path}"
         ) from e
     except Exception as e:
-        if os.path.exists(temp_path):
-            os.unlink(temp_path)
         raise FileAccessError(f"Failed to write {file_path}: {e}") from e
+    finally:
+        if temp_path is not None and os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
+def atomic_copy_file(source_path: str, target_path: str) -> None:
+    """Copy source file bytes to target atomically (temp file + rename).
+
+    Byte-exact: no decode/encode round trip, so restores reproduce the
+    backed-up content exactly as stored.
+    """
+    canonical_target = normalize_path(target_path)
+    parent_dir = os.path.dirname(canonical_target) or "."
+
+    temp_path: str | None = None
+    try:
+        fd, temp_path = tempfile.mkstemp(
+            dir=parent_dir,
+            prefix=f"{os.path.basename(canonical_target)}.",
+            suffix=".tmp",
+        )
+        with os.fdopen(fd, "wb") as dst, open(source_path, "rb") as src:
+            shutil.copyfileobj(src, dst)
+
+        if os.path.exists(canonical_target):
+            os.chmod(temp_path, os.stat(canonical_target).st_mode & 0o777)
+
+        os.replace(temp_path, canonical_target)
+        temp_path = None
+    except Exception as e:
+        raise FileAccessError(
+            f"Failed to copy {source_path} to {target_path}: {e}"
+        ) from e
+    finally:
+        if temp_path is not None and os.path.exists(temp_path):
+            os.unlink(temp_path)
 
 
 def get_backup_pattern(file_path: str) -> str:
@@ -587,15 +631,45 @@ def get_backup_pattern(file_path: str) -> str:
     return f"{basename}.{path_hash}.*"
 
 
+_last_backup_timestamp_ns = 0
+
+
+def _next_backup_timestamp() -> int:
+    """Strictly increasing epoch-nanosecond timestamp, unique within the process.
+
+    time.time_ns() can repeat on coarse clocks, so the value is bumped past
+    the last issued one; this keeps backup names collision-free when several
+    backups of the same file are created within the same wall-clock second.
+    """
+    global _last_backup_timestamp_ns
+    ts = time.time_ns()
+    if ts <= _last_backup_timestamp_ns:
+        ts = _last_backup_timestamp_ns + 1
+    _last_backup_timestamp_ns = ts
+    return ts
+
+
+def _backup_id_to_iso(timestamp_id: int) -> str:
+    """Convert a backup timestamp ID to ISO 8601.
+
+    IDs written before subsecond resolution are epoch seconds; current IDs
+    are epoch nanoseconds. Values above 1e12 can only be nanoseconds.
+    """
+    if timestamp_id > 1_000_000_000_000:
+        timestamp_id = int(timestamp_id / 1_000_000_000)
+    return datetime.fromtimestamp(timestamp_id).isoformat()
+
+
 def get_backup_filename(file_path: str) -> str:
     """Generate backup filename with timestamp.
 
     Format: {basename}.{path_hash}.{timestamp}
+    timestamp is epoch nanoseconds for subsecond uniqueness.
     """
     canonical_path = normalize_path(file_path)
     path_hash = hashlib.md5(canonical_path.encode()).hexdigest()[:8]
     basename = Path(canonical_path).name
-    timestamp = int(time.time())
+    timestamp = _next_backup_timestamp()
     return f"{basename}.{path_hash}.{timestamp}"
 
 
@@ -627,7 +701,7 @@ def list_backups(file_path: str) -> list[BackupInfo]:
             backups.append(
                 BackupInfo(
                     id=parts[1],
-                    timestamp=datetime.fromtimestamp(timestamp_int).isoformat(),
+                    timestamp=_backup_id_to_iso(timestamp_int),
                     size=backup_file.stat().st_size,
                     path=str(backup_file),
                 )
@@ -635,7 +709,8 @@ def list_backups(file_path: str) -> list[BackupInfo]:
         except (ValueError, OSError):
             continue
 
-    return sorted(backups, key=lambda b: b.id, reverse=True)
+    # Numeric sort: IDs may mix old epoch-second and new epoch-nanosecond formats
+    return sorted(backups, key=lambda b: int(b.id), reverse=True)
 
 
 def cleanup_old_backups(file_path: str, max_backups: int | None = None) -> int:
@@ -674,7 +749,7 @@ def create_backup(file_path: str) -> BackupInfo:
 
     Backup naming: {basename}.{path_hash}.{timestamp}
     - path_hash: first 8 chars of MD5(absolute_path) - prevents collisions
-    - timestamp: Unix epoch seconds
+    - timestamp: Unix epoch nanoseconds, strictly increasing per process
 
     Args:
         file_path: Path to the file to backup.

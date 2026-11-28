@@ -333,9 +333,10 @@ def find_match_with_position(
     if best_line_idx < 0:
         return None
 
-    # Calculate positions
+    # Calculate positions. Exclude the line terminator from the span so the
+    # replacement cannot consume the newline separating this line from the next.
     start = sum(len(lines[j]) for j in range(best_line_idx))
-    end = start + len(best_line_content)
+    end = start + len(best_line_content.rstrip("\r\n"))
     line_number = best_line_idx + 1
 
     return start, end, line_number, "fuzzy", best_similarity
@@ -354,8 +355,14 @@ def apply_batch_edits(
         tuple[int, int, int, str, int, str, float]
     ] = []  # (index, start, end, replacement, line_num, match_type, similarity)
 
-    # Phase 1: Locate all matches
+    # Phase 1: Validate and locate all matches
     for i, change in enumerate(changes):
+        try:
+            validate_search_replace_params(change.search, change.replace)
+        except EditError as e:
+            results.append(ChangeResult(index=i, success=False, error=str(e)))
+            continue
+
         use_fuzzy = change.fuzzy if change.fuzzy is not None else default_fuzzy
         match = find_match_with_position(content, change.search, use_fuzzy)
 

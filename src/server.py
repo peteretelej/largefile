@@ -243,26 +243,32 @@ def edit_content(
         Field(description="Enable fuzzy matching for all changes (default: true)"),
     ] = True,
     preview: Annotated[
-        bool,
+        bool | None,
         Field(
-            description="Show diff preview without applying changes. Always preview first!"
+            description=(
+                "Dry-run when true: shows the diff without writing. Default false:"
+                " applies edits immediately, creates an automatic backup (returned"
+                " as backup_created), and returns the unified diff in the preview"
+                " field for post-hoc verification."
+            ),
         ),
-    ] = True,
+    ] = None,
 ) -> dict:
     """Edit large files using search/replace with fuzzy matching.
 
     Use instead of line-based editing to avoid LLM line number errors. Fuzzy
     matching handles whitespace and formatting differences automatically.
-    Preview mode (default) shows diff without applying. Creates automatic
-    backup before changes - use revert_edit to undo. Does NOT support regex
-    in replacement - patterns must be literal text (use fuzzy=true for
-    flexibility).
+    Applies edits immediately by default and creates an automatic backup
+    (backup_created in the response) - use revert_edit to undo. The preview
+    field of the response holds the unified diff for post-hoc verification;
+    pass preview=true to dry-run first. Does NOT support regex in replacement
+    - patterns must be literal text (use fuzzy=true for flexibility).
     """
     return tools.edit_content(  # type: ignore[no-any-return]
         absolute_file_path,
         changes=changes,
         fuzzy=fuzzy,
-        preview=preview,
+        preview=False if preview is None else preview,
     )
 
 

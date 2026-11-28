@@ -12,6 +12,7 @@ from src.editor import (
     apply_batch_edits,
     atomic_edit_file,
     batch_edit_content,
+    find_match_with_position,
     generate_suggestion,
 )
 from src.file_access import create_backup
@@ -437,5 +438,130 @@ class TestBatchEditAtomicity:
                 new_content = Path(temp_path).read_text()
                 assert "LINE ONE" in new_content
                 assert "LINE TWO" in new_content
+
+        Path(temp_path).unlink(missing_ok=True)
+
+
+class TestFuzzyMatchSpan:
+    """Fuzzy match spans must exclude the line terminator (B1 regression)."""
+
+    def test_fuzzy_near_miss_preserves_line_terminator(self):
+        """The live B1 repro: fuzzy replacement keeps three separate lines."""
+        content = "total = 0\nfor i in items:\n    total += i\n"
+        changes = [Change(search="for i in item:", replace="for item in items:")]
+
+        modified, results = apply_batch_edits(content, changes, default_fuzzy=True)
+
+        assert results[0].success is True
+        assert results[0].match_type == "fuzzy"
+        assert modified == "total = 0\nfor item in items:\n    total += i\n"
+        assert len(modified.splitlines()) == 3
+
+    def test_fuzzy_match_span_excludes_terminator(self):
+        """Span covers the matched line text but not its terminator."""
+        content = "alpha\nbeta gamma\ndelta\n"
+        match = find_match_with_position(content, "beta gamna", fuzzy=True)
+
+        assert match is not None
+        start, end, line_number, match_type, _similarity = match
+        assert match_type == "fuzzy"
+        assert line_number == 2
+        assert content[start:end] == "beta gamma"
+        assert content[end] == "\n"
+
+    def test_fuzzy_edit_keeps_separate_lines_file_level(self):
+        """batch_edit_content fuzzy edit leaves the following line intact."""
+        content = "total = 0\nfor i in items:\n    total += i\n"
+
+        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".py") as f:
+            f.write(content)
+            temp_path = f.name
+
+        try:
+            result = batch_edit_content(
+                temp_path,
+                changes=[
+                    Change(search="for i in item:", replace="for item in items:")
+                ],
+                fuzzy=True,
+                preview=True,
+            )
+
+            assert result.success is True
+            assert result.changes_applied == 1
+            assert result.changes_failed == 0
+        finally:
+            Path(temp_path).unlink(missing_ok=True)
+
+    def test_fuzzy_no_match_fails_with_similar_matches(self):
+        """A fuzzy miss fails cleanly per-change, with similar_matches attached."""
+        content = "def process_data():\n    return 42\n"
+        changes = [Change(search="def procdata", replace="def renamed():")]
+
+        modified, results = apply_batch_edits(content, changes, default_fuzzy=True)
+
+        assert modified == content
+        assert results[0].success is False
+        assert "Pattern not found" in (results[0].error or "")
+        assert results[0].similar_matches
+        assert any(
+            "def process_data():" in m.content for m in results[0].similar_matches
+        )
+
+
+class TestLineEndingPreservation:
+    """Edits must change only the intended text, never line endings (R1)."""
+
+    def test_exact_edit_preserves_crlf_endings(self):
+        """A one-line exact edit leaves every other CRLF byte intact."""
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".py") as f:
+            f.write(b"line1\r\nold = 1\r\nline3\r\n")
+            temp_path = f.name
+
+        with tempfile.TemporaryDirectory() as backup_dir:
+            with patch("src.file_access.config") as mock_config:
+                mock_config.backup_dir = backup_dir
+                mock_config.max_backups = 10
+                mock_config.memory_threshold = 50 * 1024 * 1024
+
+                result = batch_edit_content(
+                    temp_path,
+                    changes=[Change(search="old = 1", replace="new = 2")],
+                    fuzzy=False,
+                    preview=False,
+                )
+
+                assert result.success is True
+                with open(temp_path, "rb") as fh:
+                    assert fh.read() == b"line1\r\nnew = 2\r\nline3\r\n"
+
+        Path(temp_path).unlink(missing_ok=True)
+
+    def test_exact_edit_preserves_u2028_literal(self):
+        """A U+2028 inside a string literal survives an edit on another line."""
+        content = 'value = "a\u2028b"\r\nold = 1\r\n'
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="", delete=False, suffix=".py"
+        ) as f:
+            f.write(content)
+            temp_path = f.name
+
+        with tempfile.TemporaryDirectory() as backup_dir:
+            with patch("src.file_access.config") as mock_config:
+                mock_config.backup_dir = backup_dir
+                mock_config.max_backups = 10
+                mock_config.memory_threshold = 50 * 1024 * 1024
+
+                result = batch_edit_content(
+                    temp_path,
+                    changes=[Change(search="old = 1", replace="new = 2")],
+                    fuzzy=False,
+                    preview=False,
+                )
+
+                assert result.success is True
+                with open(temp_path, encoding="utf-8", newline="") as fh:
+                    assert fh.read() == 'value = "a\u2028b"\r\nnew = 2\r\n'
 
         Path(temp_path).unlink(missing_ok=True)

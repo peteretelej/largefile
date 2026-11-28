@@ -2,7 +2,6 @@ import fnmatch
 import functools
 import logging
 import os
-import shutil
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +18,7 @@ from .data_models import (
     DirectoryEntry,
     DirectoryListing,
     DirectorySearchResult,
+    EditResult,
     FileOverview,
     LongLineStats,
     OutlineItem,
@@ -27,6 +27,7 @@ from .data_models import (
 from .editor import batch_edit_content
 from .exceptions import EditError, FileAccessError, SearchError, TreeSitterError
 from .file_access import (
+    atomic_copy_file,
     create_backup,
     detect_file_encoding,
     get_file_info,
@@ -78,6 +79,16 @@ def handle_tool_errors(func: Callable) -> Callable:
             logger.exception("Edit error")
             raise ToolError(
                 f"Edit failed: {e}\n\nSuggestion: Check that the search text exists in the file"
+            ) from e
+        except ToolError:
+            # Deliberate ToolErrors from tool bodies pass through unchanged
+            raise
+        except Exception as e:
+            logger.exception("Unexpected tool failure")
+            raise ToolError(
+                f"Unexpected tool failure: {type(e).__name__}: {e}\n\n"
+                "Suggestion: Retry; if it persists, the file may be unusual "
+                "(encoding, size, permissions)"
             ) from e
 
     return wrapper
@@ -618,26 +629,47 @@ def _change_result_to_dict(r: ChangeResult) -> dict:
     return d
 
 
+def _format_batch_failure(result: EditResult) -> str:
+    """Build a failure summary with per-change errors so agents can self-correct."""
+    applied = result.changes_applied or 0
+    failed = result.changes_failed or 0
+    lines = [
+        f"Batch edit failed: {failed} of {applied + failed} changes failed; "
+        "no changes were written."
+    ]
+    for r in result.results or []:
+        if r.success:
+            continue
+        lines.append(f"- change {r.index}: {r.error or 'failed'}")
+        for m in r.similar_matches or []:
+            lines.append(
+                f"  similar at line {m.line} ({m.similarity:.0%} match): {m.content}"
+            )
+    return "\n".join(lines)
+
+
 @handle_tool_errors
 def edit_content(
     absolute_file_path: str,
     changes: list[dict[str, Any]],
     fuzzy: bool = True,
-    preview: bool = True,
+    preview: bool = False,
 ) -> dict:
     """PRIMARY EDITING METHOD using search/replace blocks with auto-detected encoding.
 
     Fuzzy matching handles whitespace variations. Eliminates line number
-    confusion that causes LLM errors. Creates automatic backups before changes.
+    confusion that causes LLM errors. Applies edits immediately by default
+    and creates an automatic backup before changes (surface backup_created
+    from the response for revert_edit).
 
     Parameters:
     - absolute_file_path: Absolute path to the file
     - changes: Array of {search, replace, fuzzy?} objects (required)
     - fuzzy: Enable fuzzy matching (default True, can be overridden per-change)
-    - preview: Show preview without making changes (default True)
+    - preview: Dry-run without writing (default False: changes are applied)
 
     Returns:
-    - EditResult with success status, preview, and change details
+    - EditResult with success status, preview diff, and change details
     """
     # Validate changes array
     if not changes:
@@ -668,6 +700,11 @@ def edit_content(
         )
 
     result = batch_edit_content(absolute_file_path, change_objects, fuzzy, preview)
+
+    # A failed edit must be loud (isError=true) so agents can self-correct;
+    # previews stay non-raising since a preview is not a failure
+    if not preview and result.changes_failed:
+        raise EditError(_format_batch_failure(result))
 
     response: dict[str, Any] = {
         "success": result.success,
@@ -741,8 +778,8 @@ def revert_edit(
         # Save current state before revert
         current_backup = create_backup(file_path)
 
-        # Perform revert
-        shutil.copy2(target_backup.path, file_path)
+        # Perform revert atomically (byte-exact temp+rename, no re-encoding)
+        atomic_copy_file(target_backup.path, file_path)
     except (PermissionError, OSError) as e:
         raise ToolError(f"Failed to revert file: {e}") from e
 

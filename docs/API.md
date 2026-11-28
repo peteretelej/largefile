@@ -251,7 +251,7 @@ def edit_content(
     absolute_file_path: str,
     changes: list[dict],
     fuzzy: bool = True,
-    preview: bool = True,
+    preview: bool = False,
 ) -> dict
 ```
 
@@ -259,7 +259,7 @@ def edit_content(
 - `absolute_file_path`: Absolute path to the file (required)
 - `changes`: Array of change objects (required)
 - `fuzzy`: Enable fuzzy matching (default: True, can be overridden per-change)
-- `preview`: Show preview without making changes (default: True)
+- `preview`: Dry-run without writing (default: False - changes are applied immediately)
 
 **Change Object:**
 ```python
@@ -275,8 +275,14 @@ def edit_content(
 - `changes_applied`: Count of successful changes
 - `changes_failed`: Count of failed changes
 - `results`: Per-change results with individual status
-- `preview`: Combined diff preview
-- `backup_created`: Backup path (if preview=False and changes made)
+- `preview`: Unified diff of the change (for post-hoc verification, or the full diff in preview mode)
+- `backup_created`: Backup path (set when changes are applied; pass it to revert_edit to undo)
+
+When any change fails with `preview=False` (the default), `edit_content` raises
+an error (MCP `isError=true`) whose message summarizes applied/failed counts and
+lists per-change errors plus `similar_matches` so the caller can self-correct.
+Nothing is written in that case (all-or-nothing). Preview mode (`preview=True`)
+always returns the result dictionary without raising.
 
 **Per-Change Result:**
 - `index`: Position in changes array
@@ -289,21 +295,20 @@ def edit_content(
 
 **Examples:**
 ```python
-# Single edit (use array with one change)
+# Single edit - applied immediately, creates an automatic backup
+result = edit_content(
+    "/path/to/file.py",
+    changes=[{"search": "old_name", "replace": "new_name"}]
+)
+print(result["preview"])  # unified diff of what was applied
+print(f"Backup created at: {result['backup_created']}")
+
+# Dry-run first if you want to inspect the diff before applying
 result = edit_content(
     "/path/to/file.py",
     changes=[{"search": "old_name", "replace": "new_name"}],
     preview=True
 )
-print(result["preview"])
-
-# Apply the change (creates backup)
-result = edit_content(
-    "/path/to/file.py",
-    changes=[{"search": "old_name", "replace": "new_name"}],
-    preview=False
-)
-print(f"Backup created at: {result['backup_created']}")
 
 # Batch edit - multiple changes atomically
 result = edit_content(
@@ -324,7 +329,7 @@ for r in result["results"]:
 
 **Enhanced Error Messages:**
 
-When an edit fails (pattern not found), the response includes helpful suggestions:
+In preview mode, a failed change returns a result dictionary with helpful suggestions. When applying (the default), the same information is raised as an error message instead:
 ```python
 {
     "success": False,

@@ -36,7 +36,7 @@ class TestBackupNaming:
         assert pattern1 != pattern2
 
     def test_backup_filename_format(self):
-        """Backup filename follows {name}.{hash}.{timestamp} format."""
+        """Backup filename follows {name}.{hash}.{nanosecond timestamp} format."""
         path = "/home/user/myfile.py"
         filename = get_backup_filename(path)
 
@@ -45,7 +45,20 @@ class TestBackupNaming:
         assert parts[0] == "myfile"
         assert parts[1] == "py"
         assert len(parts[2]) == 8  # 8-char hash
-        assert parts[3].isdigit()  # Unix timestamp
+        timestamp = int(parts[3])
+        assert timestamp > 1_000_000_000_000  # epoch nanoseconds, not seconds
+
+    def test_backup_filename_unique_same_second(self):
+        """Frozen clock still yields distinct, strictly increasing timestamps."""
+        path = "/home/user/myfile.py"
+        with patch(
+            "src.file_access.time.time_ns", return_value=1_700_000_000_123_456_789
+        ):
+            name1 = get_backup_filename(path)
+            name2 = get_backup_filename(path)
+
+        assert name1 != name2
+        assert int(name1.rsplit(".", 1)[1]) < int(name2.rsplit(".", 1)[1])
 
     def test_backup_pattern_format(self):
         """Backup pattern follows {name}.{hash}.* format."""
@@ -121,6 +134,38 @@ class TestListBackups:
                 assert "T" in backup.timestamp  # ISO 8601 format
                 assert backup.size > 0
                 assert Path(backup.path).exists()
+
+        Path(temp_path).unlink()
+
+    def test_same_second_backups_are_distinct_and_restorable(self):
+        """Two create_backup calls in one simulated second produce two backups (B2)."""
+        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
+            f.write("version 1")
+            temp_path = f.name
+
+        with tempfile.TemporaryDirectory() as backup_dir:
+            with patch("src.file_access.config") as mock_config:
+                mock_config.backup_dir = backup_dir
+                mock_config.max_backups = 10
+                mock_config.memory_threshold = 50 * 1024 * 1024
+
+                with patch(
+                    "src.file_access.time.time_ns",
+                    return_value=1_700_000_000_123_456_789,
+                ):
+                    backup1 = create_backup(temp_path)
+                    Path(temp_path).write_text("version 2")
+                    backup2 = create_backup(temp_path)
+
+                assert backup1.id != backup2.id
+                assert int(backup2.id) > int(backup1.id)
+
+                # Both backups hold their own content and are restorable
+                assert Path(backup1.path).read_text() == "version 1"
+                assert Path(backup2.path).read_text() == "version 2"
+
+                backups = list_backups(temp_path)
+                assert {b.id for b in backups} == {backup1.id, backup2.id}
 
         Path(temp_path).unlink()
 

@@ -11,10 +11,13 @@ from unittest.mock import patch
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
+from src.data_models import ChangeResult, EditResult, SimilarMatch
 from src.exceptions import TreeSitterError
 from src.tools import (
+    _format_batch_failure,
     edit_content,
     get_overview,
+    handle_tool_errors,
     read_content,
     read_enclosing,
     search_content,
@@ -153,13 +156,15 @@ class TestToolErrorHandlers:
         finally:
             Path(temp_path).unlink()
 
-    def test_general_exception_propagates(self):
-        """Unexpected exceptions propagate (FastMCP catches them)."""
+    def test_general_exception_converted_to_tool_error(self):
+        """Unexpected exceptions convert to ToolError instead of killing the server."""
         with patch(
             "src.tools.normalize_path",
             side_effect=RuntimeError("Unexpected error"),
         ):
-            with pytest.raises(RuntimeError, match="Unexpected error"):
+            with pytest.raises(
+                ToolError, match="Unexpected tool failure: RuntimeError"
+            ):
                 get_overview("/some/path.txt")
 
 
@@ -560,3 +565,172 @@ class TestReadEnclosing:
         assert result["lines_returned"] == 4
         assert result["end_line"] == 5
         assert result["start_line"] == 2
+
+
+class TestEditFailureSignaling:
+    """Failed edits surface as loud ToolErrors; previews stay non-raising (F-08)."""
+
+    @pytest.fixture
+    def editable_file(self, tmp_path):
+        """Create editable file."""
+        content = "old_value = 1\nold_name = 'test'\n"
+        file = tmp_path / "edit_test.py"
+        file.write_text(content)
+        return str(file)
+
+    def test_empty_search_rejected_per_change_without_touching_file(
+        self, editable_file
+    ):
+        """Empty search becomes a per-change failure; file is untouched."""
+        original = Path(editable_file).read_text()
+
+        with pytest.raises(ToolError, match="Search text cannot be empty"):
+            edit_content(
+                editable_file,
+                changes=[{"search": "", "replace": "x"}],
+                preview=False,
+            )
+
+        assert Path(editable_file).read_text() == original
+
+    def test_identical_search_replace_rejected_per_change(self, editable_file):
+        """search == replace becomes a per-change failure."""
+        with pytest.raises(ToolError, match="identical"):
+            edit_content(
+                editable_file,
+                changes=[{"search": "same", "replace": "same"}],
+                preview=False,
+            )
+
+    def test_oversized_search_rejected_per_change(self, editable_file):
+        """Over-limit search becomes a per-change failure."""
+        with pytest.raises(ToolError, match="too long"):
+            edit_content(
+                editable_file,
+                changes=[{"search": "x" * 10001, "replace": "y"}],
+                preview=False,
+            )
+
+    def test_failed_batch_error_includes_counts_and_details(self, editable_file):
+        """Error message carries applied/failed counts and per-change errors."""
+        with pytest.raises(ToolError) as exc_info:
+            edit_content(
+                editable_file,
+                changes=[
+                    {"search": "old_value", "replace": "new_value"},
+                    {"search": "MISSING_TEXT", "replace": "x"},
+                ],
+                preview=False,
+            )
+
+        message = str(exc_info.value)
+        assert "1 of 2 changes failed" in message
+        assert "no changes were written" in message
+        assert "change 1: Pattern not found" in message
+        assert Path(editable_file).read_text() == "old_value = 1\nold_name = 'test'\n"
+
+    def test_preview_failure_stays_non_raising(self, editable_file):
+        """preview=True reports failures in the response without raising."""
+        result = edit_content(
+            editable_file,
+            changes=[{"search": "", "replace": "x"}],
+            preview=True,
+        )
+
+        assert result["success"] is False
+        assert result["changes_failed"] == 1
+        assert result["results"][0]["error"] == "Search text cannot be empty"
+
+    def test_format_batch_failure_includes_similar_matches(self):
+        """Summary lists per-change errors with similar-match suggestions."""
+        result = EditResult(
+            success=False,
+            preview="",
+            changes_made=0,
+            line_number=0,
+            similarity_used=0.0,
+            match_type="batch",
+            changes_applied=1,
+            changes_failed=1,
+            results=[
+                ChangeResult(index=0, success=True, line_number=1, match_type="exact"),
+                ChangeResult(
+                    index=1,
+                    success=False,
+                    error="Pattern not found",
+                    similar_matches=[
+                        SimilarMatch(
+                            line=2, content="old_name = 'test'", similarity=0.74
+                        )
+                    ],
+                ),
+            ],
+        )
+
+        message = _format_batch_failure(result)
+
+        assert "1 of 2 changes failed" in message
+        assert "change 1: Pattern not found" in message
+        assert "line 2 (74% match)" in message
+        assert "old_name = 'test'" in message
+
+
+class TestEditContentPreviewDefault:
+    """edit_content applies by default; preview=True dry-runs (F-09)."""
+
+    @pytest.fixture
+    def editable_file(self, tmp_path):
+        """Create editable file."""
+        content = "old_value = 1\nold_name = 'test'\n"
+        file = tmp_path / "edit_test.py"
+        file.write_text(content)
+        return str(file)
+
+    def test_default_applies_edit_in_one_call(self, editable_file):
+        """Default (no preview arg) writes the file and creates a backup."""
+        result = edit_content(
+            editable_file,
+            changes=[{"search": "old_value", "replace": "new_value"}],
+        )
+
+        assert result["success"] is True
+        assert result["backup_created"] is not None
+        assert "new_value" in Path(editable_file).read_text()
+
+    def test_preview_true_still_dry_runs(self, editable_file):
+        """preview=True shows the diff without writing."""
+        original = Path(editable_file).read_text()
+
+        result = edit_content(
+            editable_file,
+            changes=[{"search": "old_value", "replace": "new_value"}],
+            preview=True,
+        )
+
+        assert result["success"] is True
+        assert result["backup_created"] is None
+        assert Path(editable_file).read_text() == original
+
+
+class TestHandleToolErrorsCatchAll:
+    """Unexpected exceptions must not kill the server (F-10)."""
+
+    def test_unexpected_exception_becomes_tool_error(self):
+        """TypeError and friends convert to ToolError instead of escaping."""
+
+        @handle_tool_errors
+        def boom() -> dict:
+            raise TypeError("'NoneType' object is not subscriptable")
+
+        with pytest.raises(ToolError, match="Unexpected tool failure: TypeError"):
+            boom()
+
+    def test_deliberate_tool_error_passes_through(self):
+        """ToolErrors raised by tool bodies keep their original message."""
+
+        @handle_tool_errors
+        def deliberate() -> dict:
+            raise ToolError("Empty changes array. Provide at least one change.")
+
+        with pytest.raises(ToolError, match="^Empty changes array"):
+            deliberate()
