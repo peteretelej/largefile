@@ -658,6 +658,9 @@ def read_content(
 
     if budget_truncated and next_offset is not None:
         lines_returned = next_offset - start_line
+        # Mirror the semantic mode: end_line follows the fitted count so
+        # resuming from end_line + 1 does not skip the omitted lines
+        end_line = start_line + lines_returned - 1
     else:
         lines_returned = end_line - start_line + 1
 
@@ -1280,7 +1283,12 @@ def search_directory(
 
         rel_path = os.path.relpath(abs_path, dir_path).replace("\\", "/")
 
+        # Build the file's match list incrementally so the byte budget cuts
+        # within the group, including the first one; the very first match is
+        # always kept so the response still shows the file's matches
+        first_group = not results
         match_dicts: list[dict] = []
+        group_bytes = _payload_size_bytes({"file": rel_path, "matches": []})
         for m in clipped:
             line_num = m.line_number
 
@@ -1298,34 +1306,39 @@ def search_directory(
                 if i <= len(lines)
             ]
             match_content, is_truncated = truncate_line(m.content)
-            match_dicts.append(
-                {
-                    "line_number": line_num,
-                    "match": match_content,
-                    "context_before": context_before,
-                    "context_after": context_after,
-                    "similarity_score": m.similarity_score,
-                    "match_type": m.match_type,
-                    "truncated": is_truncated,
-                }
-            )
+            match_dict = {
+                "line_number": line_num,
+                "match": match_content,
+                "context_before": context_before,
+                "context_after": context_after,
+                "similarity_score": m.similarity_score,
+                "match_type": m.match_type,
+                "truncated": is_truncated,
+            }
+            # +2 covers the JSON list separator so the estimate never
+            # undershoots the serialized group size
+            match_bytes = _payload_size_bytes(match_dict) + 2
+            if (
+                match_dicts or not first_group
+            ) and total_bytes + group_bytes + match_bytes > config.max_output_bytes:
+                break
+            match_dicts.append(match_dict)
+            group_bytes += match_bytes
 
         file_result = {"file": rel_path, "matches": match_dicts}
-        file_size = _payload_size_bytes(file_result)
 
-        # Stop before exceeding the response byte budget; always include
-        # at least the first file with matches
-        if results and total_bytes + file_size > config.max_output_bytes:
+        if not match_dicts:
+            # Even the first match didn't fit: stop the walk here
             truncated = True
             truncated_at = rel_path
             break
 
         results.append(file_result)
-        total_matches += len(clipped)
+        total_matches += len(match_dicts)
         files_with_matches += 1
-        total_bytes += file_size
+        total_bytes += _payload_size_bytes(file_result)
 
-        if len(clipped) < len(matches):
+        if len(match_dicts) < len(matches):
             truncated = True
             truncated_at = rel_path
             break

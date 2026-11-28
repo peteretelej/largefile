@@ -379,10 +379,16 @@ if recent_errors:
 **AI Assistant workflow:**
 ```python
 # AI configures for minimal memory usage
+# Config is a module singleton built at import time, so these variables must
+# be set before the tools are imported (or before the MCP server starts).
+# For the server, put them in the MCP client's server environment instead.
 import os
 
 os.environ["LARGEFILE_MEMORY_THRESHOLD_MB"] = "10"  # Conservative memory
 os.environ["LARGEFILE_MAX_OUTPUT_BYTES"] = "8000"  # Smaller responses
+
+# Import only after the environment variables above are set
+from src.tools import get_overview, read_content, search_content
 
 # AI processes file in chunks
 large_file = "/path/to/large_dataset.csv"

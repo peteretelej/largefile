@@ -59,7 +59,14 @@ def _decoding_candidates(file_path: str) -> list[_EncodingCandidate]:
     if not is_utf7:
         try:
             sample.decode(utf8_primary)
-            return [(utf8_primary, "strict")]
+            # Clean sample, but the full file may still hide an invalid byte
+            # late in the stream; keep the cheap fallbacks behind the fast
+            # path so decoding falls through instead of failing outright
+            return [
+                (utf8_primary, "strict"),
+                ("cp1252", "strict"),
+                ("utf-8", "replace"),
+            ]
         except UnicodeDecodeError:
             pass
 

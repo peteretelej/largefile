@@ -6,17 +6,19 @@ timeout, the raised max_results ceiling, and lazy heavy imports.
 """
 
 import json
+import signal
 import subprocess
 import sys
 import threading
 import time
+import unittest
 from pathlib import Path
 
 import pytest
 
 from src.config import config
 from src.exceptions import SearchError
-from src.file_access import _decode_bytes, read_file_content_with_info
+from src.file_access import _decode_bytes, read_file_content_with_info, read_tail
 from src.search_engine import find_regex_matches
 from src.tools import get_overview, read_content, search_content
 
@@ -83,6 +85,22 @@ class TestReadContentBudget:
         assert result["next_offset"] == 4  # the giant line itself
         assert "next_offset" in result
 
+    def test_lines_mode_budget_cut_moves_end_line(self, tmp_path: Path):
+        # ~1KB lines: the budget fits ~15, so the cut must pull end_line
+        # down with the fitted count and resume must continue cleanly
+        path = tmp_path / "wide.txt"
+        path.write_text(
+            "".join(f"line {i:03d} " + "x" * 1000 + "\n" for i in range(1, 101))
+        )
+        result = read_content(str(path), offset=1, limit=100)
+        assert result["truncated"] is True
+        assert result["lines_returned"] < 100
+        assert result["end_line"] == result["start_line"] + result["lines_returned"] - 1
+        assert result["next_offset"] == result["end_line"] + 1
+        resumed = read_content(str(path), offset=result["next_offset"], limit=100)
+        assert resumed["start_line"] == result["next_offset"]
+        assert resumed["content"].startswith(f"line {result['next_offset']:03d} ")
+
     def test_lines_mode_giant_first_line(self, tmp_path: Path):
         path = tmp_path / "giant_first.txt"
         path.write_text("g" * 1_000_000 + "\nsecond\nthird\n")
@@ -134,6 +152,24 @@ class TestSearchDirectoryBudget:
         assert result["total_matches"] == returned
         assert returned > 0
 
+    def test_budget_applies_within_first_file_group(self, tmp_path: Path):
+        # One file with many long matches must not bypass the budget just
+        # because it is the first (and only) group
+        (tmp_path / "one.txt").write_text(
+            "".join("needle " + "y" * 500 + "\n" for _ in range(100))
+        )
+        from src.tools import search_directory
+
+        result = search_directory(str(tmp_path), "needle", fuzzy=False, context_lines=0)
+        size = len(json.dumps(result, default=str))
+        assert size < config.max_output_bytes + 500  # summary keys slack
+        assert result["truncated"] is True
+        assert result["truncated_at"] == "one.txt"
+        assert result["results"], "expected a bounded prefix of matches"
+        returned = sum(len(g["matches"]) for g in result["results"])
+        assert result["total_matches"] == returned
+        assert 0 < returned < 100
+
 
 # --------------------------------------------------------------------------- #
 # Item 2: UTF-8-first decoding with safe fallback
@@ -166,6 +202,19 @@ class TestDecodingFallback:
         assert "copyright" in content and "\xa9" in content
         assert encoding in ("cp1252", "iso8859-1", "iso-8859-1", "windows-1252")
         assert warning is not None
+
+    def test_late_invalid_byte_falls_back_after_clean_sample(self, tmp_path: Path):
+        # The ASCII sample passes the strict utf-8 fast path, but a cp1252
+        # byte late in the file must fall through to the fallback chain
+        # instead of making the file unreadable
+        path = tmp_path / "big.log"
+        path.write_bytes(b"ok line\n" * 9000 + b"caf\xe9 late\n")
+        content, encoding, warning = read_file_content_with_info(str(path))
+        assert "caf\xe9 late" in content
+        assert encoding == "cp1252"
+        assert warning is not None
+        tail = read_tail(str(path), 2)
+        assert "caf\xe9 late" in tail["content"]
 
     def test_real_utf7_bom_decodes_as_utf7(self, tmp_path: Path):
         path = tmp_path / "legacy.txt"
@@ -344,6 +393,9 @@ class TestOutlineStatus:
 
 
 class TestRegexTimeout:
+    # SIGALRM cannot interrupt C-level re without interval timers (absent on
+    # Windows); the between-lines test below covers the fallback path there
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "SIGALRM unavailable")
     def test_catastrophic_pattern_raises_on_main_thread(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config, "search_timeout", 1)
         path = tmp_path / "big.txt"
