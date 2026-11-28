@@ -109,7 +109,7 @@ class TestGetOverviewDiff:
     # ------------------------------------------------------------------ #
 
     def test_get_overview_with_changed_lines_simple_outline(self, tmp_path: Path):
-        """Non-tree-sitter files still get their simple outline items marked."""
+        """Extensions without a parser report unsupported instead of fake counts."""
         txt_file = tmp_path / "notes.txt"
         txt_file.write_text(
             "TODO: Section One\n"  # line 1
@@ -121,18 +121,10 @@ class TestGetOverviewDiff:
 
         result = get_overview(str(txt_file), changed_lines=[[1, 2, "modified"]])
 
-        # Outline must be non-empty so the loop below is not vacuous
-        assert len(result["outline"]) > 0
-
-        # changed_symbols should exist in the response
-        assert "changed_symbols" in result
-
-        # All outline items should have the changes key
-        for item in result["outline"]:
-            assert "changes" in item
-
-        # At least one item should actually be marked as changed
-        assert any(item["changes"] is not None for item in result["outline"])
+        # Unsupported extensions report their status honestly
+        assert result["outline_status"] == "unsupported_language"
+        assert result["changed_lines_status"] == "unsupported"
+        assert "changed_symbols" not in result
 
     # ------------------------------------------------------------------ #
     # Error handling: invalid changed_lines

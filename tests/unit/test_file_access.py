@@ -12,8 +12,8 @@ import pytest
 
 from src.exceptions import FileAccessError
 from src.file_access import (
-    _read_file_lines_streaming,
     _read_file_streaming,
+    _split_lines,
     choose_file_strategy,
     detect_file_encoding,
     get_file_info,
@@ -616,13 +616,15 @@ class TestStreamingStrategy:
             temp_path = f.name
 
         try:
-            result = _read_file_streaming(temp_path, "utf-8")
+            result, encoding, warning = _read_file_streaming(temp_path)
             assert result == content
+            assert encoding == "utf-8"
+            assert warning is None
         finally:
             Path(temp_path).unlink()
 
     def test_streaming_read_lines(self):
-        """Test _read_file_lines_streaming function."""
+        """Test line reading of streaming-strategy content."""
         content = "Line 1\nLine 2\nLine 3\n"
 
         with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
@@ -630,7 +632,8 @@ class TestStreamingStrategy:
             temp_path = f.name
 
         try:
-            lines = _read_file_lines_streaming(temp_path, "utf-8")
+            text, _, _ = _read_file_streaming(temp_path)
+            lines = _split_lines(text)
             assert len(lines) == 3
             assert lines[0] == "Line 1\n"
             assert lines[2] == "Line 3\n"
@@ -646,7 +649,8 @@ class TestStreamingStrategy:
             temp_path = f.name
 
         try:
-            lines = _read_file_lines_streaming(temp_path, "utf-8")
+            text, _, _ = _read_file_streaming(temp_path)
+            lines = _split_lines(text)
             assert len(lines) == 3
             assert lines[2] == "Line 3"  # Last line without newline
         finally:

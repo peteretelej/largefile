@@ -339,6 +339,7 @@ class TestSearchDirectorySearchModes:
         with patch("src.tools.config") as mock_cfg:
             mock_cfg.max_dir_search_files = 2
             mock_cfg.max_dir_search_results = 100
+            mock_cfg.max_output_bytes = 16000
             mock_cfg.ignored_dir_patterns = []
             result = search_directory(str(tmp_path), "x", fuzzy=False)
 
