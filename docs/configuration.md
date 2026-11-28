@@ -6,6 +6,8 @@ Environment-based configuration for the Largefile MCP Server.
 
 Largefile uses environment variables for all configuration to keep MCP tool signatures clean and simple. Set these variables before starting your MCP client.
 
+Note: `context_lines` and `max_results` are per-call tool parameters, not environment variables - pass them on each `search_content` / `read_content` / `search_directory` call.
+
 ## File Processing
 
 ### Memory Thresholds
@@ -21,8 +23,8 @@ LARGEFILE_MMAP_THRESHOLD_MB=500
 ```
 
 **File Access Strategy:**
-- **< 50MB**: Loaded into memory with Tree-sitter AST caching
-- **50-500MB**: Memory-mapped access with streaming search
+- **< 50MB**: Loaded into memory
+- **50-500MB**: Memory-mapped access
 - **> 500MB**: Chunk-based streaming processing
 
 ### Line Handling
@@ -46,17 +48,11 @@ LARGEFILE_TRUNCATE_LENGTH=500
 
 ### Fuzzy Matching
 
-Control fuzzy search sensitivity and behavior:
+Control fuzzy search sensitivity:
 
 ```bash
 # Minimum similarity score for fuzzy matches (default: 0.8)
 LARGEFILE_FUZZY_THRESHOLD=0.8
-
-# Maximum search results returned (default: 20)
-LARGEFILE_MAX_SEARCH_RESULTS=20
-
-# Context lines before/after matches (default: 2)
-LARGEFILE_CONTEXT_LINES=2
 ```
 
 **Fuzzy Threshold Values:**
@@ -66,14 +62,20 @@ LARGEFILE_CONTEXT_LINES=2
 - `0.7`: Loose matching - more results, lower precision
 - `< 0.7`: Not recommended - too many false positives
 
+### Regex Search Timeout
+
+```bash
+# Time budget for regex search execution, in seconds (default: 5)
+LARGEFILE_SEARCH_TIMEOUT=5
+```
+
+Regex searches are bounded by this budget so pathological patterns cannot hang a session. When the budget is exhausted, the search stops and reports truncation.
+
 ### Performance Settings
 
 ```bash
 # Chunk size for streaming large files (default: 8192 bytes)
 LARGEFILE_STREAMING_CHUNK_SIZE=8192
-
-# Enable parallel processing for multi-pattern search (default: true)
-LARGEFILE_ENABLE_PARALLEL_SEARCH=true
 ```
 
 ## Tree-sitter Configuration
@@ -83,18 +85,11 @@ Control semantic analysis features:
 ```bash
 # Enable/disable Tree-sitter parsing (default: true)
 LARGEFILE_ENABLE_TREE_SITTER=true
-
-# Maximum time for AST parsing (default: 5 seconds)
-LARGEFILE_TREE_SITTER_TIMEOUT=5
-
-# Cache parsed ASTs for session reuse (default: true)
-LARGEFILE_ENABLE_AST_CACHE=true
 ```
 
 **When to Disable Tree-sitter:**
 - Working primarily with non-code text files
 - Memory constraints in containerized environments
-- Parsing timeouts on very large or complex files
 - Language not supported (falls back to text-based analysis)
 
 ## Backup and Safety
@@ -110,17 +105,17 @@ LARGEFILE_MAX_BACKUPS=10
 ```
 
 **Backup Behavior:**
-- Automatic backup created before every edit operation
-- Backups named: `{filename}.{path_hash}.{timestamp}` for uniqueness
+- Automatic backup created before every edit operation (and before each revert)
+- Backups named: `{filename}.{path_hash}.{id}` for uniqueness
 - Old backups automatically cleaned up based on `MAX_BACKUPS`
 - Use `revert_edit` tool to restore any backup
 
 **Backup Naming Convention:**
 ```
-example.py.a1b2c3d4.20240115_143022
+example.py.a1b2c3d4.1764316000
 │         │        │
-│         │        └── Timestamp (YYYYMMDD_HHMMSS)
-│         └── Path hash (first 8 chars of SHA-256)
+│         │        └── Backup ID (Unix epoch; unique, subsecond resolution)
+│         └── Path hash (first 8 chars of MD5 of the absolute path)
 └── Original filename
 ```
 
@@ -140,7 +135,7 @@ LARGEFILE_SIMILAR_MATCH_THRESHOLD=0.6
 - When `edit_content` fails to find a pattern, it searches for similar lines
 - Returns up to `SIMILAR_MATCH_LIMIT` suggestions with similarity scores
 - Only shows matches above `SIMILAR_MATCH_THRESHOLD` (0.0-1.0 scale)
-- Includes actionable suggestion like "Did you mean X on line Y?"
+- Suggestions are actionable, e.g. "Found 2 similar pattern(s). Use one as your search text."
 
 ## Batch Editing
 
@@ -154,30 +149,16 @@ LARGEFILE_MAX_BATCH_CHANGES=50
 **Batch Editing Behavior:**
 - Prevents excessively large batch operations
 - All changes in a batch share a single backup
-- Partial success is supported (some changes can fail)
-- Per-change results include individual error details
+- All-or-nothing: if any change fails, nothing is written and the tool raises an error with per-change details
+- Each edit creates an automatic backup, and `revert_edit` restores it
 
-## Logging and Debug
+## Logging
 
-Control logging output and debug information:
+Control logging output (logs go to stderr):
 
 ```bash
-# Log level: DEBUG, INFO, WARNING, ERROR (default: INFO)
-LARGEFILE_LOG_LEVEL=INFO
-
-# Enable performance metrics logging (default: false)
-LARGEFILE_ENABLE_METRICS=false
-
-# Log file path (default: stderr)
-LARGEFILE_LOG_FILE="/path/to/largefile.log"
-```
-
-**Debug Mode:**
-```bash
-# Enable all debug features
-LARGEFILE_LOG_LEVEL=DEBUG
-LARGEFILE_ENABLE_METRICS=true
-LARGEFILE_TREE_SITTER_TIMEOUT=10
+# Log level: DEBUG, INFO, WARNING, ERROR (default: WARNING)
+LARGEFILE_LOG_LEVEL=WARNING
 ```
 
 ## Example Configurations
@@ -191,15 +172,14 @@ For fast machines with plenty of memory:
 LARGEFILE_MEMORY_THRESHOLD_MB=200
 LARGEFILE_MMAP_THRESHOLD_MB=2000
 
-# More aggressive search
-LARGEFILE_MAX_SEARCH_RESULTS=50
+# Looser fuzzy matching
 LARGEFILE_FUZZY_THRESHOLD=0.7
 
 # Larger chunks for streaming
 LARGEFILE_STREAMING_CHUNK_SIZE=65536
 
-# Extended timeouts
-LARGEFILE_TREE_SITTER_TIMEOUT=10
+# Longer regex search budget
+LARGEFILE_SEARCH_TIMEOUT=10
 ```
 
 ### Memory-Constrained Environment
@@ -211,15 +191,8 @@ For containers or low-memory systems:
 LARGEFILE_MEMORY_THRESHOLD_MB=10
 LARGEFILE_MMAP_THRESHOLD_MB=50
 
-# Disable caching
-LARGEFILE_ENABLE_AST_CACHE=false
-
 # Smaller chunks
 LARGEFILE_STREAMING_CHUNK_SIZE=4096
-
-# Stricter search limits
-LARGEFILE_MAX_SEARCH_RESULTS=10
-LARGEFILE_CONTEXT_LINES=1
 ```
 
 ### Text-Only Processing
@@ -229,12 +202,9 @@ For non-code files or when Tree-sitter isn't needed:
 ```bash
 # Disable semantic features
 LARGEFILE_ENABLE_TREE_SITTER=false
-LARGEFILE_ENABLE_AST_CACHE=false
 
 # Focus on text search performance
 LARGEFILE_FUZZY_THRESHOLD=0.8
-LARGEFILE_MAX_SEARCH_RESULTS=30
-LARGEFILE_ENABLE_PARALLEL_SEARCH=true
 ```
 
 ### Development and Testing
@@ -244,11 +214,9 @@ For debugging and development:
 ```bash
 # Verbose logging
 LARGEFILE_LOG_LEVEL=DEBUG
-LARGEFILE_ENABLE_METRICS=true
 
-# Preserve all data
-LARGEFILE_MAX_BACKUPS_PER_FILE=100
-LARGEFILE_COMPRESS_BACKUPS=false
+# Preserve more history
+LARGEFILE_MAX_BACKUPS=100
 
 # Detailed truncation
 LARGEFILE_MAX_LINE_LENGTH=500
@@ -271,7 +239,7 @@ echo "test content" > test.txt
 **Common Issues:**
 - **Memory errors**: Reduce `MEMORY_THRESHOLD_MB`
 - **Slow performance**: Increase chunk sizes or disable Tree-sitter
-- **Too many/few search results**: Adjust `FUZZY_THRESHOLD` and `MAX_SEARCH_RESULTS`
+- **Too many/few search results**: Tune `FUZZY_THRESHOLD`, or pass `max_results` per call
 - **Backup failures**: Check `BACKUP_DIR` permissions
 
 ## Performance Tuning
@@ -279,25 +247,21 @@ echo "test content" > test.txt
 ### Memory Optimization
 
 1. **Profile your typical file sizes** - set thresholds appropriately
-2. **Monitor memory usage** - enable metrics to track consumption
-3. **Adjust AST caching** - disable for very large codebases
-4. **Use streaming** - for files that don't need semantic analysis
+2. **Use streaming** - for files that don't need semantic analysis
+3. **Lower `LARGEFILE_TRUNCATE_LENGTH`** - smaller responses, less context window usage
 
 ### Search Optimization
 
 1. **Tune fuzzy threshold** - balance precision vs recall
-2. **Limit context lines** - reduce for performance, increase for clarity
-3. **Use exact matching** - when possible for fastest results
-4. **Parallel search** - enable for multi-pattern workflows
+2. **Limit context lines** - pass a smaller `context_lines` per call
+3. **Use exact matching** - `fuzzy=false` per call for fastest results
+4. **Narrow directory searches** - use `include_pattern` before searching large trees
 
 ### File Handling
 
 1. **SSD storage** - dramatically improves memory-mapped performance
-2. **Backup location** - use fast storage for backup directory
-3. **Compression** - enable for backup storage efficiency
-4. **Cleanup frequency** - adjust max backups based on usage
-
-See [Performance Documentation](performance.md) for detailed benchmarks and optimization guides.
+2. **Backup location** - use fast storage for `LARGEFILE_BACKUP_DIR`
+3. **Cleanup** - adjust `LARGEFILE_MAX_BACKUPS` based on usage
 
 ## Directory Listing Configuration
 
@@ -335,7 +299,7 @@ LARGEFILE_MAX_DIR_SEARCH_FILES=10000
   When reached, `truncated=True` and `truncated_at` indicates where scanning stopped.
 - `LARGEFILE_MAX_DIR_SEARCH_FILES` is a hard cap on *files visited* (not matches).
   Protects against very deep or wide trees; `truncated=True` is set when triggered.
-- `LARGEFILE_IGNORED_DIR_PATTERNS` is shared with `list_directory` — one config
-  controls both tools.
+- `LARGEFILE_IGNORED_DIR_PATTERNS` is shared with `list_directory` (one config
+  controls both tools).
 - `fuzzy=False` is the default for `search_directory`; enabling it on large trees
   can be slow. Use `include_pattern` to narrow the scope first.

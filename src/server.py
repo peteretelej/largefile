@@ -303,7 +303,8 @@ def list_directory(
     max_depth: Annotated[
         int,
         Field(
-            description="How many levels deep to recurse (default: 1 = direct children only)."
+            description="How many levels deep to recurse (default: 1 = direct children only).",
+            ge=1,
         ),
     ] = 1,
     max_entries: Annotated[
