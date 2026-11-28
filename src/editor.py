@@ -450,7 +450,9 @@ def batch_edit_content(
 
     # Read original content
     try:
-        original_content = read_file_content(canonical_path)
+        # raw=True keeps the file's original line endings so the edit
+        # round-trip never rewrites a file's CRLF/LF style
+        original_content = read_file_content(canonical_path, raw=True)
     except Exception as e:
         raise EditError(f"Cannot read {file_path}: {e}") from e
 

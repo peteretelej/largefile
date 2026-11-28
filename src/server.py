@@ -48,8 +48,11 @@ def get_overview(
     Use FIRST when working with any file over 1000 lines or when you need to
     understand file structure. Returns: line count, byte size, binary detection,
     long line stats, section headings, and suggested search patterns. For code
-    files, uses Tree-sitter to extract functions, classes, and structure. Does
-    NOT return file content - use read_content or search_content for that.
+    files, uses Tree-sitter to extract functions, classes, and structure;
+    Markdown files get ATX headings. The response includes outline_status:
+    "ok" (outline produced), "unsupported_language" (no parser/extractor for
+    the extension), or "parse_failed" (grammar error). Does NOT return file
+    content - use read_content or search_content for that.
     """
     return tools.get_overview(absolute_file_path, changed_lines=changed_lines)  # type: ignore[no-any-return]
 
@@ -69,7 +72,7 @@ def search_content(
         ),
     ],
     max_results: Annotated[
-        int, Field(description="Maximum results to return (1-100)", ge=1, le=100)
+        int, Field(description="Maximum results to return (1-500)", ge=1, le=500)
     ] = 20,
     context_lines: Annotated[
         int, Field(description="Lines of context before/after each match")
@@ -357,9 +360,9 @@ def search_directory(
     max_results: Annotated[
         int | None,
         Field(
-            description="Total match cap across all files. Defaults to server config (100).",
+            description="Total match cap across all files (1-500). Defaults to server config (100).",
             ge=1,
-            le=100,
+            le=500,
         ),
     ] = None,
     context_lines: Annotated[

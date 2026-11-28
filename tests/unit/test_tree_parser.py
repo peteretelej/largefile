@@ -423,7 +423,7 @@ class TestJavaSupport:
         child.text = expected_name_fragment.encode()
         node.children = [child]
 
-        item = create_outline_item_from_node(node, depth=1)
+        item = create_outline_item_from_node(node, depth=1, file_path="Test.java")
         assert item is not None
         assert item.type == expected_type
         assert expected_name_fragment in item.name

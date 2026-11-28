@@ -33,7 +33,9 @@ class Config:
     enable_tree_sitter: bool = (
         os.getenv("LARGEFILE_ENABLE_TREE_SITTER", "true").lower() == "true"
     )
-    tree_sitter_timeout: int = int(os.getenv("LARGEFILE_TREE_SITTER_TIMEOUT", "5"))
+    search_timeout: int = int(os.getenv("LARGEFILE_SEARCH_TIMEOUT", "5"))
+
+    max_output_bytes: int = int(os.getenv("LARGEFILE_MAX_OUTPUT_BYTES", "16000"))
 
     max_dir_entries: int = int(os.getenv("LARGEFILE_MAX_DIR_ENTRIES", "200"))
     max_dir_search_results: int = int(

@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import logging
 import mmap
@@ -5,16 +6,92 @@ import os
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-
-import chardet
+from types import ModuleType
+from typing import IO, TypeVar
 
 from .config import config
 from .data_models import BackupInfo
 from .exceptions import FileAccessError
 
 logger = logging.getLogger(__name__)
+
+# UTF-7 streams begin with this BOM-like sequence; never guess utf-7 without it
+_UTF7_BOM = b"+/v8"
+
+# Encoding candidates are (encoding, errors) pairs tried in order
+_EncodingCandidate = tuple[str, str]
+
+
+@functools.lru_cache(maxsize=1)
+def _get_chardet() -> ModuleType:
+    """Import chardet lazily; it is only needed when UTF-8 decoding fails."""
+    import chardet
+
+    return chardet
+
+
+def _read_bytes_sample(file_path: str, size: int = 65536) -> bytes:
+    try:
+        with open(file_path, "rb") as f:
+            return f.read(size)
+    except OSError:
+        return b""
+
+
+def _looks_like_utf7(sample: bytes) -> bool:
+    return sample.startswith(_UTF7_BOM)
+
+
+def _decoding_candidates(file_path: str) -> list[_EncodingCandidate]:
+    """Build the ordered (encoding, errors) candidates for decoding a file.
+
+    UTF-8 first (chardet mis-classifies plain UTF-8/ASCII as utf-7 and other
+    codecs), chardet's guess only when strict UTF-8 fails, then a cp1252
+    retry, then utf-8 with replacement characters as a last resort.
+    """
+    sample = _read_bytes_sample(file_path)
+    is_utf7 = _looks_like_utf7(sample)
+    utf8_primary = "utf-8-sig" if sample.startswith(b"\xef\xbb\xbf") else "utf-8"
+
+    if not is_utf7:
+        try:
+            sample.decode(utf8_primary)
+            return [(utf8_primary, "strict")]
+        except UnicodeDecodeError:
+            pass
+
+    candidates: list[_EncodingCandidate] = [("utf-8-sig", "strict")]
+
+    if is_utf7:
+        # A UTF-7 stream starts with +/v8; decode it as utf-7 ahead of UTF-8
+        candidates.insert(0, ("utf-7", "strict"))
+    else:
+        detected = _chardet_encoding(sample)
+        if (
+            detected
+            and detected.lower() not in ("utf-8", "utf-8-sig", "ascii")
+            and detected.lower() != "utf-7"  # only with a BOM, handled above
+        ):
+            candidates.append((detected, "strict"))
+
+    candidates.append(("cp1252", "strict"))
+    candidates.append(("utf-8", "replace"))
+    return candidates
+
+
+def _chardet_encoding(sample: bytes) -> str | None:
+    if not sample:
+        return None
+    result = _get_chardet().detect(sample)
+    encoding = result.get("encoding") if result else None
+    if not isinstance(encoding, str) or not encoding:
+        return None
+    if result and result.get("confidence", 0) < 0.7:
+        return None
+    return encoding
 
 
 def normalize_path(file_path: str) -> str:
@@ -112,7 +189,7 @@ def is_binary_file(path: str, check_bytes: int = 8192) -> tuple[bool, str | None
 
         # Step 4: Has null bytes but no BOM - try chardet
         # This catches UTF-16 files without BOM
-        result = chardet.detect(chunk)
+        result = _get_chardet().detect(chunk)
         detected_encoding = result.get("encoding") if result else None
         if detected_encoding:
             encoding_lower = detected_encoding.lower()
@@ -242,30 +319,28 @@ def choose_file_strategy(file_size: int) -> str:
 
 
 def detect_file_encoding(file_path: str) -> str:
-    """Detect file encoding using chardet with utf-8 fallback."""
-    try:
-        with open(file_path, "rb") as f:
-            sample = f.read(65536)  # 64KB sample
+    """Detect file encoding; UTF-8-first with BOM sniffing.
 
-        if not sample:
-            return "utf-8"
-
-        result = chardet.detect(sample)
-
-        # If chardet detects ASCII, try UTF-8 first since ASCII is subset of UTF-8
-        # and UTF-8 is more robust for files that might have non-ASCII later
-        encoding = result.get("encoding") if result else None
-        if encoding and encoding.lower() == "ascii":
-            return "utf-8"
-
-        # Use detection only if confidence is reasonable (>= 0.7)
-        if result and result.get("confidence", 0) >= 0.7:
-            return result["encoding"] or "utf-8"
-        else:
-            return "utf-8"
-
-    except Exception:
+    chardet is intentionally not used here: it mis-classifies plain
+    UTF-8/ASCII files (commonly as utf-7), which caused decode crashes.
+    The actual fallback chain lives in _decoding_candidates.
+    """
+    sample = _read_bytes_sample(file_path)
+    if not sample:
         return "utf-8"
+
+    for bom, encoding in sorted(
+        _TEXT_ENCODING_BOMS.items(), key=lambda item: len(item[0]), reverse=True
+    ):
+        if sample.startswith(bom):
+            return "utf-8" if encoding == "utf-8-sig" else encoding
+
+    try:
+        sample.decode("utf-8")
+    except UnicodeDecodeError:
+        # Non-UTF-8 bytes exist; the read path resolves the real encoding
+        return "utf-8"
+    return "utf-8"
 
 
 def get_file_info(file_path: str) -> dict:
@@ -284,150 +359,194 @@ def get_file_info(file_path: str) -> dict:
         raise FileAccessError(f"Cannot access file {file_path}: {e}") from e
 
 
-def read_file_content(file_path: str) -> str:
-    """Read file content using auto-detected encoding and optimal strategy."""
+def _normalize_newlines(text: str) -> str:
+    """Fold \r\n and lone \r to \n, matching text-mode universal newlines."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _split_lines(text: str) -> list[str]:
+    """Split on \n keeping line ends, like text-mode readlines()."""
+    if not text:
+        return []
+    parts = text.split("\n")
+    last = parts.pop()
+    lines = [part + "\n" for part in parts]
+    if last:
+        lines.append(last)
+    return lines
+
+
+def _decode_bytes(
+    data: bytes, candidates: list[_EncodingCandidate], fold_newlines: bool = True
+) -> tuple[str, str, str | None]:
+    """Decode bytes trying candidates in order.
+
+    Returns (text, encoding_used, warning). The warning is set when a
+    non-primary encoding or replacement characters were used. With
+    fold_newlines=False the text keeps the file's original line endings.
+    """
+    first_failure: str | None = None
+    last_error: UnicodeDecodeError | None = None
+    for index, (encoding, errors) in enumerate(candidates):
+        try:
+            text = data.decode(encoding, errors)
+        except UnicodeDecodeError as e:
+            last_error = e
+            if first_failure is None:
+                first_failure = encoding
+            continue
+        display = "utf-8" if encoding == "utf-8-sig" else encoding
+        text_out = _normalize_newlines(text) if fold_newlines else text
+        if index == 0:
+            return text_out, display, None
+        if errors == "replace":
+            warning = (
+                "Could not decode file with any supported encoding; "
+                "showing replacement characters"
+            )
+        else:
+            warning = (
+                f"Could not decode file as {first_failure}; "
+                f"decoded using {display}"
+            )
+        return text_out, display, warning
+    raise FileAccessError(
+        f"Could not decode file with any supported encoding: {last_error}"
+    ) from last_error
+
+
+def _warning_if_fallback(
+    candidates: list[_EncodingCandidate], success_index: int, first_failure: str | None
+) -> str | None:
+    """Build the fallback warning for a successful candidate at success_index."""
+    if success_index == 0:
+        return None
+    encoding, errors = candidates[success_index]
+    display = "utf-8" if encoding == "utf-8-sig" else encoding
+    if errors == "replace":
+        return (
+            "Could not decode file with any supported encoding; "
+            "showing replacement characters"
+        )
+    return f"Could not decode file as {first_failure}; decoded using {display}"
+
+
+_T = TypeVar("_T")
+
+
+def _read_text_with_fallback(
+    canonical_path: str,
+    read_with: Callable[[IO[str]], _T],
+    display_path: str,
+) -> tuple[_T, str | None]:
+    """Run a streaming text read under the encoding fallback chain.
+
+    ``read_with`` may fail partway through with UnicodeDecodeError; the file
+    is reopened with the next candidate until one succeeds. This keeps
+    memory-bounded reads (tail/head) out of whole-file decoding.
+    """
+    candidates = _decoding_candidates(canonical_path)
+    first_failure: str | None = None
+    last_error: UnicodeDecodeError | None = None
+    for index, (encoding, errors) in enumerate(candidates):
+        try:
+            with open(canonical_path, encoding=encoding, errors=errors) as f:
+                result = read_with(f)
+            return result, _warning_if_fallback(candidates, index, first_failure)
+        except UnicodeDecodeError as e:
+            last_error = e
+            if first_failure is None:
+                first_failure = encoding
+    raise FileAccessError(
+        f"Could not decode {display_path} with any supported encoding: {last_error}"
+    ) from last_error
+
+
+def read_file_content_with_info(
+    file_path: str, *, raw: bool = False
+) -> tuple[str, str, str | None]:
+    """Read file content returning (content, encoding_used, encoding_warning).
+
+    With raw=True the content keeps the file's original line endings
+    (no universal-newline folding); the edit round-trip relies on this
+    so an edit never rewrites a file's CRLF/LF style.
+    """
     canonical_path = normalize_path(file_path)
     file_info = get_file_info(canonical_path)
     strategy = file_info["strategy"]
-    encoding = detect_file_encoding(canonical_path)
+    fold_newlines = not raw
 
     if strategy == "memory":
-        return _read_file_memory(canonical_path, encoding)
+        return _read_file_memory(canonical_path, fold_newlines)
     elif strategy == "mmap":
-        return _read_file_mmap(canonical_path, encoding)
+        return _read_file_mmap(canonical_path, fold_newlines)
     else:  # streaming
-        return _read_file_streaming(canonical_path, encoding)
+        return _read_file_streaming(canonical_path, fold_newlines)
 
 
-def _read_file_memory(file_path: str, encoding: str = "utf-8") -> str:
+def read_file_content(file_path: str, *, raw: bool = False) -> str:
+    """Read file content using auto-detected encoding and optimal strategy."""
+    content, _, _ = read_file_content_with_info(file_path, raw=raw)
+    return content
+
+
+def _read_file_memory(
+    file_path: str, fold_newlines: bool = True
+) -> tuple[str, str, str | None]:
     """Read file content into memory (for small files)."""
     try:
-        # newline="" keeps the file's original line endings untranslated so
-        # edit round-trips do not rewrite them
-        with open(file_path, encoding=encoding, newline="") as f:
-            return f.read()
+        with open(file_path, "rb") as f:
+            data = f.read()
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
         raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise FileAccessError(
-            f"Cannot decode file {file_path} with encoding {encoding}: {e}"
-        ) from e
+    return _decode_bytes(data, _decoding_candidates(file_path), fold_newlines)
 
 
-def _read_file_mmap(file_path: str, encoding: str = "utf-8") -> str:
+def _read_file_mmap(
+    file_path: str, fold_newlines: bool = True
+) -> tuple[str, str, str | None]:
     """Read file content using memory mapping (for medium files)."""
     try:
         with open(file_path, "rb") as f:
             with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-                return mm.read().decode(encoding)
+                data = mm.read()
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
         raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise FileAccessError(
-            f"Cannot decode file {file_path} with encoding {encoding}: {e}"
-        ) from e
     except OSError:
         # Fall back to regular reading if mmap fails
-        return _read_file_memory(file_path, encoding)
+        return _read_file_memory(file_path, fold_newlines)
+    return _decode_bytes(data, _decoding_candidates(file_path), fold_newlines)
 
 
-def _read_file_streaming(file_path: str, encoding: str = "utf-8") -> str:
+def _read_file_streaming(
+    file_path: str, fold_newlines: bool = True
+) -> tuple[str, str, str | None]:
     """Read file content in chunks (for very large files)."""
     try:
         chunks = []
-        # newline="" keeps original line endings, matching the other strategies
-        with open(file_path, encoding=encoding, newline="") as f:
+        with open(file_path, "rb") as f:
             while True:
                 chunk = f.read(config.streaming_chunk_size)
                 if not chunk:
                     break
                 chunks.append(chunk)
-        return "".join(chunks)
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
         raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise FileAccessError(
-            f"Cannot decode file {file_path} with encoding {encoding}: {e}"
-        ) from e
+    return _decode_bytes(
+        b"".join(chunks), _decoding_candidates(file_path), fold_newlines
+    )
+
+
+def read_file_lines_with_info(file_path: str) -> tuple[list[str], str, str | None]:
+    """Read file lines returning (lines, encoding_used, encoding_warning)."""
+    content, encoding, warning = read_file_content_with_info(file_path)
+    return _split_lines(content), encoding, warning
 
 
 def read_file_lines(file_path: str) -> list[str]:
     """Read file content as list of lines using auto-detected encoding and optimal strategy."""
-    canonical_path = normalize_path(file_path)
-    file_info = get_file_info(canonical_path)
-    strategy = file_info["strategy"]
-    encoding = detect_file_encoding(canonical_path)
-
-    if strategy == "memory":
-        return _read_file_lines_memory(canonical_path, encoding)
-    elif strategy == "mmap":
-        return _read_file_lines_mmap(canonical_path, encoding)
-    else:  # streaming
-        return _read_file_lines_streaming(canonical_path, encoding)
-
-
-def _read_file_lines_memory(file_path: str, encoding: str = "utf-8") -> list[str]:
-    """Read file lines into memory (for small files)."""
-    try:
-        with open(file_path, encoding=encoding) as f:
-            return f.readlines()
-    except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
-        raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise FileAccessError(
-            f"Cannot decode file {file_path} with encoding {encoding}: {e}"
-        ) from e
-
-
-def _read_file_lines_mmap(file_path: str, encoding: str = "utf-8") -> list[str]:
-    """Read file lines using memory mapping (for medium files)."""
-    try:
-        with open(file_path, "rb") as f:
-            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-                content = mm.read().decode(encoding)
-                return content.splitlines(keepends=True)
-    except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
-        raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise FileAccessError(
-            f"Cannot decode file {file_path} with encoding {encoding}: {e}"
-        ) from e
-    except OSError:
-        # Fall back to regular reading if mmap fails
-        return _read_file_lines_memory(file_path, encoding)
-
-
-def _read_file_lines_streaming(file_path: str, encoding: str = "utf-8") -> list[str]:
-    """Read file lines in chunks (for very large files)."""
-    try:
-        lines = []
-        buffer = ""
-
-        with open(file_path, encoding=encoding) as f:
-            while True:
-                chunk = f.read(config.streaming_chunk_size)
-                if not chunk:
-                    # Handle remaining buffer
-                    if buffer:
-                        lines.append(buffer)
-                    break
-
-                buffer += chunk
-                # Split on newlines but keep the last incomplete line
-                chunk_lines = buffer.split("\n")
-                buffer = chunk_lines[-1]  # Keep incomplete line
-
-                # Add complete lines (with newlines restored)
-                for line in chunk_lines[:-1]:
-                    lines.append(line + "\n")
-
-        return lines
-    except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
-        raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise FileAccessError(
-            f"Cannot decode file {file_path} with encoding {encoding}: {e}"
-        ) from e
+    lines, _, _ = read_file_lines_with_info(file_path)
+    return lines
 
 
 def read_tail(file_path: str, num_lines: int) -> dict:
@@ -439,51 +558,56 @@ def read_tail(file_path: str, num_lines: int) -> dict:
 
     Returns:
         Dictionary with content, start_line, end_line, and total_lines.
+        Includes encoding_warning when a decode fallback was used.
     """
     from collections import deque
 
     canonical_path = normalize_path(file_path)
     file_info = get_file_info(canonical_path)
-    encoding = detect_file_encoding(canonical_path)
     file_size = file_info["size"]
 
-    try:
-        with open(canonical_path, encoding=encoding) as f:
-            if file_size < config.memory_threshold:
-                # Small file: read all lines into memory
-                lines = f.readlines()
-                total = len(lines)
-                start = max(0, total - num_lines)
-                content = "".join(lines[start:])
-                return {
-                    "content": content,
-                    "start_line": start + 1,  # 1-indexed
-                    "end_line": total,
-                    "total_lines": total,
-                }
-
-            # Large file: stream with deque to limit memory
-            tail: deque[str] = deque(maxlen=num_lines)
-            total = 0
-            for line in f:
-                tail.append(line)
-                total += 1
-
-            content = "".join(tail)
-            start = total - len(tail) + 1  # 1-indexed
-
+    def read_with(f: IO[str]) -> dict:
+        if file_size < config.memory_threshold:
+            # Small file: read all lines into memory
+            lines = f.readlines()
+            total = len(lines)
+            start = max(0, total - num_lines)
+            content = "".join(lines[start:])
             return {
                 "content": content,
-                "start_line": start,
+                "start_line": start + 1,  # 1-indexed
                 "end_line": total,
                 "total_lines": total,
             }
+
+        # Large file: stream with deque to limit memory
+        tail: deque[str] = deque(maxlen=num_lines)
+        total = 0
+        for line in f:
+            tail.append(line)
+            total += 1
+
+        content = "".join(tail)
+        start = total - len(tail) + 1  # 1-indexed
+
+        return {
+            "content": content,
+            "start_line": start,
+            "end_line": total,
+            "total_lines": total,
+        }
+
+    try:
+        result, warning = _read_text_with_fallback(canonical_path, read_with, file_path)
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
         raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise FileAccessError(
-            f"Cannot decode file {file_path} with encoding {encoding}: {e}"
-        ) from e
+
+    result.update(_encoding_warning_field(warning))
+    return result
+
+
+def _encoding_warning_field(warning: str | None) -> dict:
+    return {"encoding_warning": warning} if warning else {}
 
 
 def read_head(file_path: str, num_lines: int) -> dict:
@@ -495,39 +619,19 @@ def read_head(file_path: str, num_lines: int) -> dict:
 
     Returns:
         Dictionary with content, start_line, end_line, lines_read, and total_lines.
+        Includes encoding_warning when a decode fallback was used.
     """
     canonical_path = normalize_path(file_path)
     file_info = get_file_info(canonical_path)
-    encoding = detect_file_encoding(canonical_path)
     file_size = file_info["size"]
 
-    try:
-        with open(canonical_path, encoding=encoding) as f:
-            if file_size < config.memory_threshold:
-                # Small file: read all lines into memory
-                lines = f.readlines()
-                total = len(lines)
-                content = "".join(lines[:num_lines])
-                lines_read = min(num_lines, total)
-                return {
-                    "content": content,
-                    "start_line": 1,
-                    "end_line": lines_read,
-                    "lines_read": lines_read,
-                    "total_lines": total,
-                }
-
-            # Large file: read line by line up to limit, count total
-            head_lines: list[str] = []
-            total = 0
-            for line in f:
-                total += 1
-                if len(head_lines) < num_lines:
-                    head_lines.append(line)
-
-            content = "".join(head_lines)
-            lines_read = len(head_lines)
-
+    def read_with(f: IO[str]) -> dict:
+        if file_size < config.memory_threshold:
+            # Small file: read all lines into memory
+            lines = f.readlines()
+            total = len(lines)
+            content = "".join(lines[:num_lines])
+            lines_read = min(num_lines, total)
             return {
                 "content": content,
                 "start_line": 1,
@@ -535,12 +639,33 @@ def read_head(file_path: str, num_lines: int) -> dict:
                 "lines_read": lines_read,
                 "total_lines": total,
             }
+
+        # Large file: read line by line up to limit, count total
+        head_lines: list[str] = []
+        total = 0
+        for line in f:
+            total += 1
+            if len(head_lines) < num_lines:
+                head_lines.append(line)
+
+        content = "".join(head_lines)
+        lines_read = len(head_lines)
+
+        return {
+            "content": content,
+            "start_line": 1,
+            "end_line": lines_read,
+            "lines_read": lines_read,
+            "total_lines": total,
+        }
+
+    try:
+        result, warning = _read_text_with_fallback(canonical_path, read_with, file_path)
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
         raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise FileAccessError(
-            f"Cannot decode file {file_path} with encoding {encoding}: {e}"
-        ) from e
+
+    result.update(_encoding_warning_field(warning))
+    return result
 
 
 def write_file_content(file_path: str, content: str) -> None:
