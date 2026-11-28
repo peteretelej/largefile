@@ -75,3 +75,19 @@ class TestReadEnclosingLanguages:
         assert result["mode"] == "enclosing"
         assert "copy_database()" in result["enclosing_symbol"]
         assert result["start_line"] <= 16 <= result["end_line"]
+
+    def test_enclosing_read_on_c_function(self):
+        c_file = self.test_data_dir / "c" / "geometry.c"
+        # Line 17 is inside the distance_squared function body
+        result = read_enclosing(str(c_file), line=17)
+        assert result["mode"] == "enclosing"
+        assert "distance_squared()" in result["enclosing_symbol"]
+        assert result["start_line"] <= 17 <= result["end_line"]
+
+    def test_enclosing_read_on_cpp_method(self):
+        cpp_file = self.test_data_dir / "cpp" / "greeter.cpp"
+        # Line 11 is inside the greet() method body
+        result = read_enclosing(str(cpp_file), line=11)
+        assert result["mode"] == "enclosing"
+        assert "greet()" in result["enclosing_symbol"]
+        assert result["start_line"] <= 11 <= result["end_line"]

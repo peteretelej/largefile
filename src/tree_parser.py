@@ -18,9 +18,7 @@ DEFINITION_NODE_TYPES: frozenset[str] = frozenset(
         "method_declaration",
         "constructor_declaration",
         "struct_item",
-        "struct",
         "impl_item",
-        "impl",
         "interface_declaration",
         "enum_declaration",
         "annotation_type_declaration",
@@ -35,7 +33,17 @@ DEFINITION_NODE_TYPES: frozenset[str] = frozenset(
         "enum_statement",
         "class_method_definition",
         "class_property_definition",
+        "struct_specifier",
+        "enum_specifier",
+        "class_specifier",
+        "namespace_definition",
     }
+)
+
+# C/C++ specifiers double as plain type references when they carry no
+# body; only the body-bearing ones are definitions
+_BODY_REQUIRED_SPECIFIERS = frozenset(
+    {"struct_specifier", "enum_specifier", "class_specifier"}
 )
 
 # Language mappings for supported file extensions
@@ -53,10 +61,25 @@ SUPPORTED_LANGUAGES = {
     ".psm1": "powershell",
     ".sh": "bash",
     ".bash": "bash",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".cc": "cpp",
+    ".cxx": "cpp",
+    ".hpp": "cpp",
+    ".hh": "cpp",
+    ".hxx": "cpp",
 }
 
 # Shell script extensions: function_definition labels use bare ``name()``
 _SHELL_EXTENSIONS = frozenset({".sh", ".bash"})
+
+# C/C++ extensions: function_definition labels use bare ``name()`` too
+_C_FAMILY_EXTENSIONS = frozenset(
+    {".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"}
+)
+
+_BARE_NAME_EXTENSIONS = _SHELL_EXTENSIONS | _C_FAMILY_EXTENSIONS
 
 # Extensions handled by the Markdown heading extractor
 MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown"})
@@ -125,6 +148,14 @@ def get_language_parser(file_extension: str) -> Any | None:
             import tree_sitter_bash
 
             language_capsule = tree_sitter_bash.language()
+        elif language_name == "c":
+            import tree_sitter_c
+
+            language_capsule = tree_sitter_c.language()
+        elif language_name == "cpp":
+            import tree_sitter_cpp
+
+            language_capsule = tree_sitter_cpp.language()
         else:
             return None
 
@@ -276,6 +307,24 @@ def get_node_context(node: Any) -> str | None:
 
     elif node_type in ["impl_item", "impl"]:
         return "impl block"
+
+    elif node_type in _BODY_REQUIRED_SPECIFIERS:
+        # C/C++: bare type references share these node types, so only
+        # body-bearing specifiers are definitions
+        if node.child_by_field_name("body") is None:
+            return None
+        name = extract_node_name(node, "type_identifier")
+        kind = {
+            "struct_specifier": "struct",
+            "enum_specifier": "enum",
+            "class_specifier": "class",
+        }[node_type]
+        return f"{kind} {name}" if name else kind
+
+    elif node_type == "namespace_definition":
+        # C++ namespaces
+        name = extract_node_name(node, "namespace_identifier")
+        return f"namespace {name}" if name else "namespace"
 
     elif node_type == "interface_declaration":
         name = extract_node_name(node, ("type_identifier", "identifier"))
@@ -500,12 +549,12 @@ def create_outline_item_from_node(
 
     # Map node types to outline items
     if node_type == "function_definition":
-        # Python uses a direct identifier child; shell uses word. Shell
-        # functions are labeled bare ``name()`` like C, not ``def name()``
+        # Python uses a direct identifier child; shell and C/C++ are
+        # labeled bare ``name()``, not ``def name()``
         name = _extract_function_definition_name(node)
         if name:
             ext = Path(file_path).suffix.lower()
-            label = f"{name}()" if ext in _SHELL_EXTENSIONS else f"def {name}()"
+            label = f"{name}()" if ext in _BARE_NAME_EXTENSIONS else f"def {name}()"
             return OutlineItem(
                 name=label,
                 type="function",
@@ -602,6 +651,40 @@ def create_outline_item_from_node(
             children=[],
             line_count=node.end_point[0] - node.start_point[0] + 1,
         )
+
+    elif node_type in _BODY_REQUIRED_SPECIFIERS:
+        # C/C++: bare type references share these node types, so only
+        # body-bearing specifiers are definitions
+        if node.child_by_field_name("body") is None:
+            return None
+        name = extract_node_name(node, "type_identifier")
+        if name:
+            kind = {
+                "struct_specifier": "struct",
+                "enum_specifier": "enum",
+                "class_specifier": "class",
+            }[node_type]
+            return OutlineItem(
+                name=f"{kind} {name}",
+                type=kind,
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "namespace_definition":
+        # C++ namespaces
+        name = extract_node_name(node, "namespace_identifier")
+        if name:
+            return OutlineItem(
+                name=f"namespace {name}",
+                type="namespace",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
 
     elif node_type == "interface_declaration":
         name = extract_node_name(node, ("type_identifier", "identifier"))
@@ -797,14 +880,64 @@ def extract_node_name(
     return None
 
 
+def _extract_c_function_name(node: Any) -> str | None:
+    """Resolve a C/C++ ``function_definition`` name from its declarator chain.
+
+    The name is not a direct child: it sits inside the ``declarator``
+    field (``function_declarator`` → its own ``declarator``), behind
+    pointer wrappers, and appears as ``field_identifier`` or
+    ``qualified_identifier`` for class members.
+    """
+    declarator = node.child_by_field_name("declarator")
+    while declarator is not None and declarator.type in (
+        "pointer_declarator",
+        "reference_declarator",
+        "parenthesized_declarator",
+    ):
+        declarator = declarator.child_by_field_name("declarator")
+    if declarator is None or declarator.type != "function_declarator":
+        return None
+    name_node = declarator.child_by_field_name("declarator")
+    if name_node is not None and name_node.type in (
+        "identifier",
+        "field_identifier",
+        "qualified_identifier",
+        "destructor_name",
+        "operator_name",
+    ):
+        try:
+            return name_node.text.decode("utf-8")  # type: ignore
+        except (UnicodeDecodeError, AttributeError):
+            return None
+    return None
+
+
 def _extract_function_definition_name(node: Any) -> str | None:
     """Find the definition name inside a function_definition node.
 
     The function_definition node type is shared across grammars that keep
     the name in different places: Python uses a direct ``identifier``
-    child, PHP ``name``, and shell ``word``.
+    child, PHP ``name``, shell ``word``, and C/C++ bury the name in a
+    declarator chain.
     """
-    return extract_node_name(node, ("identifier", "name", "word"))
+    name = extract_node_name(node, ("identifier", "name", "word"))
+    if name:
+        return name
+    return _extract_c_function_name(node)
+
+
+def _is_definition_node(node: Any) -> bool:
+    """Check whether a node is a real definition, not a bare type reference.
+
+    C/C++ ``struct_specifier``/``enum_specifier``/``class_specifier``
+    nodes appear both as definitions (with a body) and as plain type
+    references (without one); only the body-bearing kind counts.
+    """
+    if node.type not in DEFINITION_NODE_TYPES:
+        return False
+    if node.type in _BODY_REQUIRED_SPECIFIERS:
+        return node.child_by_field_name("body") is not None
+    return True
 
 
 def generate_simple_outline(file_path: str, content: str) -> list[OutlineItem]:
@@ -892,6 +1025,25 @@ def generate_simple_outline(file_path: str, content: str) -> list[OutlineItem]:
             ("function ", "function"),
             ("set -", "directive"),
             ("export ", "export"),
+        ]
+    elif file_extension in [".c", ".h"]:
+        patterns = [
+            ("#include ", "import"),
+            ("struct ", "struct"),
+            ("enum ", "enum"),
+            ("static ", "function"),
+            ("void ", "function"),
+            ("int ", "function"),
+        ]
+    elif file_extension in [".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"]:
+        patterns = [
+            ("#include ", "import"),
+            ("class ", "class"),
+            ("struct ", "struct"),
+            ("namespace ", "namespace"),
+            ("template ", "template"),
+            ("void ", "function"),
+            ("int ", "function"),
         ]
     else:
         patterns = [
@@ -993,11 +1145,11 @@ def _build_definition_label(node: Any, file_path: str) -> str:
         return f"def {name}()" if name else "def ()"
 
     if node_type == "function_definition":
-        # Python uses a direct identifier child; shell uses word. Shell
-        # functions are labeled bare ``name()`` like C, not ``def name()``
+        # Python uses a direct identifier child; shell and C/C++ are
+        # labeled bare ``name()``, not ``def name()``
         name = _extract_function_definition_name(node)
         ext = Path(file_path).suffix.lower()
-        if ext in _SHELL_EXTENSIONS:
+        if ext in _BARE_NAME_EXTENSIONS:
             return f"{name}()" if name else "()"
         return f"def {name}()" if name else "def ()"
 
@@ -1024,6 +1176,24 @@ def _build_definition_label(node: Any, file_path: str) -> str:
 
     if node_type in ("impl_item", "impl"):
         return "impl block"
+
+    if node_type in _BODY_REQUIRED_SPECIFIERS:
+        # C/C++: bare type references share these node types, so only
+        # body-bearing specifiers are definitions
+        if node.child_by_field_name("body") is None:
+            return str(node_type)
+        name = extract_node_name(node, "type_identifier")
+        kind = {
+            "struct_specifier": "struct",
+            "enum_specifier": "enum",
+            "class_specifier": "class",
+        }[node_type]
+        return f"{kind} {name}" if name else kind
+
+    if node_type == "namespace_definition":
+        # C++ namespaces
+        name = extract_node_name(node, "namespace_identifier")
+        return f"namespace {name}" if name else "namespace"
 
     if node_type == "interface_declaration":
         name = extract_node_name(node, ("type_identifier", "identifier"))
@@ -1128,7 +1298,7 @@ def find_enclosing_definition(
         node = current_node
 
         while node is not None and node != root_node:
-            if node.type in DEFINITION_NODE_TYPES:
+            if _is_definition_node(node):
                 definitions_found += 1
                 found_node = node
                 if definitions_found >= depth:

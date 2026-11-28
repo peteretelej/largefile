@@ -221,3 +221,159 @@ class TestBashSupport:
         broken.write_text('function broken() {\n  echo "unterminated\n')
         result = get_overview(str(broken))
         assert result["outline_status"] == "parse_failed"
+
+
+class TestCSupport:
+    """C (`.c`/`.h`) semantic navigation via tree-sitter-c."""
+
+    FIXTURE = _TEST_DATA_DIR / "c" / "geometry.c"
+
+    def test_extensions_registered(self):
+        assert SUPPORTED_LANGUAGES[".c"] == "c"
+        assert SUPPORTED_LANGUAGES[".h"] == "c"
+
+    def test_outline_supported(self):
+        assert outline_supported(str(self.FIXTURE))
+
+    def test_parser_loads_and_parses_cleanly(self):
+        parser = get_language_parser(".c")
+        assert parser is not None
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert tree is not None
+        assert not tree.root_node.has_error
+
+    def test_outline_definitions_and_line_numbers(self):
+        items, status = generate_outline(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert status == "semantic"
+        found = {(item.name, item.line_number) for item in items}
+        expected = [
+            ("struct Point", 3),
+            ("struct Shape", 8),
+            ("enum Kind", 13),
+            ("distance_squared()", 15),
+            ("count_edges()", 21),
+            ("main()", 25),
+        ]
+        for name, line in expected:
+            assert (name, line) in found, (
+                f"missing outline item {name!r} at line {line}"
+            )
+
+    def test_outline_excludes_bare_type_references(self):
+        # `struct Point` appears as a parameter type on lines 15/26; only
+        # body-bearing specifiers are definitions
+        items, _status = generate_outline(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE)
+        )
+        struct_lines = [i.line_number for i in items if i.type == "struct"]
+        assert struct_lines == [3, 8]
+
+    def test_enclosing_function_returns_function(self):
+        result = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 17
+        )
+        assert result is not None
+        text, start, end, label = result
+        assert "distance_squared()" in label
+        assert start == 15
+        assert end == 19
+        assert "dy * dy" in text
+
+    def test_enclosing_skips_type_reference_in_body(self):
+        # Line 26 declares `struct Shape shape = ...` inside main(); the
+        # bodyless struct reference must not shadow the enclosing function
+        result = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 26
+        )
+        assert result is not None
+        _, start, end, label = result
+        assert "main()" in label
+        assert start == 25
+        assert end == 30
+
+    def test_semantic_context_agrees_with_outline(self):
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        context = extract_semantic_context(tree, 17)
+        assert "function distance_squared()" in context
+
+    def test_broken_syntax_reports_parse_failed(self, tmp_path: Path):
+        broken = tmp_path / "broken.c"
+        broken.write_text("int broken(:\n")
+        result = get_overview(str(broken))
+        assert result["outline_status"] == "parse_failed"
+
+
+class TestCppSupport:
+    """C++ (`.cpp` and friends) semantic navigation via tree-sitter-cpp."""
+
+    FIXTURE = _TEST_DATA_DIR / "cpp" / "greeter.cpp"
+
+    def test_extensions_registered(self):
+        for ext in (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"):
+            assert SUPPORTED_LANGUAGES[ext] == "cpp"
+
+    def test_outline_supported(self):
+        assert outline_supported(str(self.FIXTURE))
+
+    def test_parser_loads_and_parses_cleanly(self):
+        parser = get_language_parser(".cpp")
+        assert parser is not None
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert tree is not None
+        assert not tree.root_node.has_error
+
+    def test_outline_definitions_and_line_numbers(self):
+        items, status = generate_outline(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert status == "semantic"
+        found = {(item.name, item.line_number) for item in items}
+        expected = [
+            ("namespace demo", 4),
+            ("class Greeter", 6),
+            ("Greeter()", 8),
+            ("greet()", 10),
+            ("struct Metrics", 18),
+            ("record()", 22),
+        ]
+        for name, line in expected:
+            assert (name, line) in found, (
+                f"missing outline item {name!r} at line {line}"
+            )
+
+    def test_enclosing_method_returns_method_then_class(self):
+        # Line 11 is inside the greet() method body
+        result = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 11
+        )
+        assert result is not None
+        _, start, end, label = result
+        assert "greet()" in label
+        assert start == 10
+        assert end == 12
+
+        parent = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 11, depth=2
+        )
+        assert parent is not None
+        assert "class Greeter" in parent[3]
+
+    def test_enclosing_depth3_returns_namespace(self):
+        result = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 11, depth=3
+        )
+        assert result is not None
+        _, start, end, label = result
+        assert "namespace demo" in label
+        assert start == 4
+
+    def test_semantic_context_agrees_with_outline(self):
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        context = extract_semantic_context(tree, 11)
+        assert "function greet()" in context
+        assert "class Greeter" in context
+        assert "namespace demo" in context
+
+    def test_broken_syntax_reports_parse_failed(self, tmp_path: Path):
+        broken = tmp_path / "broken.cpp"
+        broken.write_text("class Broken {\n  int method(:\n};\n")
+        result = get_overview(str(broken))
+        assert result["outline_status"] == "parse_failed"

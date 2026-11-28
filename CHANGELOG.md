@@ -7,7 +7,7 @@ Notable changes to the Largefile MCP Server are documented here. For versions
 
 ### Languages
 
-- Semantic code navigation (outlines, semantic context, and `read_enclosing`) extended to C# (`.cs`), PowerShell (`.ps1`/`.psm1`), and Bash (`.sh`/`.bash`) via Tree-sitter.
+- Semantic code navigation (outlines, semantic context, and `read_enclosing`) extended to C# (`.cs`), PowerShell (`.ps1`/`.psm1`), Bash (`.sh`/`.bash`), and C/C++ (`.c`/`.h`, `.cpp`/`.cc`/`.cxx`/`.hpp`/`.hh`/`.hxx`) via Tree-sitter. Bodyless C/C++ `struct`/`enum`/`class` type references are excluded from outlines and enclosing lookups; keyword-token node entries (`struct`, `impl`) that matched non-definitions were removed from `DEFINITION_NODE_TYPES` (Rust keeps its real `struct_item`/`impl_item` entries).
 
 ## 0.4.0
 
