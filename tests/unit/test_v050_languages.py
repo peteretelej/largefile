@@ -164,3 +164,60 @@ class TestPowerShellSupport:
         broken.write_text("function Broken-Thing {\n    Write-Output (unterminated\n")
         result = get_overview(str(broken))
         assert result["outline_status"] == "parse_failed"
+
+
+class TestBashSupport:
+    """Shell (`.sh`/`.bash`) semantic navigation via tree-sitter-bash."""
+
+    FIXTURE = _TEST_DATA_DIR / "bash" / "backup-runner.sh"
+
+    def test_extensions_registered(self):
+        assert SUPPORTED_LANGUAGES[".sh"] == "bash"
+        assert SUPPORTED_LANGUAGES[".bash"] == "bash"
+
+    def test_outline_supported(self):
+        assert outline_supported(str(self.FIXTURE))
+
+    def test_parser_loads_and_parses_cleanly(self):
+        parser = get_language_parser(".sh")
+        assert parser is not None
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert tree is not None
+        assert not tree.root_node.has_error
+
+    def test_outline_definitions_and_line_numbers(self):
+        items, status = generate_outline(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert status == "semantic"
+        found = {(item.name, item.line_number) for item in items}
+        # Both the `function name()` and POSIX `name()` styles are captured
+        expected = [
+            ("make_stamp()", 6),
+            ("rotate_backups()", 10),
+            ("copy_database()", 15),
+        ]
+        for name, line in expected:
+            assert (name, line) in found, (
+                f"missing outline item {name!r} at line {line}"
+            )
+
+    def test_enclosing_function_returns_function(self):
+        result = find_enclosing_definition(
+            str(self.FIXTURE), _read_fixture(self.FIXTURE), 12
+        )
+        assert result is not None
+        text, start, end, label = result
+        assert "rotate_backups()" in label
+        assert start == 10
+        assert end == 13
+        assert "tail -n" in text
+
+    def test_semantic_context_agrees_with_outline(self):
+        tree = parse_file_content(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        context = extract_semantic_context(tree, 12)
+        assert "function rotate_backups()" in context
+
+    def test_broken_syntax_reports_parse_failed(self, tmp_path: Path):
+        broken = tmp_path / "broken.sh"
+        broken.write_text('function broken() {\n  echo "unterminated\n')
+        result = get_overview(str(broken))
+        assert result["outline_status"] == "parse_failed"

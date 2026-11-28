@@ -38,6 +38,7 @@ dependencies = [
     "tree-sitter-java>=0.21.0",
     "tree-sitter-c-sharp>=0.21.0",
     "tree-sitter-powershell>=0.21.0",
+    "tree-sitter-bash>=0.21.0",
 ]
 
 [project.urls]

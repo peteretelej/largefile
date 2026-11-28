@@ -274,7 +274,7 @@ def read_enclosing(
 - `depth`: Nesting depth - 1 = innermost definition, 2 = parent (e.g., the class containing a method). If depth exceeds the available nesting, the outermost definition found is returned (default: 1)
 - `context_lines`: Lines of context for the fallback window when no enclosing definition exists (default: 40)
 
-**Behavior:** Uses Tree-sitter to walk up the AST from the target line to the nearest enclosing definition (function, method, class, struct, interface, etc.). Supported languages are Python, JavaScript/JSX, TypeScript/TSX, Rust, Go, Java, C#, and PowerShell; for unsupported languages or top-level code with no enclosing definition, the tool falls back to a centered context window of `context_lines` lines (shifted backward when clipped at end of file).
+**Behavior:** Uses Tree-sitter to walk up the AST from the target line to the nearest enclosing definition (function, method, class, struct, interface, etc.). Supported languages are Python, JavaScript/JSX, TypeScript/TSX, Rust, Go, Java, C#, PowerShell, and Bash; for unsupported languages or top-level code with no enclosing definition, the tool falls back to a centered context window of `context_lines` lines (shifted backward when clipped at end of file).
 
 **Returns:** Dictionary with:
 - `content`: The enclosing definition's complete text (or the fallback context window)

@@ -289,6 +289,8 @@ def get_overview(
         search_hints = ["class ", "interface ", "record ", "namespace ", "using "]
     elif file_ext in [".ps1", ".psm1"]:
         search_hints = ["function ", "param(", "enum ", "class "]
+    elif file_ext in [".sh", ".bash"]:
+        search_hints = ["function ", "local ", "export ", "echo "]
     else:
         search_hints = ["TODO", "FIXME", "NOTE", "HACK"]
 

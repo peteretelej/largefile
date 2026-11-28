@@ -67,3 +67,11 @@ class TestReadEnclosingLanguages:
         assert result["mode"] == "enclosing"
         assert "Resolve-Target" in result["enclosing_symbol"]
         assert result["start_line"] <= 7 <= result["end_line"]
+
+    def test_enclosing_read_on_bash_function(self):
+        bash_file = self.test_data_dir / "bash" / "backup-runner.sh"
+        # Line 16 is inside the copy_database function body
+        result = read_enclosing(str(bash_file), line=16)
+        assert result["mode"] == "enclosing"
+        assert "copy_database()" in result["enclosing_symbol"]
+        assert result["start_line"] <= 16 <= result["end_line"]

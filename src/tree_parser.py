@@ -51,7 +51,12 @@ SUPPORTED_LANGUAGES = {
     ".cs": "c_sharp",
     ".ps1": "powershell",
     ".psm1": "powershell",
+    ".sh": "bash",
+    ".bash": "bash",
 }
+
+# Shell script extensions: function_definition labels use bare ``name()``
+_SHELL_EXTENSIONS = frozenset({".sh", ".bash"})
 
 # Extensions handled by the Markdown heading extractor
 MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown"})
@@ -116,6 +121,10 @@ def get_language_parser(file_extension: str) -> Any | None:
             import tree_sitter_powershell
 
             language_capsule = tree_sitter_powershell.language()
+        elif language_name == "bash":
+            import tree_sitter_bash
+
+            language_capsule = tree_sitter_bash.language()
         else:
             return None
 
@@ -212,15 +221,12 @@ def get_node_context(node: Any) -> str | None:
 
     # Handle different node types
     if node_type == "function_definition":
-        # Try to get function name
-        name_node = None
-        for child in node.children:
-            if child.type == "identifier":
-                name_node = child
-                break
+        # Python uses a direct identifier child; shell and PHP grammars
+        # keep the name elsewhere (word / name) - see the shared helper
+        name_node_text = _extract_function_definition_name(node)
 
-        if name_node:
-            return f"function {name_node.text.decode('utf-8')}()"
+        if name_node_text:
+            return f"function {name_node_text}()"
         return "function"
 
     elif node_type == "class_definition":
@@ -494,10 +500,14 @@ def create_outline_item_from_node(
 
     # Map node types to outline items
     if node_type == "function_definition":
-        name = extract_node_name(node, "identifier")
+        # Python uses a direct identifier child; shell uses word. Shell
+        # functions are labeled bare ``name()`` like C, not ``def name()``
+        name = _extract_function_definition_name(node)
         if name:
+            ext = Path(file_path).suffix.lower()
+            label = f"{name}()" if ext in _SHELL_EXTENSIONS else f"def {name}()"
             return OutlineItem(
-                name=f"def {name}()",
+                name=label,
                 type="function",
                 line_number=node.start_point[0] + 1,
                 end_line=node.end_point[0] + 1,
@@ -787,6 +797,16 @@ def extract_node_name(
     return None
 
 
+def _extract_function_definition_name(node: Any) -> str | None:
+    """Find the definition name inside a function_definition node.
+
+    The function_definition node type is shared across grammars that keep
+    the name in different places: Python uses a direct ``identifier``
+    child, PHP ``name``, and shell ``word``.
+    """
+    return extract_node_name(node, ("identifier", "name", "word"))
+
+
 def generate_simple_outline(file_path: str, content: str) -> list[OutlineItem]:
     """Generate a simple text-based outline when tree-sitter is not available."""
     file_extension = Path(file_path).suffix.lower()
@@ -866,6 +886,12 @@ def generate_simple_outline(file_path: str, content: str) -> list[OutlineItem]:
             ("param(", "param"),
             ("enum ", "enum"),
             ("class ", "class"),
+        ]
+    elif file_extension in [".sh", ".bash"]:
+        patterns = [
+            ("function ", "function"),
+            ("set -", "directive"),
+            ("export ", "export"),
         ]
     else:
         patterns = [
@@ -962,8 +988,17 @@ def _build_definition_label(node: Any, file_path: str) -> str:
     node_type = node.type
     name: str | None = None
 
-    if node_type in ("function_definition", "method_definition"):
+    if node_type == "method_definition":
         name = extract_node_name(node, ("identifier", "property_identifier"))
+        return f"def {name}()" if name else "def ()"
+
+    if node_type == "function_definition":
+        # Python uses a direct identifier child; shell uses word. Shell
+        # functions are labeled bare ``name()`` like C, not ``def name()``
+        name = _extract_function_definition_name(node)
+        ext = Path(file_path).suffix.lower()
+        if ext in _SHELL_EXTENSIONS:
+            return f"{name}()" if name else "()"
         return f"def {name}()" if name else "def ()"
 
     if node_type in ("class_definition", "class_declaration"):
