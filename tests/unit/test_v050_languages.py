@@ -606,3 +606,33 @@ class TestKotlinSupport:
         broken.write_text("fun broken(:\n")
         result = get_overview(str(broken))
         assert result["outline_status"] == "parse_failed"
+
+
+class TestJsMethodDefinitionConsistency:
+    """JS class methods must be outlined and named on every label path.
+
+    Regression: the outline and semantic-context branches only accepted an
+    ``identifier`` name child, but the JS grammar puts method names in a
+    ``property_identifier`` - so outlines missed class methods entirely
+    while read_enclosing reported them.
+    """
+
+    FIXTURE = _TEST_DATA_DIR / "javascript" / "nested_arrow.js"
+
+    def test_outline_contains_class_methods(self):
+        items, status = generate_outline(str(self.FIXTURE), _read_fixture(self.FIXTURE))
+        assert status == "semantic"
+        found = {(item.name, item.line_number) for item in items}
+        assert ("  def on()", 10) in found
+        assert ("  def constructor()", 6) in found
+        assert ("class EventEmitter", 5) in found
+
+    def test_labels_agree_across_paths(self):
+        content = _read_fixture(self.FIXTURE)
+        tree = parse_file_content(str(self.FIXTURE), content)
+        # Line 12 is inside the on() method body
+        context = extract_semantic_context(tree, 12)
+        assert "method on()" in context
+        enclosing = find_enclosing_definition(str(self.FIXTURE), content, 12)
+        assert enclosing is not None
+        assert "on()" in enclosing[3]

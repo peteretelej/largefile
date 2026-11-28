@@ -297,16 +297,9 @@ def get_node_context(node: Any) -> str | None:
         return "class"
 
     elif node_type == "method_definition":
-        # Try to get method name
-        name_node = None
-        for child in node.children:
-            if child.type == "identifier":
-                name_node = child
-                break
-
-        if name_node:
-            return f"method {name_node.text.decode('utf-8')}()"
-        return "method"
+        # JS/TS class methods; the name node is a property_identifier
+        name = extract_node_name(node, ("identifier", "property_identifier"))
+        return f"method {name}()" if name else "method"
 
     elif node_type in ["if_statement", "if"]:
         return "if statement"
@@ -640,7 +633,8 @@ def create_outline_item_from_node(
             )
 
     elif node_type == "method_definition":
-        name = extract_node_name(node, "identifier")
+        # JS/TS class methods; the name node is a property_identifier
+        name = extract_node_name(node, ("identifier", "property_identifier"))
         if name:
             return OutlineItem(
                 name=f"  def {name}()",
