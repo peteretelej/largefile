@@ -121,7 +121,9 @@ def function_two():
 
         # Test with non-Python file
         try:
-            js_outline, _status = generate_outline("test.js", "function test() { return 42; }")
+            js_outline, _status = generate_outline(
+                "test.js", "function test() { return 42; }"
+            )
             assert isinstance(js_outline, list)
         except Exception:
             # Tree-sitter compatibility issues are acceptable

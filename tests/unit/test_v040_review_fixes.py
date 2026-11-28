@@ -97,9 +97,7 @@ class TestEncodingFaithfulEdits:
         assert b"\xe9" in raw  # still single-byte cp1252, not UTF-8's \xc3\xa9
         assert "TITLE = caf\xe9\n".encode("cp1252") == raw
 
-    def test_undecodable_bytes_refused_and_file_untouched(
-        self, tmp_path: Path
-    ) -> None:
+    def test_undecodable_bytes_refused_and_file_untouched(self, tmp_path: Path) -> None:
         path = tmp_path / "broken.bin"
         original = b"line one\x81\nline two\n"
         path.write_bytes(original)
@@ -138,9 +136,7 @@ class TestOutlineStatusTruthful:
         result = get_overview(str(path))
         assert result["outline_status"] == "parse_failed"
         # The plain-text fallback outline is still returned
-        assert any(
-            i["name"].startswith("def complete()") for i in result["outline"]
-        )
+        assert any(i["name"].startswith("def complete()") for i in result["outline"])
 
     def test_clean_python_reports_ok(self, tmp_path: Path) -> None:
         path = tmp_path / "ok.py"
@@ -210,9 +206,7 @@ class TestBudgetLineSplits:
         assert result["end_line"] == 1
         assert result["total_lines"] == 3
 
-    def test_tail_window_metadata_recomputed_after_cut(
-        self, tmp_path: Path
-    ) -> None:
+    def test_tail_window_metadata_recomputed_after_cut(self, tmp_path: Path) -> None:
         lines = [f"tail line {i}" for i in range(1, 26)] + ["t" * 1_000_000]
         path = tmp_path / "tail.txt"
         path.write_text("\n".join(lines) + "\n")
@@ -222,9 +216,7 @@ class TestBudgetLineSplits:
         assert result["end_line"] == 25
         assert result["total_lines"] == 26
 
-    def test_semantic_budget_recomputes_window_metadata(
-        self, tmp_path: Path
-    ) -> None:
+    def test_semantic_budget_recomputes_window_metadata(self, tmp_path: Path) -> None:
         body = "\n".join(f"    y = {i}" for i in range(200))
         lines = ["def big():", "# " + "c" * 40_000, body, "    return 1"]
         path = tmp_path / "sem.py"
@@ -372,9 +364,7 @@ class TestReadEnclosingBudget:
 class TestOverviewOutlineBudget:
     def test_huge_outline_capped(self, tmp_path: Path) -> None:
         path = tmp_path / "generated.py"
-        path.write_text(
-            "".join(f"def fn_{i}():\n    pass\n\n" for i in range(2000))
-        )
+        path.write_text("".join(f"def fn_{i}():\n    pass\n\n" for i in range(2000)))
         result = get_overview(str(path))
         assert result["outline_status"] == "ok"
         assert result["truncated"] is True

@@ -480,9 +480,7 @@ class TestFuzzyMatchSpan:
         try:
             result = batch_edit_content(
                 temp_path,
-                changes=[
-                    Change(search="for i in item:", replace="for item in items:")
-                ],
+                changes=[Change(search="for i in item:", replace="for item in items:")],
                 fuzzy=True,
                 preview=True,
             )

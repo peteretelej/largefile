@@ -152,7 +152,9 @@ def _apply_budget_to_window(result: dict) -> None:
         result["lines_returned"] = fitted_count
         result["end_line"] = start_line + fitted_count - 1
         total_lines = result.get("total_lines")
-        if next_offset is not None and (total_lines is None or next_offset <= total_lines):
+        if next_offset is not None and (
+            total_lines is None or next_offset <= total_lines
+        ):
             result["next_offset"] = next_offset
 
 
@@ -613,7 +615,8 @@ def read_content(
                 canonical_path, file_content, start_line
             )
             entries = [
-                (sem_start + i, line) for i, line in enumerate(_split_lines(chunk_content))
+                (sem_start + i, line)
+                for i, line in enumerate(_split_lines(chunk_content))
             ]
             fitted, budget_truncated, next_offset = _fit_lines_to_budget(
                 entries, config.max_output_bytes
@@ -646,7 +649,8 @@ def read_content(
     # Line-based reading
     end_line = min(total_lines, start_line + limit - 1)
     entries = [
-        (start_line + i, line) for i, line in enumerate(lines[start_line - 1 : end_line])
+        (start_line + i, line)
+        for i, line in enumerate(lines[start_line - 1 : end_line])
     ]
     content, budget_truncated, next_offset = _fit_lines_to_budget(
         entries, config.max_output_bytes

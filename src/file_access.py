@@ -406,8 +406,7 @@ def _decode_bytes(
             )
         else:
             warning = (
-                f"Could not decode file as {first_failure}; "
-                f"decoded using {display}"
+                f"Could not decode file as {first_failure}; decoded using {display}"
             )
         return text_out, display, warning
     raise FileAccessError(

@@ -50,9 +50,7 @@ class TestSearchContentBudget:
 
     def test_response_under_budget_and_truncated(self, tmp_path: Path):
         path = _write_budget_file(tmp_path)
-        result = search_content(
-            str(path), "MARKER_", fuzzy=False, max_results=500
-        )
+        result = search_content(str(path), "MARKER_", fuzzy=False, max_results=500)
         assert result["total_matches"] == 200  # true count preserved
         assert result.get("truncated") is True
         assert len(result["results"]) < 200
@@ -146,10 +144,7 @@ class TestDecodingFallback:
     def test_plain_utf8_diff_decodes_cleanly(self, tmp_path: Path):
         path = tmp_path / "changes.diff"
         path.write_text(
-            "diff --git a/x.py b/x.py\n"
-            "--- a/x.py\n"
-            "+++ b/x.py\n"
-            "+def added():\n"
+            "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n+def added():\n"
         )
         content, encoding, warning = read_file_content_with_info(str(path))
         assert "def added():" in content
@@ -203,7 +198,7 @@ class TestDecodingFallback:
 # Item 3: Go outline, Rust functions, Markdown headings, outline_status
 # --------------------------------------------------------------------------- #
 
-GO_SOURCE = '''package main
+GO_SOURCE = """package main
 
 import "fmt"
 
@@ -222,7 +217,7 @@ func (s *Server) Start() error {
 type Server struct {
 	Name string
 }
-'''
+"""
 
 RUST_SOURCE = """struct Point {
     x: i32,

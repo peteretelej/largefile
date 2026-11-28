@@ -318,7 +318,9 @@ class TestSearchDirectorySearchModes:
     def test_regex_fuzzy_conflict_warns(self, tmp_path: Path) -> None:
         """Explicit fuzzy=True with regex=True auto-disables fuzzy and warns."""
         (tmp_path / "f.txt").write_text("error: code 404\ninfo: all good\n")
-        result = search_directory(str(tmp_path), r"error: code \d+", fuzzy=True, regex=True)
+        result = search_directory(
+            str(tmp_path), r"error: code \d+", fuzzy=True, regex=True
+        )
         assert result["total_matches"] == 1
         assert result["warnings"] == [
             "fuzzy=true ignored: regex mode active (regex and fuzzy are mutually exclusive)"

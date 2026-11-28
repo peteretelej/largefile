@@ -135,9 +135,8 @@ def find_regex_matches(
     # SIGALRM interrupts a catastrophic match inside C-level re code, but
     # only fires on the main thread; other threads fall back to checking
     # the deadline between lines.
-    use_alarm = (
-        threading.current_thread() is threading.main_thread()
-        and hasattr(signal, "setitimer")
+    use_alarm = threading.current_thread() is threading.main_thread() and hasattr(
+        signal, "setitimer"
     )
 
     matches = []
@@ -180,8 +179,7 @@ def find_regex_matches(
 
 def _timeout_message(timeout: int) -> str:
     return (
-        f"Search timed out after {timeout}s - pattern may be too complex "
-        f"for this file"
+        f"Search timed out after {timeout}s - pattern may be too complex for this file"
     )
 
 

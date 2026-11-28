@@ -466,8 +466,8 @@ def batch_edit_content(
         # round-trip never rewrites a file's CRLF/LF style; encoding_used
         # threads through to the write so the file re-encodes in its own
         # encoding instead of being transcoded to UTF-8
-        original_content, encoding_used, encoding_warning = (
-            read_file_content_with_info(canonical_path, raw=True)
+        original_content, encoding_used, encoding_warning = read_file_content_with_info(
+            canonical_path, raw=True
         )
     except Exception as e:
         raise EditError(f"Cannot read {file_path}: {e}") from e
