@@ -106,7 +106,7 @@ def search_content(
     pattern: str,
     max_results: int = 20,
     context_lines: int = 3,
-    fuzzy: bool = True,
+    fuzzy: bool | None = None,
     regex: bool = False,
     case_sensitive: bool = True,
     invert: bool = False,
@@ -119,24 +119,25 @@ def search_content(
 - `pattern`: Search pattern - exact text, fuzzy match, or regex (required)
 - `max_results`: Maximum number of results to return (default: 20)
 - `context_lines`: Number of context lines before/after match (default: 3)
-- `fuzzy`: Enable fuzzy matching with similarity scoring (default: True)
+- `fuzzy`: Enable fuzzy matching with similarity scoring (default: `null` = auto: on for text search, off for regex)
 - `regex`: Enable Python regex pattern matching (default: False)
 - `case_sensitive`: Control case sensitivity for exact/regex modes (default: True, ignored for fuzzy)
 - `invert`: Return non-matching lines like `grep -v` (default: False)
 - `count_only`: Return only match count, not content (default: False)
 
-**Note:** `regex=True` and `fuzzy=True` cannot be used together. Set `fuzzy=False` when using regex.
+**Note:** `regex` and `fuzzy` are mutually exclusive. `regex=True` disables fuzzy automatically. If `fuzzy=True` is passed explicitly alongside `regex=True`, fuzzy is ignored and the response carries a `warnings` entry explaining the override.
 
 **Returns (Standard Mode):** Dictionary with:
 - `results`: List of search results (see below)
 - `total_matches`: Total matches found
 - `pattern`: The search pattern used
-- `fuzzy_enabled`, `regex_enabled`, `case_sensitive`, `inverted`: Search options used
+- `fuzzy_enabled`, `regex_enabled`, `case_sensitive`, `inverted`: Search options used (effective values after auto-resolution)
+- `warnings`: Array of warnings (if any, e.g. explicit `fuzzy=true` ignored under regex)
 
 **Returns (count_only Mode):** Dictionary with:
 - `count`: Number of matches found
 - `pattern`: The search pattern used
-- `fuzzy_enabled`, `regex_enabled`, `case_sensitive`, `inverted`: Search options used
+- `fuzzy_enabled`, `regex_enabled`, `case_sensitive`, `inverted`: Search options used (effective values)
 - `warnings`: Array of warnings about ignored parameters (if any)
 
 **Search Result Object:**
@@ -450,7 +451,7 @@ def search_directory(
     include_pattern: str = "*",
     max_results: int | None = None,
     context_lines: int = 2,
-    fuzzy: bool = False,
+    fuzzy: bool | None = None,
     regex: bool = False,
     case_sensitive: bool = True,
     invert: bool = False,
@@ -464,7 +465,7 @@ def search_directory(
 - `include_pattern`: fnmatch glob matched against file names (default: `"*"`). Examples: `"*.py"`, `"*.md"`, `"*.ts"`
 - `max_results`: Total match cap across all files (default: `LARGEFILE_MAX_DIR_SEARCH_RESULTS = 100`)
 - `context_lines`: Lines of context before/after each match (default: 2)
-- `fuzzy`: Enable fuzzy matching — expensive on large trees, narrow with `include_pattern` first (default: False)
+- `fuzzy`: Enable fuzzy matching — expensive on large trees, narrow with `include_pattern` first (default: `null` = False). Explicit `fuzzy=True` alongside `regex=True` is ignored and the response carries a `warnings` entry
 - `regex`: Enable Python regex matching (default: False)
 - `case_sensitive`: Control case sensitivity (default: True — matches `search_content` behaviour)
 - `invert`: Return non-matching lines like `grep -v` (default: False)
@@ -480,6 +481,7 @@ def search_directory(
 - `pattern`: The search pattern used
 - `include_pattern`: The file glob pattern used to filter files
 - `path`: The absolute directory searched
+- `warnings`: Array of warnings (if any, e.g. explicit `fuzzy=true` ignored under regex)
 
 **Per-file Result Object:**
 - `file`: Relative path from the search root (e.g. `"src/tools.py"`)
@@ -584,7 +586,7 @@ All tools return structured error information when operations fail:
 
 **Common Error Types:**
 - **File Access**: File not found, permission denied, encoding issues
-- **Search**: Pattern not found, invalid regex, regex+fuzzy conflict
+- **Search**: Pattern not found, invalid regex (regex+fuzzy input conflicts resolve automatically with a warning, not an error)
 - **Edit**: Search text not found, write permission denied, backup failed
 - **Tree-sitter**: Parsing failed, language not supported
 

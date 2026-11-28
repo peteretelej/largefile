@@ -7,7 +7,6 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
 
 from src.data_models import SimilarMatch
 from src.exceptions import FileAccessError, SearchError
@@ -333,10 +332,48 @@ class TestSearchContentTool:
         assert result["count"] == 6  # All lines except the two def lines
         assert result["inverted"] is True
 
-    def test_regex_fuzzy_error_via_tool(self, temp_file):
-        """Tool raises ToolError when regex and fuzzy both True."""
-        with pytest.raises(ToolError, match="Cannot use regex and fuzzy"):
-            search_content(temp_file, "pattern", fuzzy=True, regex=True)
+    def test_regex_fuzzy_conflict_warns_via_tool(self, temp_file):
+        """Explicit fuzzy=True with regex=True auto-disables fuzzy and warns."""
+        result = search_content(temp_file, r"def \w+\(", fuzzy=True, regex=True)
+        assert result["total_matches"] == 2
+        assert result["regex_enabled"] is True
+        assert result["fuzzy_enabled"] is False
+        assert result["warnings"] == [
+            "fuzzy=true ignored: regex mode active (regex and fuzzy are mutually exclusive)"
+        ]
+
+    def test_regex_fuzzy_auto_disable_via_tool(self, temp_file):
+        """Omitted fuzzy with regex=True silently uses regex (no warning)."""
+        result = search_content(temp_file, r"def \w+\(", regex=True)
+        assert result["total_matches"] == 2
+        assert result["regex_enabled"] is True
+        assert result["fuzzy_enabled"] is False
+        assert "warnings" not in result
+
+    def test_fuzzy_auto_enabled_for_text_search(self, temp_file):
+        """Omitted fuzzy with a text pattern keeps fuzzy enabled (no warning)."""
+        result = search_content(temp_file, "error")
+        assert result["fuzzy_enabled"] is True
+        assert result["regex_enabled"] is False
+        assert "warnings" not in result
+
+    def test_regex_fuzzy_conflict_warns_in_count_only(self, temp_file):
+        """count_only mode carries the regex/fuzzy conflict warning."""
+        result = search_content(
+            temp_file, r"def \w+\(", fuzzy=True, regex=True, count_only=True
+        )
+        assert result["count"] == 2
+        assert result["fuzzy_enabled"] is False
+        assert result["warnings"] == [
+            "fuzzy=true ignored: regex mode active (regex and fuzzy are mutually exclusive)"
+        ]
+
+    def test_fuzzy_explicit_false_text_search(self, temp_file):
+        """Explicit fuzzy=False keeps exact-only matching for text search."""
+        result = search_content(temp_file, "xyzzy_not_there", fuzzy=False)
+        assert result["fuzzy_enabled"] is False
+        assert result["total_matches"] == 0
+        assert "warnings" not in result
 
     def test_response_includes_new_fields(self, temp_file):
         """Normal response includes new metadata fields."""

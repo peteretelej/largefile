@@ -75,11 +75,11 @@ def search_content(
         int, Field(description="Lines of context before/after each match")
     ] = 2,
     fuzzy: Annotated[
-        bool,
+        bool | None,
         Field(
-            description="Enable fuzzy matching to handle typos and whitespace differences (default: true)"
+            description="Enable fuzzy matching to handle typos and whitespace differences. Omit (null) for auto: fuzzy on for text search, off for regex. Explicit true together with regex=true is ignored and a warning is returned."
         ),
-    ] = True,
+    ] = None,
     regex: Annotated[
         bool,
         Field(
@@ -108,7 +108,9 @@ def search_content(
     Use when finding functions, classes, errors, log entries, or counting
     occurrences. Supports: fuzzy matching (handles typos/whitespace), regex
     patterns, case-insensitive search, inverted matching (like grep -v), and
-    count-only mode. Returns ranked matches with line numbers and context
+    count-only mode. Regex and fuzzy are mutually exclusive: regex=true
+    disables fuzzy automatically (explicit fuzzy=true yields a warning in
+    the response). Returns ranked matches with line numbers and context
     (lines truncated to 500 chars). When count_only=True, returns
     {count, pattern, fuzzy_enabled, regex_enabled, case_sensitive, inverted}
     instead of the full results structure.
@@ -359,11 +361,11 @@ def search_directory(
         Field(description="Lines of context before/after each match (default: 2)."),
     ] = 2,
     fuzzy: Annotated[
-        bool,
+        bool | None,
         Field(
-            description="Enable fuzzy matching (default: false, expensive for many files)."
+            description="Enable fuzzy matching (null = false; expensive for many files). Explicit true together with regex=true is ignored and a warning is returned."
         ),
-    ] = False,
+    ] = None,
     regex: Annotated[
         bool,
         Field(description="Enable Python regex matching (default: false)."),

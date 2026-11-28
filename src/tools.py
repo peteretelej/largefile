@@ -255,7 +255,7 @@ def search_content(
     pattern: str,
     max_results: int = 20,
     context_lines: int = 2,
-    fuzzy: bool = True,
+    fuzzy: bool | None = None,
     regex: bool = False,
     case_sensitive: bool = False,
     invert: bool = False,
@@ -272,7 +272,8 @@ def search_content(
     - pattern: Search pattern (exact, fuzzy, or regex matching)
     - max_results: Maximum number of results to return
     - context_lines: Number of context lines before/after match
-    - fuzzy: Enable fuzzy matching (default True)
+    - fuzzy: Enable fuzzy matching (None = auto: on for text search, off
+      for regex; explicit True alongside regex is ignored with a warning)
     - regex: Enable Python regex matching (default False)
     - case_sensitive: Case sensitive search (default False)
     - invert: Return non-matching lines (default False)
@@ -284,8 +285,18 @@ def search_content(
     """
     canonical_path = normalize_path(absolute_file_path)
 
-    # Build warnings for ignored params in count_only mode
     warnings: list[str] = []
+
+    # Regex takes precedence: fuzzy is mutually exclusive with regex mode
+    if fuzzy is None:
+        fuzzy = not regex
+    elif fuzzy and regex:
+        fuzzy = False
+        warnings.append(
+            "fuzzy=true ignored: regex mode active (regex and fuzzy are mutually exclusive)"
+        )
+
+    # Build warnings for ignored params in count_only mode
     if count_only:
         if max_results != 20:
             warnings.append("max_results ignored in count_only mode")
@@ -369,7 +380,7 @@ def search_content(
             }
         )
 
-    return {
+    response: dict = {
         "results": results,
         "total_matches": len(matches),
         "pattern": pattern,
@@ -378,6 +389,9 @@ def search_content(
         "case_sensitive": case_sensitive,
         "inverted": invert,
     }
+    if warnings:
+        response["warnings"] = warnings
+    return response
 
 
 @handle_tool_errors
@@ -978,7 +992,7 @@ def search_directory(
     include_pattern: str = "*",
     max_results: int | None = None,
     context_lines: int = 2,
-    fuzzy: bool = False,
+    fuzzy: bool | None = None,
     regex: bool = False,
     case_sensitive: bool = False,
     invert: bool = False,
@@ -1001,10 +1015,11 @@ def search_directory(
         max_results: Total match cap across all files. Defaults to server
             config (LARGEFILE_MAX_DIR_SEARCH_RESULTS = 100).
         context_lines: Lines of context before/after each match (default 2).
-        fuzzy: Enable fuzzy matching (default False, expensive for many files).
+        fuzzy: Enable fuzzy matching (None = off; expensive for many files).
+            Explicit True alongside regex is ignored with a warning.
         regex: Enable Python regex matching (default False).
         case_sensitive: Case-sensitive search (default False).
-        invert: Return non-matching lines, like grep -v (default False).
+        invert: Return non-matching lines (default False).
         include_hidden: Include dot-files and dot-dirs (default False).
 
     Returns:
@@ -1014,6 +1029,17 @@ def search_directory(
 
     if not os.path.isdir(dir_path):
         raise FileAccessError(f"Not a directory or does not exist: {dir_path}")
+
+    warnings: list[str] = []
+
+    # Regex takes precedence: fuzzy is mutually exclusive with regex mode
+    if fuzzy is None:
+        fuzzy = False
+    elif fuzzy and regex:
+        fuzzy = False
+        warnings.append(
+            "fuzzy=true ignored: regex mode active (regex and fuzzy are mutually exclusive)"
+        )
 
     effective_max = (
         max_results if max_results is not None else config.max_dir_search_results
@@ -1115,7 +1141,7 @@ def search_directory(
         truncated_at=truncated_at,
     )
 
-    return {
+    result = {
         "path": summary.path,
         "pattern": summary.pattern,
         "include_pattern": summary.include_pattern,
@@ -1126,3 +1152,6 @@ def search_directory(
         "truncated_at": summary.truncated_at,
         "results": results,
     }
+    if warnings:
+        result["warnings"] = warnings
+    return result

@@ -104,7 +104,7 @@ class TestToolErrorHandlers:
             get_overview("/nonexistent/path/to/file.txt")
 
     def test_search_error_handler(self):
-        """SearchError raises ToolError."""
+        """SearchError raises ToolError (triggered by an invalid regex pattern)."""
         content = "test content\n"
 
         with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
@@ -113,7 +113,7 @@ class TestToolErrorHandlers:
 
         try:
             with pytest.raises(ToolError, match="Search failed"):
-                search_content(temp_path, "pattern", fuzzy=True, regex=True)
+                search_content(temp_path, "[invalid(regex", regex=True)
         finally:
             Path(temp_path).unlink()
 
