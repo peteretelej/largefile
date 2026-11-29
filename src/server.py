@@ -48,8 +48,12 @@ def get_overview(
     Use FIRST when working with any file over 1000 lines or when you need to
     understand file structure. Returns: line count, byte size, binary detection,
     long line stats, section headings, and suggested search patterns. For code
-    files, uses Tree-sitter to extract functions, classes, and structure. Does
-    NOT return file content - use read_content or search_content for that.
+    files, uses Tree-sitter to extract functions, classes, and structure;
+    Markdown files get ATX headings. The response includes outline_status:
+    "ok" (semantic outline produced), "unsupported_language" (no parser/
+    extractor for the extension), or "parse_failed" (semantic parse failed;
+    a plain-text fallback outline is returned). Does NOT return file
+    content - use read_content or search_content for that.
     """
     return tools.get_overview(absolute_file_path, changed_lines=changed_lines)  # type: ignore[no-any-return]
 
@@ -69,17 +73,17 @@ def search_content(
         ),
     ],
     max_results: Annotated[
-        int, Field(description="Maximum results to return (1-100)", ge=1, le=100)
+        int, Field(description="Maximum results to return (1-500)", ge=1, le=500)
     ] = 20,
     context_lines: Annotated[
         int, Field(description="Lines of context before/after each match")
     ] = 2,
     fuzzy: Annotated[
-        bool,
+        bool | None,
         Field(
-            description="Enable fuzzy matching to handle typos and whitespace differences (default: true)"
+            description="Enable fuzzy matching to handle typos and whitespace differences. Omit (null) for auto: fuzzy on for text search, off for regex. Explicit true together with regex=true is ignored and a warning is returned."
         ),
-    ] = True,
+    ] = None,
     regex: Annotated[
         bool,
         Field(
@@ -108,7 +112,9 @@ def search_content(
     Use when finding functions, classes, errors, log entries, or counting
     occurrences. Supports: fuzzy matching (handles typos/whitespace), regex
     patterns, case-insensitive search, inverted matching (like grep -v), and
-    count-only mode. Returns ranked matches with line numbers and context
+    count-only mode. Regex and fuzzy are mutually exclusive: regex=true
+    disables fuzzy automatically (explicit fuzzy=true yields a warning in
+    the response). Returns ranked matches with line numbers and context
     (lines truncated to 500 chars). When count_only=True, returns
     {count, pattern, fuzzy_enabled, regex_enabled, case_sensitive, inverted}
     instead of the full results structure.
@@ -241,26 +247,32 @@ def edit_content(
         Field(description="Enable fuzzy matching for all changes (default: true)"),
     ] = True,
     preview: Annotated[
-        bool,
+        bool | None,
         Field(
-            description="Show diff preview without applying changes. Always preview first!"
+            description=(
+                "Dry-run when true: shows the diff without writing. Default false:"
+                " applies edits immediately, creates an automatic backup (returned"
+                " as backup_created), and returns the unified diff in the preview"
+                " field for post-hoc verification."
+            ),
         ),
-    ] = True,
+    ] = None,
 ) -> dict:
     """Edit large files using search/replace with fuzzy matching.
 
     Use instead of line-based editing to avoid LLM line number errors. Fuzzy
     matching handles whitespace and formatting differences automatically.
-    Preview mode (default) shows diff without applying. Creates automatic
-    backup before changes - use revert_edit to undo. Does NOT support regex
-    in replacement - patterns must be literal text (use fuzzy=true for
-    flexibility).
+    Applies edits immediately by default and creates an automatic backup
+    (backup_created in the response) - use revert_edit to undo. The preview
+    field of the response holds the unified diff for post-hoc verification;
+    pass preview=true to dry-run first. Does NOT support regex in replacement
+    - patterns must be literal text (use fuzzy=true for flexibility).
     """
     return tools.edit_content(  # type: ignore[no-any-return]
         absolute_file_path,
         changes=changes,
         fuzzy=fuzzy,
-        preview=preview,
+        preview=False if preview is None else preview,
     )
 
 
@@ -301,7 +313,8 @@ def list_directory(
     max_depth: Annotated[
         int,
         Field(
-            description="How many levels deep to recurse (default: 1 = direct children only)."
+            description="How many levels deep to recurse (default: 1 = direct children only).",
+            ge=1,
         ),
     ] = 1,
     max_entries: Annotated[
@@ -349,9 +362,9 @@ def search_directory(
     max_results: Annotated[
         int | None,
         Field(
-            description="Total match cap across all files. Defaults to server config (100).",
+            description="Total match cap across all files (1-500). Defaults to server config (100).",
             ge=1,
-            le=100,
+            le=500,
         ),
     ] = None,
     context_lines: Annotated[
@@ -359,11 +372,11 @@ def search_directory(
         Field(description="Lines of context before/after each match (default: 2)."),
     ] = 2,
     fuzzy: Annotated[
-        bool,
+        bool | None,
         Field(
-            description="Enable fuzzy matching (default: false, expensive for many files)."
+            description="Enable fuzzy matching (null = false; expensive for many files). Explicit true together with regex=true is ignored and a warning is returned."
         ),
-    ] = False,
+    ] = None,
     regex: Annotated[
         bool,
         Field(description="Enable Python regex matching (default: false)."),

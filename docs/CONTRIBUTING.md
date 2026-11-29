@@ -58,7 +58,7 @@ uv run python -c "from src.tools import read_content; r=read_content('$FILE', 10
 
 **edit_content** - Search/replace (preview only):
 ```bash
-uv run python -c "from src.tools import edit_content; r=edit_content('$FILE', 'import copy', 'import copy  # comment', preview=True); print(f'Edit preview: {r[\"success\"]}, {r[\"changes_made\"]} changes')"
+uv run python -c "from src.tools import edit_content; r=edit_content('$FILE', changes=[{'search': 'import copy', 'replace': 'import copy  # comment'}], preview=True); print(f'Edit preview: {r[\"success\"]}, {r[\"changes_applied\"]} changes')"
 ```
 
 ## Guidelines

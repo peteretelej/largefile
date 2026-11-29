@@ -1,5 +1,6 @@
 """Tree-sitter integration for semantic analysis and AST parsing."""
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ DEFINITION_NODE_TYPES: frozenset[str] = frozenset(
         "enum_declaration",
         "annotation_type_declaration",
         "function_declaration",
+        "function_item",
         "arrow_function",
     }
 )
@@ -39,6 +41,9 @@ SUPPORTED_LANGUAGES = {
     ".go": "go",
     ".java": "java",
 }
+
+# Extensions handled by the Markdown heading extractor
+MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown"})
 
 
 def is_tree_sitter_available() -> bool:
@@ -256,8 +261,19 @@ def get_node_context(node: Any) -> str | None:
         return f"class {name}" if name else "class"
 
     elif node_type == "method_declaration":
-        name = extract_node_name(node, "identifier")
+        # Java uses identifier for the name; Go uses field_identifier
+        name = extract_node_name(node, ("identifier", "field_identifier"))
         return f"method {name}()" if name else "method"
+
+    elif node_type == "function_declaration":
+        # Go top-level funcs and JS/TS function declarations
+        name = extract_node_name(node, "identifier")
+        return f"function {name}()" if name else "function"
+
+    elif node_type == "function_item":
+        # Rust fn definitions
+        name = extract_node_name(node, "identifier")
+        return f"fn {name}()" if name else "fn"
 
     elif node_type == "constructor_declaration":
         name = extract_node_name(node, "identifier")
@@ -285,51 +301,136 @@ def _flatten_outline_items(items: list[OutlineItem]) -> list[OutlineItem]:
     return flat
 
 
-def generate_outline(file_path: str, content: str) -> list[OutlineItem]:
-    """Generate a flat outline of definitions from AST."""
-    tree = parse_file_content(file_path, content)
+def outline_supported(file_path: str) -> bool:
+    """Check whether any parser or extractor handles this file extension."""
+    extension = Path(file_path).suffix.lower()
+    return extension in SUPPORTED_LANGUAGES or extension in MARKDOWN_EXTENSIONS
+
+
+_ATX_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+
+
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def _fence_char(stripped: str) -> str | None:
+    """Return the fence character if the line opens/closes a code fence."""
+    match = _FENCE_RE.match(stripped)
+    if match:
+        return match.group(1)[0]
+    return None
+
+
+def generate_markdown_outline(file_path: str, content: str) -> list[OutlineItem]:
+    """Build an outline from ATX headings (``#`` to ``######``) with line numbers.
+
+    Lines inside fenced code blocks (``` or ~~~) are skipped so commented-out
+    or example ``#`` text is not mistaken for headings.
+    """
+    outline_items: list[OutlineItem] = []
+    open_fence: str | None = None
+    for line_number, line in enumerate(content.splitlines(), 1):
+        stripped = line.strip()
+        fence = _fence_char(stripped)
+        if open_fence:
+            # Only a fence of the same character closes the block
+            if fence == open_fence:
+                open_fence = None
+            continue
+        if fence:
+            open_fence = fence
+            continue
+        match = _ATX_HEADING_RE.match(line)
+        if not match:
+            continue
+        level = len(match.group(1))
+        title = match.group(2).strip()
+        outline_items.append(
+            OutlineItem(
+                name=title or f"h{level}",
+                type=f"h{level}",
+                line_number=line_number,
+                end_line=line_number,
+                children=[],
+                line_count=1,
+            )
+        )
+    return outline_items
+
+
+def generate_outline(file_path: str, content: str) -> tuple[list[OutlineItem], str]:
+    """Generate a flat outline of definitions from AST.
+
+    Returns (items, status) where status is "semantic" (a clean tree-sitter
+    parse plus extraction, or the Markdown heading extractor, produced the
+    outline), "text_fallback" (the semantic parse failed - errored, or
+    finished with syntax errors - and generate_simple_outline produced the
+    outline), or "empty" (the semantic path failed and the text fallback
+    found nothing).
+    """
+    if Path(file_path).suffix.lower() in MARKDOWN_EXTENSIONS:
+        return generate_markdown_outline(file_path, content), "semantic"
+
+    def _fallback() -> tuple[list[OutlineItem], str]:
+        items = generate_simple_outline(file_path, content)
+        return (items, "text_fallback" if items else "empty")
+
+    try:
+        tree = parse_file_content(file_path, content)
+    except Exception:
+        return _fallback()
 
     if not tree:
         # Fall back to simple text-based outline
-        return generate_simple_outline(file_path, content)
+        return _fallback()
+
+    # A parse that finished with ERROR/MISSING nodes did not cleanly
+    # succeed: any outline items come from error recovery, so treat it as
+    # a parse failure and return the plain-text fallback
+    if tree.root_node.has_error:
+        return _fallback()
 
     try:
         outline_items: list[OutlineItem] = []
         root_node = tree.root_node
 
         # Extract definitions (builds tree with children)
-        extract_outline_items(root_node, outline_items, 0)
+        extract_outline_items(root_node, outline_items, 0, file_path)
 
         # Return flat list sorted by line number
-        return _flatten_outline_items(outline_items)
+        return _flatten_outline_items(outline_items), "semantic"
 
     except Exception:
         # Fall back to simple outline on any error
-        return generate_simple_outline(file_path, content)
+        return _fallback()
 
 
-def extract_outline_items(node: Any, items: list[OutlineItem], depth: int) -> None:
+def extract_outline_items(
+    node: Any, items: list[OutlineItem], depth: int, file_path: str
+) -> None:
     """Recursively extract outline items from AST nodes."""
     if not node:
         return
 
     # Check if this node represents a definition we care about
-    outline_item = create_outline_item_from_node(node, depth)
+    outline_item = create_outline_item_from_node(node, depth, file_path)
     if outline_item:
         # Look for child definitions within this node's children
         child_items: list[OutlineItem] = []
         for child in node.children:
-            extract_outline_items(child, child_items, depth + 1)
+            extract_outline_items(child, child_items, depth + 1, file_path)
         outline_item.children = child_items
         items.append(outline_item)
         return
 
     # If this node isn't a definition, check its children
     for child in node.children:
-        extract_outline_items(child, items, depth)
+        extract_outline_items(child, items, depth, file_path)
 
 
-def create_outline_item_from_node(node: Any, depth: int) -> OutlineItem | None:
+def create_outline_item_from_node(
+    node: Any, depth: int, file_path: str
+) -> OutlineItem | None:
     """Create an OutlineItem from an AST node if it represents a definition."""
     if not node:
         return None
@@ -367,6 +468,35 @@ def create_outline_item_from_node(node: Any, depth: int) -> OutlineItem | None:
             return OutlineItem(
                 name=f"  def {name}()",
                 type="method",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "function_declaration":
+        # Go top-level funcs and JS/TS function declarations; the name
+        # node is a plain identifier in both grammars
+        name = extract_node_name(node, "identifier")
+        if name:
+            is_go = Path(file_path).suffix.lower() == ".go"
+            label = f"func {name}()" if is_go else f"function {name}()"
+            return OutlineItem(
+                name=label,
+                type="function",
+                line_number=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                children=[],
+                line_count=node.end_point[0] - node.start_point[0] + 1,
+            )
+
+    elif node_type == "function_item":
+        # Rust fn definitions
+        name = extract_node_name(node, "identifier")
+        if name:
+            return OutlineItem(
+                name=f"fn {name}()",
+                type="function",
                 line_number=node.start_point[0] + 1,
                 end_line=node.end_point[0] + 1,
                 children=[],
@@ -434,7 +564,8 @@ def create_outline_item_from_node(node: Any, depth: int) -> OutlineItem | None:
             )
 
     elif node_type == "method_declaration":
-        name = extract_node_name(node, "identifier")
+        # Java uses identifier for the name; Go uses field_identifier
+        name = extract_node_name(node, ("identifier", "field_identifier"))
         if name:
             return OutlineItem(
                 name=f"  {name}()",
@@ -668,8 +799,13 @@ def _build_definition_label(node: Any, file_path: str) -> str:
         return f"class {name}" if name else "class"
 
     if node_type == "method_declaration":
-        name = extract_node_name(node, "identifier")
+        # Java uses identifier for the name; Go uses field_identifier
+        name = extract_node_name(node, ("identifier", "field_identifier"))
         return f"{name}()" if name else "method()"
+
+    if node_type == "function_item":
+        name = extract_node_name(node, "identifier")
+        return f"fn {name}()" if name else "fn ()"
 
     if node_type == "constructor_declaration":
         name = extract_node_name(node, "identifier")

@@ -12,25 +12,32 @@ MCP server using **search/replace blocks** (proven by Aider, Cline, RooCode) wit
 
 ```mermaid
 graph TD
-    A[AI Assistant] --> B[5 MCP Tools]
+    A[AI Assistant] --> B[8 MCP Tools]
 
     B --> C[get_overview]
     B --> D[search_content]
     B --> E[read_content]
+    B --> E2[read_enclosing]
     B --> F[edit_content]
     B --> G[revert_edit]
+    B --> H2[list_directory]
+    B --> I2[search_directory]
 
     C --> H[Tree-sitter<br/>File Metadata]
     D --> I[Search Engine<br/>Fuzzy Matching]
-    E --> J[Tree-sitter<br/>Semantic Chunks<br/>+ Tail Mode]
+    E --> J[Tree-sitter<br/>Semantic Chunks<br/>+ Tail/Head Modes]
+    E2 --> J
     F --> K[Search & Replace<br/>Batch Editing<br/>Smart Errors]
     G --> L[Backup Management<br/>Restore System]
+    H2 --> M2[Directory Walker<br/>Depth + Entry Caps]
+    I2 --> M2
 
     H --> M[File Access Core]
     I --> M
     J --> M
     K --> M
     L --> M
+    M2 --> M
 
     M --> N[Target File<br/>Memory Strategy:<br/>&lt;50MB: RAM<br/>50-500MB: mmap<br/>&gt;500MB: Stream]
 ```
@@ -48,7 +55,7 @@ sequenceDiagram
     AI->>MCP: get_overview(file_path)
     MCP->>File: Load file content + metadata
     MCP->>TS: Parse for structure outline
-    TS-->>MCP: Hierarchical outline
+    TS-->>MCP: Flat definition outline
     MCP-->>AI: FileOverview + outline + search hints
 ```
 
@@ -89,11 +96,11 @@ sequenceDiagram
     participant SE as Search Engine
     participant File as Target File
     
-    AI->>MCP: edit_content(search_text, replace_text)
-    MCP->>SE: Find search_text matches
+    AI->>MCP: edit_content(changes=[{search, replace}])
+    MCP->>SE: Locate each search text
     SE-->>MCP: Match locations + similarity
-    MCP->>File: Create backup + apply changes
-    MCP-->>AI: Edit result + backup location
+    MCP->>File: Create backup + apply changes atomically
+    MCP-->>AI: Edit result + diff + backup location
 ```
 
 ## File Size Handling Strategy
@@ -119,81 +126,136 @@ flowchart TD
 ### Core Components
 
 ```
-File � Canonicalize � Hash � Session Management � Tools
-                                     �
-        File Access + AST Caching (Tree-sitter)
-                     �
-    [Overview] [Search+Fuzzy] [Semantic Read] [Search/Replace Edit]
+File → Canonicalize → Tools
+                │
+        File Access (Tree-sitter, tiered read strategies)
+                     │
+    [Overview] [Search+Fuzzy] [Semantic Read] [Enclosing Definition] [Search/Replace Edit] [Directory Tools]
 ```
 
-## Tools (5 Total)
+## Tools (8 Total)
 
 ### Research-Backed Progressive Workflow
 
-**1. Overview Tool** - Enhanced with hierarchical structure:
+**1. Overview Tool** - Structure, metadata, and diff-aware marking:
 
 ```python
 @mcp.tool()
-def get_overview(absolute_file_path: str) -> FileOverview
+def get_overview(
+    absolute_file_path: str,
+    changed_lines: list[list[int | str]] | None = None,  # Diff-aware change marking
+) -> dict
 ```
 
-Auto-generates hierarchical outline via Tree-sitter. Detects long lines for truncation. Returns semantic structure and search hints for efficient exploration.
+Auto-generates flat outline via Tree-sitter with an `outline_status` field (`ok`, `parse_failed`, or `unsupported_language`). Detects binary files and long lines. Returns semantic structure and search hints for efficient exploration.
 
-**2. Search Tool** - Fuzzy matching by default:
+**2. Search Tool** - Fuzzy auto-resolution:
 
 ```python
 @mcp.tool()
 def search_content(
     absolute_file_path: str,
     pattern: str,
-    max_results: int = 20,
+    max_results: int = 20,        # 1-500
     context_lines: int = 2,
-    fuzzy: bool = True
-) -> List[SearchResult]
+    fuzzy: bool | None = None,    # None = auto: on for text, off for regex
+    regex: bool = False,
+    case_sensitive: bool = False,
+    invert: bool = False,
+    count_only: bool = False,
+) -> dict
 ```
 
-**Key improvement**: Fuzzy matching via Levenshtein distance handles real-world formatting variations. Returns semantic context and smart line truncation.
+**Key improvement**: Fuzzy matching via Levenshtein distance handles real-world formatting variations. Regex and fuzzy are mutually exclusive: `regex=true` disables fuzzy automatically (explicit `fuzzy=true` with regex is ignored with a warning). Returns semantic context and smart line truncation.
 
-**3. Read Tool** - Semantic chunks and tail mode:
+**3. Read Tool** - Semantic chunks and tail/head modes:
 
 ```python
 @mcp.tool()
 def read_content(
     absolute_file_path: str,
-    target: Union[int, str],  # Line number or pattern
-    mode: str = "lines"       # lines|semantic|tail
+    offset: int = 1,               # 1-indexed start line
+    limit: int = 100,              # Lines to return
+    pattern: str | None = None,    # Position read around a match
+    mode: str = "lines",           # lines|semantic|tail|head
 ) -> dict
 ```
 
-Uses Tree-sitter to return complete functions/classes/blocks. **Tail mode** reads last N lines efficiently using `deque` for log file analysis.
+Uses Tree-sitter to return complete functions/classes/blocks. **Tail mode** reads last N lines efficiently using `deque` for log file analysis; **head mode** reads the first N lines.
 
-**4. Edit Tool** - Search/replace with batch support:
+**4. Enclosing-Definition Tool** - Read the containing symbol:
+
+```python
+@mcp.tool()
+def read_enclosing(
+    absolute_file_path: str,
+    line: int,                     # 1-indexed target line
+    depth: int = 1,                # 1 = innermost definition, 2 = parent
+    context_lines: int = 40,       # Fallback window size
+) -> dict
+```
+
+Walks the Tree-sitter AST upward from a line to return the complete enclosing function/class (with `enclosing_symbol` label). Falls back to a centered context window for unsupported languages or top-level code.
+
+**5. Edit Tool** - Search/replace with batch support:
 
 ```python
 @mcp.tool()
 def edit_content(
     absolute_file_path: str,
-    search_text: str = None,     # Single edit mode
-    replace_text: str = None,    # Single edit mode
-    changes: list[dict] = None,  # Batch edit mode
-    fuzzy: bool = True,
-    preview: bool = True
+    changes: list[dict],           # [{search, replace, fuzzy?}] applied in order
+    fuzzy: bool = True,            # Default, overridable per change
+    preview: bool = False,         # False = apply now (default); true = dry run
 ) -> dict
 ```
 
-**Primary editing method** using search/replace blocks. Supports **batch editing** for multiple changes atomically. **Enhanced error messages** return similar match suggestions when patterns aren't found.
+**Primary editing method** using search/replace blocks. Applies changes immediately by default with an automatic backup, returning a unified diff plus `backup_created` for verification. Batches are all-or-nothing: any failed change raises a tool error and nothing is written. **Enhanced error messages** include similar-match suggestions when patterns aren't found.
 
-**5. Revert Tool** - Backup restoration:
+**6. Revert Tool** - Backup restoration:
 
 ```python
 @mcp.tool()
 def revert_edit(
     absolute_file_path: str,
-    backup_id: str = None  # Defaults to most recent
+    backup_id: str | None = None  # Defaults to most recent
 ) -> dict
 ```
 
 **Recovery tool** that reverts files to previous backup states. Current state is preserved as new backup before reverting, ensuring no work is lost.
+
+**7. Directory Listing Tool** - Recursive browsing:
+
+```python
+@mcp.tool()
+def list_directory(
+    absolute_dir_path: str,
+    max_depth: int = 1,                  # Recursion depth
+    max_entries: int | None = None,      # Defaults to config (200)
+    include_hidden: bool = False,
+) -> dict
+```
+
+Lists entries with type, size, and child counts; directories first. Ignores `__pycache__`, `node_modules`, and `.git` by default (configurable).
+
+**8. Directory Search Tool** - Multi-file search:
+
+```python
+@mcp.tool()
+def search_directory(
+    absolute_dir_path: str,
+    pattern: str,
+    include_pattern: str = "*",    # fnmatch glob on file names
+    max_results: int | None = None,  # Defaults to config (100)
+    context_lines: int = 2,
+    fuzzy: bool | None = None,     # None = off (expensive on trees)
+    regex: bool = False,
+    case_sensitive: bool = False,
+    invert: bool = False,
+    include_hidden: bool = False,
+) -> dict
+```
+
+Walks a directory tree, filters files by glob, and groups matches per file with totals and truncation metadata.
 
 ### Enhanced Data Models
 
@@ -202,11 +264,14 @@ def revert_edit(
 class FileOverview:
     line_count: int
     file_size: int
-    encoding: str  # Auto-detected file encoding
-    has_long_lines: bool  # >1000 chars (triggers truncation)
-    outline: List[OutlineItem]  # Hierarchical via Tree-sitter
-    search_hints: List[str]  # Common patterns for exploration
+    encoding: str | None  # Auto-detected; None for binary files
+    long_lines: LongLineStats  # has_long_lines, count, max_length, threshold
+    is_binary: bool
+    binary_hint: str | None  # "image", "executable", "compressed", ...
+    outline: list[OutlineItem]  # Flat, sorted by line number
+    search_hints: list[str]  # Common patterns for exploration
     changed_symbols: int = 0  # Count of symbols overlapping changed lines
+
 
 @dataclass
 class OutlineItem:
@@ -214,49 +279,49 @@ class OutlineItem:
     type: str  # "function", "class", "method", "import"
     line_number: int
     end_line: int
-    children: List[OutlineItem]  # Nested structure
+    children: list[OutlineItem]  # Nested structure
     line_count: int
     changes: str | None = None  # "added", "modified", "removed", or None
+
 
 @dataclass
 class SearchResult:
     line_number: int
     match: str  # Truncated if >500 chars
-    context_before: List[str]
-    context_after: List[str]
+    context_before: list[str]
+    context_after: list[str]
     semantic_context: str  # "inside function foo()", "class Bar"
     similarity_score: float  # For fuzzy matches (0.0-1.0)
     truncated: bool
-    submatches: List[Dict[str, int]]  # [{"start": 10, "end": 15}]
+    submatches: list[dict[str, int]]  # [{"start": 10, "end": 15}]
+
 
 @dataclass
 class EditResult:
     success: bool
-    preview: str  # Shows before/after diff
-    changes_made: int
-    line_number: int  # Where change occurred
-    similarity_used: float  # If fuzzy matching was used
+    preview: str  # Unified diff, returned even when applied
+    changes_applied: int | None  # Batch: count of applied changes
+    changes_failed: int | None  # Batch: count of failed changes
+    results: list[ChangeResult] | None  # Batch: per-change results
+    backup_created: str | None  # Backup path when changes were applied
 ```
 
 ## File Handling
 
 ### Access Strategy
 
-- **<50MB**: Memory loading with Tree-sitter AST caching
-- **50-500MB**: Memory-mapped access with streaming search
+- **<50MB**: Memory loading
+- **50-500MB**: Memory-mapped access
 - **>500MB**: Streaming processing for very large files
-- **AST caching**: Parse once per session, reuse for semantic operations
 - **Line truncation**: Auto-truncate lines >1000 chars for overview
 - **Atomic operations**: File writes use temp file + rename for integrity
-- **Automatic backups**: Created before edits in `.largefile/backups/`
+- **Automatic backups**: Created before edits in `~/.largefile/backups/` with collision-proof names (`{filename}.{path_hash}.{id}`, path hash = first 8 chars of MD5 of the absolute path)
 
-### Sessions
+### Statelessness
 
-- Key: `canonical_path + SHA-256(content)`
-- **AST caching**: Cache Tree-sitter parses for semantic features
-- **Fuzzy search caching**: Cache search indices for performance
-- Change detection via content hashing
-- Auto-loading with research-backed defaults
+- No server-side session state: each tool call re-reads the file it needs
+- Tree-sitter parses are created per call; parsing failures fall back to text-based analysis
+- Change detection for diff-aware overviews is driven by the caller-supplied `changed_lines`, not stored state
 
 ### Path Requirements
 
@@ -281,14 +346,20 @@ class EditResult:
 
 ```
 src/
-├── server.py        # MCP server entry point
-├── tools.py         # 5 MCP tools (get_overview, search_content, read_content, edit_content, revert_edit)
-├── search_engine.py # Fuzzy search engine (rapidfuzz) + similar match suggestions
-├── tree_parser.py   # Tree-sitter integration + AST caching
-├── editor.py        # Search/replace engine with batch support
-├── file_access.py   # File management + backup system + tail mode
-├── data_models.py   # Dataclass definitions (BackupInfo, Change, ChangeResult, etc.)
-└── config.py        # Environment-based configuration
+├── server.py          # FastMCP server and tool schemas
+├── main.py            # CLI entry point (largefile-mcp)
+├── tools.py           # 8 MCP tools (get_overview, search_content, read_content,
+│                      #   read_enclosing, edit_content, revert_edit,
+│                      #   list_directory, search_directory)
+├── search_engine.py   # Fuzzy/regex/exact search engine (rapidfuzz) + suggestions
+├── tree_parser.py     # Tree-sitter integration + outline + enclosing definitions
+├── change_marker.py   # Diff-aware change marking for outlines
+├── editor.py          # Search/replace engine with batch support
+├── file_access.py     # File management + backup system + tail/head modes
+├── data_models.py     # Dataclass definitions (BackupInfo, Change, ChangeResult, etc.)
+├── exceptions.py      # Domain exceptions mapped to MCP tool errors
+├── utils.py           # Line truncation and formatting helpers
+└── config.py          # Environment-based configuration
 ```
 
 ## Implementation Phases
@@ -301,12 +372,12 @@ src/
 
 ## Scope
 
-**In**: Text files (auto-detected encoding), **search/replace editing**, fuzzy pattern matching, semantic structure, hierarchical navigation, **batch operations**, **backup/revert**
-**Out**: Binary files, multi-file ops, collaboration, version control, **line-based editing**
+**In**: Text files (auto-detected encoding), **search/replace editing**, fuzzy pattern matching, semantic structure, hierarchical navigation, **batch operations**, **backup/revert**, **directory listing and multi-file search**
+**Out**: Binary files (detected and guarded), collaboration, version control, **line-based editing**
 
 ## LLM Usage Patterns
 
-**Design Philosophy**: 5 focused, composable tools that LLMs can chain creatively.
+**Design Philosophy**: 8 focused, composable tools that LLMs can chain creatively.
 
 ### Common Workflows
 
@@ -321,16 +392,16 @@ src/
 **Bug Fixing**
 ```
 1. search_content("error_pattern") → Locate problem area
-2. read_content("function_name") → Get full context
+2. read_enclosing(line) → Get the full enclosing function
 3. search_content("similar_function") → Find reference implementation
-4. edit_content(old_code, fixed_code) → Apply fix
+4. edit_content(changes=[{search, replace}]) → Apply fix
 ```
 
 **Refactoring**
 ```
 1. search_content("old_function_name") → Find all usages
-2. read_content(each_match) → Understand each context  
-3. edit_content(old_name, new_name) → Rename iteratively
+2. read_enclosing(each_line) → Understand each context  
+3. edit_content(changes=[{search, replace}]) → Rename iteratively
 4. search_content("new_function_name") → Verify changes
 ```
 
@@ -356,11 +427,11 @@ for pattern in patterns:
 **Iterative Editing Pattern** 
 ```python
 # Find all instances, edit one by one with verification
-matches = search_content(file_path, "old_pattern")
-for match in matches:
-    context = read_content(file_path, match.line_number)
+result = search_content(file_path, "old_pattern")
+for match in result["results"]:
+    context = read_content(file_path, match["line_number"])
     if should_edit(context):
-        edit_content(file_path, old_code, new_code)
+        edit_content(file_path, changes=[{"search": old_code, "replace": new_code}])
 ```
 
 **Progressive Refinement**
@@ -369,7 +440,9 @@ for match in matches:
 overview = get_overview(file_path)
 functions = search_content(file_path, "def ")
 specific_func = search_content(file_path, "def process_data")
-implementation = read_content(file_path, specific_func[0].line_number)
+implementation = read_content(
+    file_path, offset=specific_func["results"][0]["line_number"]
+)
 ```
 
 **Safe Refactoring (v0.2.0)**

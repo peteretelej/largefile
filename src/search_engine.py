@@ -1,10 +1,17 @@
 import re
+import signal
+import threading
+import time
 from dataclasses import dataclass
 
 from .config import config
 from .data_models import SimilarMatch
 from .exceptions import FileAccessError, SearchError
 from .file_access import read_file_lines
+
+
+class _RegexTimeout(Exception):
+    """Internal signal raised by the SIGALRM handler to abort a slow match."""
 
 
 @dataclass
@@ -102,7 +109,7 @@ def find_regex_matches(
     case_sensitive: bool = True,
     invert: bool = False,
 ) -> list[SearchMatch]:
-    """Find lines matching a regex pattern.
+    """Find lines matching a regex pattern under a wall-clock time budget.
 
     Args:
         lines: File lines to search
@@ -111,7 +118,7 @@ def find_regex_matches(
         invert: Return non-matching lines instead (default False)
 
     Raises:
-        SearchError: If regex pattern is invalid
+        SearchError: If regex pattern is invalid or the search times out
     """
     flags = 0 if case_sensitive else re.IGNORECASE
     try:
@@ -119,26 +126,61 @@ def find_regex_matches(
     except re.error as e:
         raise SearchError(f"Invalid regex pattern: {e}") from e
 
+    timeout = config.search_timeout
+    deadline = time.monotonic() + timeout
+
+    def _on_alarm(signum: int, frame: object) -> None:
+        raise _RegexTimeout()
+
+    # SIGALRM interrupts a catastrophic match inside C-level re code, but
+    # only fires on the main thread; other threads fall back to checking
+    # the deadline between lines.
+    use_alarm = threading.current_thread() is threading.main_thread() and hasattr(
+        signal, "setitimer"
+    )
+
     matches = []
-    for line_num, line in enumerate(lines, 1):
-        line_content = line.rstrip("\n\r")
-        is_match = compiled.search(line_content) is not None
+    if use_alarm:
+        previous_handler = signal.signal(signal.SIGALRM, _on_alarm)
+        previous_timer = signal.setitimer(signal.ITIMER_REAL, timeout)
+    try:
+        try:
+            for line_num, line in enumerate(lines, 1):
+                if time.monotonic() > deadline:
+                    raise SearchError(_timeout_message(timeout))
+                line_content = line.rstrip("\n\r")
+                is_match = compiled.search(line_content) is not None
 
-        if invert:
-            is_match = not is_match
+                if invert:
+                    is_match = not is_match
 
-        if is_match:
-            match_type = "regex" if not invert else "regex_inverted"
-            matches.append(
-                SearchMatch(
-                    line_number=line_num,
-                    content=line_content,
-                    similarity_score=1.0,
-                    match_type=match_type,
-                )
-            )
+                if is_match:
+                    match_type = "regex" if not invert else "regex_inverted"
+                    matches.append(
+                        SearchMatch(
+                            line_number=line_num,
+                            content=line_content,
+                            similarity_score=1.0,
+                            match_type=match_type,
+                        )
+                    )
+        except _RegexTimeout:
+            raise SearchError(_timeout_message(timeout)) from None
+    finally:
+        if use_alarm:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_handler)
+            if previous_timer[0] > 0:
+                # Restore any timer a caller (or embedding app) had armed
+                signal.setitimer(signal.ITIMER_REAL, *previous_timer)
 
     return matches
+
+
+def _timeout_message(timeout: int) -> str:
+    return (
+        f"Search timed out after {timeout}s - pattern may be too complex for this file"
+    )
 
 
 def combine_results(

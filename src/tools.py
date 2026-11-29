@@ -1,8 +1,8 @@
 import fnmatch
 import functools
+import json
 import logging
 import os
-import shutil
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +19,7 @@ from .data_models import (
     DirectoryEntry,
     DirectoryListing,
     DirectorySearchResult,
+    EditResult,
     FileOverview,
     LongLineStats,
     OutlineItem,
@@ -27,15 +28,16 @@ from .data_models import (
 from .editor import batch_edit_content
 from .exceptions import EditError, FileAccessError, SearchError, TreeSitterError
 from .file_access import (
+    _split_lines,
+    atomic_copy_file,
     create_backup,
-    detect_file_encoding,
     get_file_info,
     get_long_line_stats,
     is_binary_file,
     list_backups,
     normalize_path,
-    read_file_content,
     read_file_lines,
+    read_file_lines_with_info,
     read_head,
     read_tail,
 )
@@ -45,6 +47,7 @@ from .tree_parser import (
     find_enclosing_definition,
     generate_outline,
     get_semantic_chunk,
+    outline_supported,
     parse_file_content,
 )
 from .utils import truncate_line
@@ -79,8 +82,80 @@ def handle_tool_errors(func: Callable) -> Callable:
             raise ToolError(
                 f"Edit failed: {e}\n\nSuggestion: Check that the search text exists in the file"
             ) from e
+        except ToolError:
+            # Deliberate ToolErrors from tool bodies pass through unchanged
+            raise
+        except Exception as e:
+            logger.exception("Unexpected tool failure")
+            raise ToolError(
+                f"Unexpected tool failure: {type(e).__name__}: {e}\n\n"
+                "Suggestion: Retry; if it persists, the file may be unusual "
+                "(encoding, size, permissions)"
+            ) from e
 
     return wrapper
+
+
+def _payload_size_bytes(payload: Any) -> int:
+    """Approximate serialized size in bytes.
+
+    json.dumps with default ensure_ascii escapes non-ASCII, so the JSON
+    length in characters equals the wire size in bytes and never
+    underestimates the real response size.
+    """
+    return len(json.dumps(payload, default=str))
+
+
+def _fit_lines_to_budget(
+    entries: list[tuple[int, str]], budget: int
+) -> tuple[str, bool, int | None]:
+    """Join numbered lines until the byte budget would be exceeded.
+
+    Returns (content, truncated, next_offset). next_offset is the number of
+    the first line not included, set only when truncation happened. A single
+    line that alone exceeds the remaining budget is capped via truncate_line.
+    """
+    parts: list[str] = []
+    used = 0
+    for line_num, line in entries:
+        size = len(line.encode("utf-8"))
+        if used + size > budget:
+            if not parts:
+                # Single line over the budget: cap it and resume after it
+                capped, _ = truncate_line(line, max(1, budget))
+                return capped, True, line_num + 1
+            return "".join(parts), True, line_num
+        parts.append(line)
+        used += size
+    return "".join(parts), False, None
+
+
+def _apply_budget_to_window(result: dict) -> None:
+    """Apply the output byte budget to a tail/head read window in place.
+
+    Lines are split on \\n only (true file line numbers) and when the budget
+    cuts the window, lines_returned and end_line are recomputed from the
+    fitted content so they cannot contradict it.
+    """
+    content = result.get("content", "")
+    if not content:
+        return
+    start_line = result.get("start_line", 1)
+    entries = [(start_line + i, line) for i, line in enumerate(_split_lines(content))]
+    fitted, truncated, next_offset = _fit_lines_to_budget(
+        entries, config.max_output_bytes
+    )
+    if truncated:
+        result["content"] = fitted
+        result["truncated"] = True
+        fitted_count = len(_split_lines(fitted))
+        result["lines_returned"] = fitted_count
+        result["end_line"] = start_line + fitted_count - 1
+        total_lines = result.get("total_lines")
+        if next_offset is not None and (
+            total_lines is None or next_offset <= total_lines
+        ):
+            result["next_offset"] = next_offset
 
 
 @handle_tool_errors
@@ -154,13 +229,15 @@ def get_overview(
                 "threshold": overview.long_lines.threshold,
             },
             "outline": [],
+            "outline_status": "unsupported_language",
             "search_hints": [],
             "warning": "Binary file detected. Text operations may not work correctly.",
         }
 
-    lines = read_file_lines(canonical_path)
-    content = read_file_content(canonical_path)
-    detected_encoding = detect_file_encoding(canonical_path)
+    lines, detected_encoding, encoding_warning = read_file_lines_with_info(
+        canonical_path
+    )
+    content = "".join(lines)
 
     # Get long line stats
     long_line_stats_dict = get_long_line_stats(lines, config.max_line_length)
@@ -171,15 +248,23 @@ def get_overview(
         threshold=long_line_stats_dict["threshold"],
     )
 
+    file_ext = Path(canonical_path).suffix.lower()
+
     # Use tree-sitter for outline generation if available
     try:
-        outline = generate_outline(canonical_path, content)
+        outline, outline_generation = generate_outline(canonical_path, content)
     except Exception:
         # Fall back to simple outline
-        outline = []
-
-    # Generate search hints based on file type
-    file_ext = Path(canonical_path).suffix.lower()
+        outline, outline_generation = [], "text_fallback"
+    if not outline_supported(canonical_path):
+        outline_status = "unsupported_language"
+    elif outline_generation == "semantic":
+        # Semantic parse/extraction and the Markdown heading extractor both
+        # produce the file's native outline
+        outline_status = "ok"
+    else:
+        # Text fallback (possibly empty): the semantic parse failed
+        outline_status = "parse_failed"
 
     # Mark changed symbols if changed_lines provided
     changed_count = 0
@@ -214,7 +299,28 @@ def get_overview(
         search_hints=search_hints,
     )
 
-    return {
+    changed_fields: dict = {}
+    if changed_lines is not None:
+        if outline_status == "unsupported_language":
+            changed_fields["changed_lines_status"] = "unsupported"
+        else:
+            changed_fields["changed_symbols"] = changed_count
+
+    # Cap the serialized outline at the response byte budget so files with
+    # thousands of symbols cannot flood the caller's context
+    outline_entries: list[dict] = []
+    outline_truncated = False
+    outline_bytes = 0
+    for item in overview.outline:
+        entry = _serialize_outline_item(item, include_changes=changed_lines is not None)
+        entry_size = _payload_size_bytes(entry)
+        if outline_entries and outline_bytes + entry_size > config.max_output_bytes:
+            outline_truncated = True
+            break
+        outline_entries.append(entry)
+        outline_bytes += entry_size
+
+    response: dict = {
         "line_count": overview.line_count,
         "file_size": overview.file_size,
         "encoding": overview.encoding,
@@ -226,13 +332,17 @@ def get_overview(
             "max_length": overview.long_lines.max_length,
             "threshold": overview.long_lines.threshold,
         },
-        "outline": [
-            _serialize_outline_item(item, include_changes=changed_lines is not None)
-            for item in overview.outline
-        ],
+        "outline": outline_entries,
+        "outline_status": outline_status,
         "search_hints": overview.search_hints,
-        **({"changed_symbols": changed_count} if changed_lines is not None else {}),
+        **changed_fields,
     }
+    if outline_truncated:
+        response["truncated"] = True
+        response["outline_truncated"] = True
+    if encoding_warning:
+        response["encoding_warning"] = encoding_warning
+    return response
 
 
 def _serialize_outline_item(item: OutlineItem, include_changes: bool) -> dict:
@@ -255,7 +365,7 @@ def search_content(
     pattern: str,
     max_results: int = 20,
     context_lines: int = 2,
-    fuzzy: bool = True,
+    fuzzy: bool | None = None,
     regex: bool = False,
     case_sensitive: bool = False,
     invert: bool = False,
@@ -272,7 +382,8 @@ def search_content(
     - pattern: Search pattern (exact, fuzzy, or regex matching)
     - max_results: Maximum number of results to return
     - context_lines: Number of context lines before/after match
-    - fuzzy: Enable fuzzy matching (default True)
+    - fuzzy: Enable fuzzy matching (None = auto: on for text search, off
+      for regex; explicit True alongside regex is ignored with a warning)
     - regex: Enable Python regex matching (default False)
     - case_sensitive: Case sensitive search (default False)
     - invert: Return non-matching lines (default False)
@@ -284,8 +395,18 @@ def search_content(
     """
     canonical_path = normalize_path(absolute_file_path)
 
-    # Build warnings for ignored params in count_only mode
     warnings: list[str] = []
+
+    # Regex takes precedence: fuzzy is mutually exclusive with regex mode
+    if fuzzy is None:
+        fuzzy = not regex
+    elif fuzzy and regex:
+        fuzzy = False
+        warnings.append(
+            "fuzzy=true ignored: regex mode active (regex and fuzzy are mutually exclusive)"
+        )
+
+    # Build warnings for ignored params in count_only mode
     if count_only:
         if max_results != 20:
             warnings.append("max_results ignored in count_only mode")
@@ -309,8 +430,8 @@ def search_content(
             count_result["warnings"] = warnings
         return count_result
 
-    lines = read_file_lines(canonical_path)
-    content = read_file_content(canonical_path)
+    lines, _, encoding_warning = read_file_lines_with_info(canonical_path)
+    content = "".join(lines)
 
     # Try to parse with tree-sitter for semantic context
     tree = None
@@ -320,19 +441,23 @@ def search_content(
         # Tree-sitter not available or failed, use simple context
         pass
 
-    results = []
+    results: list[dict[str, Any]] = []
+    total_bytes = 0
+    budget_truncated = False
     for match in matches[:max_results]:
         line_num = match.line_number
 
         context_before = []
         for i in range(max(1, line_num - context_lines), line_num):
             if i <= len(lines):
-                context_before.append(lines[i - 1].rstrip("\n\r"))
+                capped, _ = truncate_line(lines[i - 1].rstrip("\n\r"))
+                context_before.append(capped)
 
         context_after = []
         for i in range(line_num + 1, min(len(lines) + 1, line_num + context_lines + 1)):
             if i <= len(lines):
-                context_after.append(lines[i - 1].rstrip("\n\r"))
+                capped, _ = truncate_line(lines[i - 1].rstrip("\n\r"))
+                context_after.append(capped)
 
         match_content, truncated = truncate_line(match.content)
 
@@ -356,20 +481,28 @@ def search_content(
             submatches=[],
         )
 
-        results.append(
-            {
-                "line_number": result.line_number,
-                "match": result.match,
-                "context_before": result.context_before,
-                "context_after": result.context_after,
-                "semantic_context": result.semantic_context,
-                "similarity_score": result.similarity_score,
-                "truncated": result.truncated,
-                "match_type": match.match_type,
-            }
-        )
+        result_dict = {
+            "line_number": result.line_number,
+            "match": result.match,
+            "context_before": result.context_before,
+            "context_after": result.context_after,
+            "semantic_context": result.semantic_context,
+            "similarity_score": result.similarity_score,
+            "truncated": result.truncated,
+            "match_type": match.match_type,
+        }
+        result_size = _payload_size_bytes(result_dict)
 
-    return {
+        # Stop before exceeding the response byte budget; always include
+        # at least the first result
+        if results and total_bytes + result_size > config.max_output_bytes:
+            budget_truncated = True
+            break
+
+        results.append(result_dict)
+        total_bytes += result_size
+
+    response: dict = {
         "results": results,
         "total_matches": len(matches),
         "pattern": pattern,
@@ -378,6 +511,13 @@ def search_content(
         "case_sensitive": case_sensitive,
         "inverted": invert,
     }
+    if budget_truncated:
+        response["truncated"] = True
+    if warnings:
+        response["warnings"] = warnings
+    if encoding_warning:
+        response["encoding_warning"] = encoding_warning
+    return response
 
 
 @handle_tool_errors
@@ -429,6 +569,7 @@ def read_content(
         result["lines_returned"] = result.pop(
             "lines_read", result["end_line"] - result["start_line"] + 1
         )
+        _apply_budget_to_window(result)
         if warnings:
             result["warnings"] = warnings
         return result
@@ -438,13 +579,13 @@ def read_content(
         result = read_head(canonical_path, limit)
         result["mode"] = "head"
         result["lines_returned"] = result.pop("lines_read", result["end_line"])
+        _apply_budget_to_window(result)
         if warnings:
             result["warnings"] = warnings
         return result
 
-    # Read file for lines/semantic modes
-    lines = read_file_lines(canonical_path)
-    file_content = read_file_content(canonical_path)
+    lines, _encoding, encoding_warning = read_file_lines_with_info(canonical_path)
+    file_content = "".join(lines)
     total_lines = len(lines)
 
     # Determine starting position
@@ -473,8 +614,15 @@ def read_content(
             chunk_content, sem_start, sem_end = get_semantic_chunk(
                 canonical_path, file_content, start_line
             )
+            entries = [
+                (sem_start + i, line)
+                for i, line in enumerate(_split_lines(chunk_content))
+            ]
+            fitted, budget_truncated, next_offset = _fit_lines_to_budget(
+                entries, config.max_output_bytes
+            )
             result = {
-                "content": chunk_content,
+                "content": fitted,
                 "start_line": sem_start,
                 "end_line": sem_end,
                 "lines_returned": sem_end - sem_start + 1,
@@ -482,6 +630,15 @@ def read_content(
                 "mode": "semantic",
                 **match_info,
             }
+            if budget_truncated:
+                result["truncated"] = True
+                fitted_count = len(_split_lines(fitted))
+                result["lines_returned"] = fitted_count
+                result["end_line"] = sem_start + fitted_count - 1
+                if next_offset is not None and next_offset <= total_lines:
+                    result["next_offset"] = next_offset
+            if encoding_warning:
+                result["encoding_warning"] = encoding_warning
             if warnings:
                 result["warnings"] = warnings
             return result
@@ -491,19 +648,36 @@ def read_content(
 
     # Line-based reading
     end_line = min(total_lines, start_line + limit - 1)
-    content_lines = lines[start_line - 1 : end_line]
-    content = "".join(content_lines)
+    entries = [
+        (start_line + i, line)
+        for i, line in enumerate(lines[start_line - 1 : end_line])
+    ]
+    content, budget_truncated, next_offset = _fit_lines_to_budget(
+        entries, config.max_output_bytes
+    )
+
+    if budget_truncated and next_offset is not None:
+        lines_returned = next_offset - start_line
+        # Mirror the semantic mode: end_line follows the fitted count so
+        # resuming from end_line + 1 does not skip the omitted lines
+        end_line = start_line + lines_returned - 1
+    else:
+        lines_returned = end_line - start_line + 1
 
     result = {
         "content": content,
         "start_line": start_line,
         "end_line": end_line,
-        "lines_returned": len(content_lines),
+        "lines_returned": lines_returned,
         "total_lines": total_lines,
         "mode": mode,
-        "truncated": end_line < total_lines,
+        "truncated": budget_truncated or end_line < total_lines,
         **match_info,
     }
+    if budget_truncated and next_offset is not None:
+        result["next_offset"] = next_offset
+    if encoding_warning:
+        result["encoding_warning"] = encoding_warning
     if warnings:
         result["warnings"] = warnings
     return result
@@ -544,7 +718,7 @@ def read_enclosing(
         raise ToolError("context_lines must be >= 1.")
 
     lines = read_file_lines(canonical_path)
-    content = read_file_content(canonical_path)
+    content = "".join(lines)
     total_lines = len(lines)
 
     if line > total_lines:
@@ -554,7 +728,7 @@ def read_enclosing(
 
     if result is not None:
         content_text, start_line, end_line, symbol_label = result
-        return {
+        response = {
             "content": content_text,
             "start_line": start_line,
             "end_line": end_line,
@@ -563,6 +737,8 @@ def read_enclosing(
             "mode": "enclosing",
             "enclosing_symbol": symbol_label,
         }
+        _apply_budget_to_window(response)
+        return response
 
     # Fallback: centered context window
     start = max(1, line - context_lines // 2)
@@ -571,7 +747,7 @@ def read_enclosing(
     if end - start + 1 < context_lines:
         start = max(1, end - context_lines + 1)
     content_text = "".join(lines[start - 1 : end])
-    return {
+    response = {
         "content": content_text,
         "start_line": start,
         "end_line": end,
@@ -580,6 +756,8 @@ def read_enclosing(
         "mode": "context_window",
         "enclosing_symbol": None,
     }
+    _apply_budget_to_window(response)
+    return response
 
 
 def _change_result_to_dict(r: ChangeResult) -> dict:
@@ -604,26 +782,47 @@ def _change_result_to_dict(r: ChangeResult) -> dict:
     return d
 
 
+def _format_batch_failure(result: EditResult) -> str:
+    """Build a failure summary with per-change errors so agents can self-correct."""
+    applied = result.changes_applied or 0
+    failed = result.changes_failed or 0
+    lines = [
+        f"Batch edit failed: {failed} of {applied + failed} changes failed; "
+        "no changes were written."
+    ]
+    for r in result.results or []:
+        if r.success:
+            continue
+        lines.append(f"- change {r.index}: {r.error or 'failed'}")
+        for m in r.similar_matches or []:
+            lines.append(
+                f"  similar at line {m.line} ({m.similarity:.0%} match): {m.content}"
+            )
+    return "\n".join(lines)
+
+
 @handle_tool_errors
 def edit_content(
     absolute_file_path: str,
     changes: list[dict[str, Any]],
     fuzzy: bool = True,
-    preview: bool = True,
+    preview: bool = False,
 ) -> dict:
     """PRIMARY EDITING METHOD using search/replace blocks with auto-detected encoding.
 
     Fuzzy matching handles whitespace variations. Eliminates line number
-    confusion that causes LLM errors. Creates automatic backups before changes.
+    confusion that causes LLM errors. Applies edits immediately by default
+    and creates an automatic backup before changes (surface backup_created
+    from the response for revert_edit).
 
     Parameters:
     - absolute_file_path: Absolute path to the file
     - changes: Array of {search, replace, fuzzy?} objects (required)
     - fuzzy: Enable fuzzy matching (default True, can be overridden per-change)
-    - preview: Show preview without making changes (default True)
+    - preview: Dry-run without writing (default False: changes are applied)
 
     Returns:
-    - EditResult with success status, preview, and change details
+    - EditResult with success status, preview diff, and change details
     """
     # Validate changes array
     if not changes:
@@ -654,6 +853,11 @@ def edit_content(
         )
 
     result = batch_edit_content(absolute_file_path, change_objects, fuzzy, preview)
+
+    # A failed edit must be loud (isError=true) so agents can self-correct;
+    # previews stay non-raising since a preview is not a failure
+    if not preview and result.changes_failed:
+        raise EditError(_format_batch_failure(result))
 
     response: dict[str, Any] = {
         "success": result.success,
@@ -727,8 +931,8 @@ def revert_edit(
         # Save current state before revert
         current_backup = create_backup(file_path)
 
-        # Perform revert
-        shutil.copy2(target_backup.path, file_path)
+        # Perform revert atomically (byte-exact temp+rename, no re-encoding)
+        atomic_copy_file(target_backup.path, file_path)
     except (PermissionError, OSError) as e:
         raise ToolError(f"Failed to revert file: {e}") from e
 
@@ -978,7 +1182,7 @@ def search_directory(
     include_pattern: str = "*",
     max_results: int | None = None,
     context_lines: int = 2,
-    fuzzy: bool = False,
+    fuzzy: bool | None = None,
     regex: bool = False,
     case_sensitive: bool = False,
     invert: bool = False,
@@ -1001,10 +1205,11 @@ def search_directory(
         max_results: Total match cap across all files. Defaults to server
             config (LARGEFILE_MAX_DIR_SEARCH_RESULTS = 100).
         context_lines: Lines of context before/after each match (default 2).
-        fuzzy: Enable fuzzy matching (default False, expensive for many files).
+        fuzzy: Enable fuzzy matching (None = off; expensive for many files).
+            Explicit True alongside regex is ignored with a warning.
         regex: Enable Python regex matching (default False).
         case_sensitive: Case-sensitive search (default False).
-        invert: Return non-matching lines, like grep -v (default False).
+        invert: Return non-matching lines (default False).
         include_hidden: Include dot-files and dot-dirs (default False).
 
     Returns:
@@ -1014,6 +1219,17 @@ def search_directory(
 
     if not os.path.isdir(dir_path):
         raise FileAccessError(f"Not a directory or does not exist: {dir_path}")
+
+    warnings: list[str] = []
+
+    # Regex takes precedence: fuzzy is mutually exclusive with regex mode
+    if fuzzy is None:
+        fuzzy = False
+    elif fuzzy and regex:
+        fuzzy = False
+        warnings.append(
+            "fuzzy=true ignored: regex mode active (regex and fuzzy are mutually exclusive)"
+        )
 
     effective_max = (
         max_results if max_results is not None else config.max_dir_search_results
@@ -1027,6 +1243,7 @@ def search_directory(
     truncated = False
     truncated_at: str | None = None
     results: list[dict] = []
+    total_bytes = 0
 
     files_visited = 0
     for abs_path in _iter_searchable_files(
@@ -1064,17 +1281,24 @@ def search_directory(
         except FileAccessError:
             lines = []
 
+        rel_path = os.path.relpath(abs_path, dir_path).replace("\\", "/")
+
+        # Build the file's match list incrementally so the byte budget cuts
+        # within the group, including the first one; the very first match is
+        # always kept so the response still shows the file's matches
+        first_group = not results
         match_dicts: list[dict] = []
+        group_bytes = _payload_size_bytes({"file": rel_path, "matches": []})
         for m in clipped:
             line_num = m.line_number
 
             context_before = [
-                lines[i - 1].rstrip("\n\r")
+                truncate_line(lines[i - 1].rstrip("\n\r"))[0]
                 for i in range(max(1, line_num - context_lines), line_num)
                 if i <= len(lines)
             ]
             context_after = [
-                lines[i - 1].rstrip("\n\r")
+                truncate_line(lines[i - 1].rstrip("\n\r"))[0]
                 for i in range(
                     line_num + 1,
                     min(len(lines) + 1, line_num + context_lines + 1),
@@ -1082,24 +1306,39 @@ def search_directory(
                 if i <= len(lines)
             ]
             match_content, is_truncated = truncate_line(m.content)
-            match_dicts.append(
-                {
-                    "line_number": line_num,
-                    "match": match_content,
-                    "context_before": context_before,
-                    "context_after": context_after,
-                    "similarity_score": m.similarity_score,
-                    "match_type": m.match_type,
-                    "truncated": is_truncated,
-                }
-            )
+            match_dict = {
+                "line_number": line_num,
+                "match": match_content,
+                "context_before": context_before,
+                "context_after": context_after,
+                "similarity_score": m.similarity_score,
+                "match_type": m.match_type,
+                "truncated": is_truncated,
+            }
+            # +2 covers the JSON list separator so the estimate never
+            # undershoots the serialized group size
+            match_bytes = _payload_size_bytes(match_dict) + 2
+            if (
+                match_dicts or not first_group
+            ) and total_bytes + group_bytes + match_bytes > config.max_output_bytes:
+                break
+            match_dicts.append(match_dict)
+            group_bytes += match_bytes
 
-        total_matches += len(clipped)
+        file_result = {"file": rel_path, "matches": match_dicts}
+
+        if not match_dicts:
+            # Even the first match didn't fit: stop the walk here
+            truncated = True
+            truncated_at = rel_path
+            break
+
+        results.append(file_result)
+        total_matches += len(match_dicts)
         files_with_matches += 1
-        rel_path = os.path.relpath(abs_path, dir_path).replace("\\", "/")
-        results.append({"file": rel_path, "matches": match_dicts})
+        total_bytes += _payload_size_bytes(file_result)
 
-        if len(clipped) < len(matches):
+        if len(match_dicts) < len(matches):
             truncated = True
             truncated_at = rel_path
             break
@@ -1115,7 +1354,7 @@ def search_directory(
         truncated_at=truncated_at,
     )
 
-    return {
+    result = {
         "path": summary.path,
         "pattern": summary.pattern,
         "include_pattern": summary.include_pattern,
@@ -1126,3 +1365,6 @@ def search_directory(
         "truncated_at": summary.truncated_at,
         "results": results,
     }
+    if warnings:
+        result["warnings"] = warnings
+    return result

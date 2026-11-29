@@ -315,6 +315,24 @@ class TestSearchDirectorySearchModes:
         result = search_directory(str(tmp_path), "process_data", fuzzy=True)
         assert result["total_matches"] >= 1
 
+    def test_regex_fuzzy_conflict_warns(self, tmp_path: Path) -> None:
+        """Explicit fuzzy=True with regex=True auto-disables fuzzy and warns."""
+        (tmp_path / "f.txt").write_text("error: code 404\ninfo: all good\n")
+        result = search_directory(
+            str(tmp_path), r"error: code \d+", fuzzy=True, regex=True
+        )
+        assert result["total_matches"] == 1
+        assert result["warnings"] == [
+            "fuzzy=true ignored: regex mode active (regex and fuzzy are mutually exclusive)"
+        ]
+
+    def test_regex_fuzzy_auto_disable_no_warning(self, tmp_path: Path) -> None:
+        """Omitted fuzzy with regex=True silently uses regex (no warning)."""
+        (tmp_path / "f.txt").write_text("error: code 404\ninfo: all good\n")
+        result = search_directory(str(tmp_path), r"error: code \d+", regex=True)
+        assert result["total_matches"] == 1
+        assert "warnings" not in result
+
     def test_max_files_cap_truncates(self, tmp_path: Path) -> None:
         """files_visited > max_dir_search_files sets truncated=True and stops the walk."""
         for i in range(5):
@@ -323,6 +341,7 @@ class TestSearchDirectorySearchModes:
         with patch("src.tools.config") as mock_cfg:
             mock_cfg.max_dir_search_files = 2
             mock_cfg.max_dir_search_results = 100
+            mock_cfg.max_output_bytes = 16000
             mock_cfg.ignored_dir_patterns = []
             result = search_directory(str(tmp_path), "x", fuzzy=False)
 

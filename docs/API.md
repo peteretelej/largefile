@@ -4,13 +4,14 @@ Detailed documentation for the Largefile MCP Server tools.
 
 ## Overview
 
-The Largefile MCP Server provides 7 tools for working with large text files:
+The Largefile MCP Server provides 8 tools for working with large text files:
 
 | Tool | Purpose |
 |------|---------|
 | **get_overview** | File structure analysis with Tree-sitter semantic outline |
 | **search_content** | Pattern search with fuzzy, regex, and invert matching |
 | **read_content** | Targeted reading by offset, pattern, tail, or head mode |
+| **read_enclosing** | Complete enclosing function/class for a given line |
 | **edit_content** | Batch search/replace editing with automatic backups |
 | **revert_edit** | Recover from bad edits via backup restoration |
 | **list_directory** | List directory contents with recursive depth and filtering |
@@ -43,19 +44,24 @@ def get_overview(
 - `is_binary`: `True` if file appears to be binary
 - `binary_hint`: Hint about binary type (e.g., "image", "compressed") or `None`
 - `long_lines`: Object with detailed long line statistics
-- `outline`: Hierarchical structure via Tree-sitter (if supported)
+- `outline`: Flat list of definitions via Tree-sitter (if supported), sorted by line number
+- `outline_status`: `"ok"` (a semantic outline was produced - Tree-sitter parse and extraction, or the Markdown heading extractor), `"parse_failed"` (the semantic parse failed, e.g. the file has syntax errors, and a plain-text fallback outline was returned), or `"unsupported_language"` (no parser or heading extractor for this file type)
 - `search_hints`: Suggested search patterns for exploration
+- `warning` (binary files only): Message noting that text operations may not work correctly
 - `changed_symbols` (int, when `changed_lines` provided): Number of outline symbols that overlap with changed lines
+- `truncated` + `outline_truncated` (when present): The outline list hit the response byte budget and was cut short; `outline` reflects only the items returned
+
+For binary files the response returns early: `line_count` is 0, `encoding` is `None`, `outline` and `search_hints` are empty, and a `warning` key explains the detection.
 
 When `changed_lines` is provided, each outline item gains a `changes` field: `"added"`, `"modified"`, `"removed"`, or `null`.
 
 **Long Lines Object:**
 ```python
 {
-    "has_long_lines": True,      # Any line exceeds threshold
-    "count": 47,                  # Number of long lines
-    "max_length": 15000,          # Longest line length
-    "threshold": 1000             # Configured threshold
+    "has_long_lines": True,  # Any line exceeds threshold
+    "count": 47,  # Number of long lines
+    "max_length": 15000,  # Longest line length
+    "threshold": 1000,  # Configured threshold
 }
 ```
 
@@ -73,15 +79,16 @@ else:
 
 # Check for long lines
 if overview["long_lines"]["has_long_lines"]:
-    print(f"Warning: {overview['long_lines']['count']} lines exceed {overview['long_lines']['threshold']} chars")
+    print(
+        f"Warning: {overview['long_lines']['count']} lines exceed {overview['long_lines']['threshold']} chars"
+    )
 ```
 
 **Diff-Aware Overview Example:**
 ```python
 # Pass changed line ranges from a diff to highlight affected symbols
 overview = get_overview(
-    "/path/to/src/auth.py",
-    changed_lines=[[10, 15, "added"], [45, 52, "modified"]]
+    "/path/to/src/auth.py", changed_lines=[[10, 15, "added"], [45, 52, "modified"]]
 )
 print(f"{overview['changed_symbols']} symbols affected by changes")
 
@@ -105,10 +112,10 @@ def search_content(
     absolute_file_path: str,
     pattern: str,
     max_results: int = 20,
-    context_lines: int = 3,
-    fuzzy: bool = True,
+    context_lines: int = 2,
+    fuzzy: bool | None = None,
     regex: bool = False,
-    case_sensitive: bool = True,
+    case_sensitive: bool = False,
     invert: bool = False,
     count_only: bool = False,
 ) -> dict
@@ -117,37 +124,42 @@ def search_content(
 **Parameters:**
 - `absolute_file_path`: Absolute path to the file (required)
 - `pattern`: Search pattern - exact text, fuzzy match, or regex (required)
-- `max_results`: Maximum number of results to return (default: 20)
-- `context_lines`: Number of context lines before/after match (default: 3)
-- `fuzzy`: Enable fuzzy matching with similarity scoring (default: True)
+- `max_results`: Maximum number of results to return, 1-500 (default: 20)
+- `context_lines`: Number of context lines before/after match (default: 2)
+- `fuzzy`: Enable fuzzy matching (default: `null` = auto: on for text search, off for regex)
 - `regex`: Enable Python regex pattern matching (default: False)
-- `case_sensitive`: Control case sensitivity for exact/regex modes (default: True, ignored for fuzzy)
+- `case_sensitive`: Case-sensitive matching for exact and regex modes (default: False). In fuzzy mode, exact matches honor this setting too; fuzzy similarity scoring is inherently case-sensitive, so case differences lower the score.
 - `invert`: Return non-matching lines like `grep -v` (default: False)
 - `count_only`: Return only match count, not content (default: False)
 
-**Note:** `regex=True` and `fuzzy=True` cannot be used together. Set `fuzzy=False` when using regex.
+**Note:** `regex` and `fuzzy` are mutually exclusive. `regex=True` disables fuzzy automatically. If `fuzzy=True` is passed explicitly alongside `regex=True`, fuzzy is ignored and the response carries a `warnings` entry explaining the override.
+
+**Note:** Regex searches run under a time budget (`LARGEFILE_SEARCH_TIMEOUT`, default 5 seconds) so pathological patterns cannot hang the search; see the [Configuration Guide](configuration.md).
+
+Match and context lines are capped at 500 characters each; truncated lines carry a `truncated: true` flag. Responses are also capped by an overall byte budget: when the budget truncates a response, `truncated` is set (and `next_offset` is provided where the read can be resumed).
 
 **Returns (Standard Mode):** Dictionary with:
 - `results`: List of search results (see below)
 - `total_matches`: Total matches found
 - `pattern`: The search pattern used
-- `fuzzy_enabled`, `regex_enabled`, `case_sensitive`, `inverted`: Search options used
+- `fuzzy_enabled`, `regex_enabled`, `case_sensitive`, `inverted`: Search options used (effective values after auto-resolution)
+- `warnings`: Array of warnings (if any, e.g. explicit `fuzzy=true` ignored under regex)
 
 **Returns (count_only Mode):** Dictionary with:
 - `count`: Number of matches found
 - `pattern`: The search pattern used
-- `fuzzy_enabled`, `regex_enabled`, `case_sensitive`, `inverted`: Search options used
+- `fuzzy_enabled`, `regex_enabled`, `case_sensitive`, `inverted`: Search options used (effective values)
 - `warnings`: Array of warnings about ignored parameters (if any)
 
 **Search Result Object:**
 - `line_number`: Line where match was found
 - `match`: The matching text (truncated if >500 chars)
-- `context_before`: Lines before the match
-- `context_after`: Lines after the match
+- `context_before`: Lines before the match (each capped at 500 chars)
+- `context_after`: Lines after the match (each capped at 500 chars)
 - `semantic_context`: Tree-sitter context (e.g., "inside function foo()")
 - `similarity_score`: Fuzzy match score (0.0-1.0, 1.0 for exact matches)
 - `truncated`: True if match text was truncated for display
-- `match_type`: "exact", "fuzzy", or "regex"
+- `match_type`: "exact", "fuzzy", or "regex" (with an `_inverted` suffix, e.g. "exact_inverted", when `invert=True`)
 
 **Examples:**
 ```python
@@ -164,7 +176,7 @@ results = search_content(
     "/path/to/server.log",
     r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}",
     regex=True,
-    fuzzy=False
+    fuzzy=False,
 )
 
 # Count errors without returning content (efficient for large files)
@@ -214,7 +226,9 @@ def read_content(
 - `lines_returned`: Number of lines returned
 - `total_lines`: Total lines in file
 - `mode`: The mode used
-- `truncated`: True if more content exists beyond limit (lines mode)
+- `truncated`: True if more content exists beyond limit (lines mode), or if the response hit the byte budget
+- `next_offset`: Line to resume from when a byte budget truncated the response (all modes)
+- `encoding_warning`: Present when the file had to be decoded with a fallback encoding (e.g. non-UTF-8 bytes); names the encoding used
 - `warnings`: Array of warnings about ignored parameters (if any)
 - Pattern match info (if pattern used): `pattern`, `match_line`, `similarity_score`
 
@@ -240,6 +254,53 @@ content = read_content("/path/to/file.py", pattern="def process_data", mode="sem
 # Returns the entire function definition
 ```
 
+### read_enclosing
+
+Find the complete enclosing function or class for a specific line number.
+
+**Signature:**
+```python
+def read_enclosing(
+    absolute_file_path: str,
+    line: int,
+    depth: int = 1,
+    context_lines: int = 40,
+) -> dict
+```
+
+**Parameters:**
+- `absolute_file_path`: Absolute path to the file (required)
+- `line`: Line number to find the enclosing definition for, 1-indexed (required)
+- `depth`: Nesting depth - 1 = innermost definition, 2 = parent (e.g., the class containing a method). If depth exceeds the available nesting, the outermost definition found is returned (default: 1)
+- `context_lines`: Lines of context for the fallback window when no enclosing definition exists (default: 40)
+
+**Behavior:** Uses Tree-sitter to walk up the AST from the target line to the nearest enclosing definition (function, method, class, struct, interface, etc.). Supported languages are Python, JavaScript/JSX, TypeScript/TSX, Rust, Go, and Java; for unsupported languages or top-level code with no enclosing definition, the tool falls back to a centered context window of `context_lines` lines (shifted backward when clipped at end of file).
+
+**Returns:** Dictionary with:
+- `content`: The enclosing definition's complete text (or the fallback context window)
+- `start_line`, `end_line`: Line range of returned content
+- `lines_returned`: Number of lines returned
+- `total_lines`: Total lines in file
+- `mode`: `"enclosing"` when a definition was found, `"context_window"` for the fallback
+- `enclosing_symbol`: Human-readable label of the enclosing definition (e.g. `"def process_data()"`, `"class UserModel"`), or `null` in fallback mode
+- `truncated` + `next_offset` (when present): The returned text hit the response byte budget and was cut short; `next_offset` is the line to resume from
+
+**Examples:**
+```python
+# Get the function containing line 42
+result = read_enclosing("/path/to/file.py", line=42)
+print(
+    f"{result['enclosing_symbol']}: lines {result['start_line']}-{result['end_line']}"
+)
+
+# Get the class containing a method (walk up one more level)
+result = read_enclosing("/path/to/file.py", line=42, depth=2)
+
+# Unsupported language or top-level code: falls back to a context window
+result = read_enclosing("/path/to/data.txt", line=100, context_lines=20)
+# result["mode"] == "context_window"
+```
+
 ### edit_content
 
 Edit files using search/replace with fuzzy matching and automatic backups.
@@ -250,7 +311,7 @@ def edit_content(
     absolute_file_path: str,
     changes: list[dict],
     fuzzy: bool = True,
-    preview: bool = True,
+    preview: bool = False,
 ) -> dict
 ```
 
@@ -258,24 +319,32 @@ def edit_content(
 - `absolute_file_path`: Absolute path to the file (required)
 - `changes`: Array of change objects (required)
 - `fuzzy`: Enable fuzzy matching (default: True, can be overridden per-change)
-- `preview`: Show preview without making changes (default: True)
+- `preview`: Dry-run mode - show the diff without applying changes (default: False, meaning changes are applied immediately)
+
+By default `edit_content` applies changes right away: it creates an automatic backup first, writes the file atomically, and returns the unified diff in the `preview` field so you can verify what changed (with `backup_created` set in the response). Pass `preview=true` for a dry run that shows the diff without touching the file.
+
+**Encoding preservation:** Edits write back in the file's detected encoding: a cp1252 file stays cp1252, CRLF line endings and UTF-16/UTF-8 BOMs are preserved, and no edit transcodes a file to UTF-8 behind your back. If the file contains bytes that no supported encoding can decode, the edit is refused with an error rather than silently rewriting those bytes as replacement characters (reads surface the same condition via `encoding_warning` fields). Backups are byte-exact copies, so `revert_edit` restores the original bytes exactly.
+
+**Validation:** Invalid input raises a tool error immediately: an empty `changes` array, more than `LARGEFILE_MAX_BATCH_CHANGES` (50) changes, or a change missing its `search` or `replace` field. A change with invalid content (empty `search`, `search` == `replace`, oversized text) fails that change and, since batches are all-or-nothing, errors the whole batch before anything is written.
 
 **Change Object:**
 ```python
 {
-    "search": "text to find",       # Required
+    "search": "text to find",  # Required
     "replace": "replacement text",  # Required
-    "fuzzy": True                   # Optional: override global fuzzy setting
+    "fuzzy": True,  # Optional: override global fuzzy setting
 }
 ```
 
 **Returns:** Dictionary with:
 - `success`: True if all changes succeeded
 - `changes_applied`: Count of successful changes
-- `changes_failed`: Count of failed changes
+- `changes_failed`: Count of failed changes (always 0 on a successful write - failed batches raise an error)
 - `results`: Per-change results with individual status
-- `preview`: Combined diff preview
-- `backup_created`: Backup path (if preview=False and changes made)
+- `preview`: Unified diff of the changes (returned for verification even when applied)
+- `backup_created`: Backup path (set when changes were applied; automatic backups make every edit reversible via `revert_edit`)
+
+Batches are all-or-nothing: when any change fails with `preview=False` (the default), the tool raises an MCP tool error (`isError=true`) whose message summarizes applied/failed counts and lists per-change errors plus `similar_matches` so the caller can self-correct. Nothing is written to the file in that case. Preview mode (`preview=True`) always returns the result dictionary without raising.
 
 **Per-Change Result:**
 - `index`: Position in changes array
@@ -283,24 +352,29 @@ def edit_content(
 - `line_number`: Line where change occurred (if successful)
 - `match_type`: "exact" or "fuzzy"
 - `similarity`: Fuzzy match score (if used)
-- `error`: Error message (if failed)
+- `error`: Failure reason (e.g. "Pattern not found", "Overlaps with change 0")
 - `similar_matches`: Suggestions if change failed (see Enhanced Errors below)
 
 **Examples:**
 ```python
-# Single edit (use array with one change)
+# Single edit - applied immediately, creates an automatic backup
+result = edit_content(
+    "/path/to/file.py", changes=[{"search": "old_name", "replace": "new_name"}]
+)
+print(result["preview"])  # unified diff of what was applied
+print(f"Backup created at: {result['backup_created']}")
+
+# Dry-run first if you want to inspect the diff before applying
 result = edit_content(
     "/path/to/file.py",
     changes=[{"search": "old_name", "replace": "new_name"}],
-    preview=True
+    preview=True,
 )
 print(result["preview"])
 
-# Apply the change (creates backup)
+# Apply the change (default preview=False: applies immediately, creates backup)
 result = edit_content(
-    "/path/to/file.py",
-    changes=[{"search": "old_name", "replace": "new_name"}],
-    preview=False
+    "/path/to/file.py", changes=[{"search": "old_name", "replace": "new_name"}]
 )
 print(f"Backup created at: {result['backup_created']}")
 
@@ -312,7 +386,6 @@ result = edit_content(
         {"search": "old_func_2", "replace": "new_func_2"},
         {"search": "exact_match_only", "replace": "replacement", "fuzzy": False},
     ],
-    preview=True
 )
 
 # Check individual results
@@ -323,21 +396,19 @@ for r in result["results"]:
 
 **Enhanced Error Messages:**
 
-When an edit fails (pattern not found), the response includes helpful suggestions:
+When a change cannot be matched, the batch fails as a whole: nothing is written and the tool raises an MCP tool error. The error message summarizes the failure and lists per-change errors plus similar-pattern suggestions to help fix typos (in preview mode the same information is returned as a result dictionary instead of raising):
 ```python
-{
-    "success": False,
-    "results": [{
-        "index": 0,
-        "success": False,
-        "error": "Search text not found",
-        "similar_matches": [
-            {"line": 42, "content": "def process_data(", "similarity": 0.92},
-            {"line": 156, "content": "def process_data_batch(", "similarity": 0.85}
-        ]
-    }]
-}
+# Raises a tool error (isError=true) with a message like:
+#
+#   Edit failed: Batch edit failed: 1 of 2 changes failed; no changes were written.
+#   - change 0: Pattern not found
+#     similar at line 1 (91% match): def process_data():
+#     similar at line 4 (78% match): def process_data_batch():
+#
+#   Suggestion: Check that the search text exists in the file
 ```
+
+The similar-match suggestions include the line number, the line content (truncated to 100 chars), and a similarity score (0.0-1.0).
 
 ### revert_edit
 
@@ -347,20 +418,21 @@ Recover from bad edits by reverting to a previous backup state.
 ```python
 def revert_edit(
     absolute_file_path: str,
-    backup_id: str = None
+    backup_id: str | None = None
 ) -> dict
 ```
 
 **Parameters:**
 - `absolute_file_path`: Absolute path to the file to revert (required)
-- `backup_id`: Timestamp ID of backup to restore (optional, defaults to most recent)
+- `backup_id`: Backup ID to restore (optional, defaults to most recent)
+
+**Behavior:** Failures (file missing, no backups found, unknown `backup_id`, filesystem errors) raise MCP tool errors - they are not returned as structured results. Before reverting, the current file state is saved as a new backup, so a revert is itself reversible.
 
 **Returns:**
 - `success`: True if revert succeeded
 - `reverted_to`: Info about the backup that was restored
 - `current_saved_as`: Info about backup created from current state (before revert)
 - `available_backups`: List of all available backups for this file
-- `error`: Error message if revert failed
 
 **Example:**
 ```python
@@ -369,8 +441,8 @@ result = revert_edit("/path/to/file.py")
 print(f"Reverted to: {result['reverted_to']['timestamp']}")
 print(f"Current state saved as: {result['current_saved_as']['id']}")
 
-# Revert to specific backup
-result = revert_edit("/path/to/file.py", backup_id="20240115_143022")
+# Revert to a specific backup (use an ID from a previous response)
+result = revert_edit("/path/to/file.py", backup_id="1764316000")
 
 # Check available backups
 for backup in result["available_backups"]:
@@ -380,12 +452,14 @@ for backup in result["available_backups"]:
 **Backup Info Structure:**
 ```python
 {
-    "id": "20240115_143022",           # Timestamp ID for revert_edit
-    "timestamp": "2024-01-15 14:30:22", # Human-readable timestamp
-    "size": 4523,                       # File size in bytes
-    "path": "/home/user/.largefile/backups/file.abc123.20240115_143022"
+    "id": "1764316000",  # Epoch-based unique backup ID for revert_edit
+    "timestamp": "2025-11-28T12:26:40",  # ISO 8601 timestamp
+    "size": 4523,  # File size in bytes
+    "path": "/home/user/.largefile/backups/file.a1b2c3d4.1764316000",
 }
 ```
+
+Backup IDs are epoch-based strings (unique per backup; subsecond resolution since 0.4.0), so do not assume a fixed digit count - always take IDs from a previous response. Backup files live under `~/.largefile/backups/` (configurable via `LARGEFILE_BACKUP_DIR`) and are named `{filename}.{path_hash}.{id}`, where `path_hash` is the first 8 characters of the MD5 hash of the file's absolute path (this keeps same-named files in different directories from colliding).
 
 ### list_directory
 
@@ -450,9 +524,9 @@ def search_directory(
     include_pattern: str = "*",
     max_results: int | None = None,
     context_lines: int = 2,
-    fuzzy: bool = False,
+    fuzzy: bool | None = None,
     regex: bool = False,
-    case_sensitive: bool = True,
+    case_sensitive: bool = False,
     invert: bool = False,
     include_hidden: bool = False,
 ) -> dict
@@ -460,13 +534,13 @@ def search_directory(
 
 **Parameters:**
 - `absolute_dir_path`: Absolute path to the directory to search (required)
-- `pattern`: Search pattern — exact text, fuzzy match, or regex (required)
+- `pattern`: Search pattern: exact text, fuzzy match, or regex (required)
 - `include_pattern`: fnmatch glob matched against file names (default: `"*"`). Examples: `"*.py"`, `"*.md"`, `"*.ts"`
 - `max_results`: Total match cap across all files (default: `LARGEFILE_MAX_DIR_SEARCH_RESULTS = 100`)
 - `context_lines`: Lines of context before/after each match (default: 2)
-- `fuzzy`: Enable fuzzy matching — expensive on large trees, narrow with `include_pattern` first (default: False)
+- `fuzzy`: Enable fuzzy matching (expensive on large trees; narrow with `include_pattern` first; default: `null` = False). Explicit `fuzzy=True` alongside `regex=True` is ignored and the response carries a `warnings` entry
 - `regex`: Enable Python regex matching (default: False)
-- `case_sensitive`: Control case sensitivity (default: True — matches `search_content` behaviour)
+- `case_sensitive`: Case-sensitive matching (default: False)
 - `invert`: Return non-matching lines like `grep -v` (default: False)
 - `include_hidden`: Include dot-files and dot-directories (default: False)
 
@@ -480,20 +554,25 @@ def search_directory(
 - `pattern`: The search pattern used
 - `include_pattern`: The file glob pattern used to filter files
 - `path`: The absolute directory searched
+- `warnings`: Array of warnings (if any, e.g. explicit `fuzzy=true` ignored under regex)
 
 **Per-file Result Object:**
 - `file`: Relative path from the search root (e.g. `"src/tools.py"`)
-- `matches`: List of match objects (same structure as `search_content` results)
+- `matches`: List of match objects, same structure as `search_content` results minus `semantic_context`
 
 **Examples:**
 ```python
 # Find all TODO comments in Python files
-result = search_directory("/path/to/project", "TODO", include_pattern="*.py", fuzzy=False)
+result = search_directory(
+    "/path/to/project", "TODO", include_pattern="*.py", fuzzy=False
+)
 for file_result in result["results"]:
     print(f"{file_result['file']}: {len(file_result['matches'])} TODOs")
 
 # Case-insensitive search (explicit)
-result = search_directory("/path/to/project", "error", case_sensitive=False, fuzzy=False)
+result = search_directory(
+    "/path/to/project", "error", case_sensitive=False, fuzzy=False
+)
 
 # Regex pattern across TypeScript files
 result = search_directory(
@@ -505,8 +584,12 @@ result = search_directory(
 )
 
 # Find non-test files that import a specific module (invert not useful here, but invert works)
-result = search_directory("/path/to/src", "import React", include_pattern="*.tsx", fuzzy=False)
-print(f"Searched {result['files_searched']} files, found {result['total_matches']} matches")
+result = search_directory(
+    "/path/to/src", "import React", include_pattern="*.tsx", fuzzy=False
+)
+print(
+    f"Searched {result['files_searched']} files, found {result['total_matches']} matches"
+)
 print(f"Truncated: {result['truncated']}")
 ```
 
@@ -524,12 +607,15 @@ print(f"Truncated: {result['truncated']}")
         "has_long_lines": True,
         "count": 47,
         "max_length": 15000,
-        "threshold": 1000
+        "threshold": 1000,
     },
     "outline": [...],
-    "search_hints": [...]
+    "outline_status": "ok",
+    "search_hints": [...],
 }
 ```
+
+Binary files return `encoding: null`, `is_binary: true` with a `binary_hint`, an empty `outline`, and a `warning` key.
 
 ### SearchResult
 ```python
@@ -541,7 +627,7 @@ print(f"Truncated: {result['truncated']}")
     "semantic_context": "inside class DataProcessor",
     "similarity_score": 1.0,
     "truncated": False,
-    "match_type": "exact"
+    "match_type": "exact",
 }
 ```
 
@@ -553,47 +639,52 @@ print(f"Truncated: {result['truncated']}")
     "changes_failed": 0,
     "results": [
         {"index": 0, "success": True, "line_number": 42, "match_type": "exact"},
-        {"index": 1, "success": True, "line_number": 87, "match_type": "fuzzy", "similarity": 0.95},
-        {"index": 2, "success": True, "line_number": 156, "match_type": "exact"}
+        {
+            "index": 1,
+            "success": True,
+            "line_number": 87,
+            "match_type": "fuzzy",
+            "similarity": 0.95,
+        },
+        {"index": 2, "success": True, "line_number": 156, "match_type": "exact"},
     ],
     "preview": "--- before\n+++ after\n...",
-    "backup_created": "/home/user/.largefile/backups/file.abc123.20240115_143022"
+    "backup_created": "/home/user/.largefile/backups/file.a1b2c3d4.1764316000",
 }
 ```
 
 ### BackupInfo
 ```python
 {
-    "id": "20240115_143022",
-    "timestamp": "2024-01-15 14:30:22",
+    "id": "1764316000",
+    "timestamp": "2025-11-28T12:26:40",
     "size": 4523,
-    "path": "/home/user/.largefile/backups/file.abc123.20240115_143022"
+    "path": "/home/user/.largefile/backups/file.a1b2c3d4.1764316000",
 }
 ```
 
 ## Error Handling
 
-All tools return structured error information when operations fail:
+On failure, tools raise MCP tool errors (responses with `isError=true`). The error message describes what went wrong and includes an actionable `Suggestion:` line (added by the shared tool error handler):
 
-```python
-{
-    "error": "Description of what went wrong",
-    "suggestion": "Actionable advice for resolution"
-}
+```text
+File access failed: Cannot access file /path/to/file.py: [Errno 2] No such file or directory
+
+Suggestion: Check file path and permissions
 ```
 
 **Common Error Types:**
 - **File Access**: File not found, permission denied, encoding issues
-- **Search**: Pattern not found, invalid regex, regex+fuzzy conflict
-- **Edit**: Search text not found, write permission denied, backup failed
+- **Search**: Invalid regex (regex+fuzzy input conflicts resolve automatically with a warning, not an error)
+- **Edit**: Pattern not found (with similar-match suggestions), write permission denied, backup failed, invalid change objects, failed batch (all-or-nothing: nothing is written)
 - **Tree-sitter**: Parsing failed, language not supported
 
 **Error Recovery:**
 - Tools gracefully degrade when Tree-sitter is unavailable
 - Fuzzy matching can be disabled for exact-only searches
-- Edit operations create backups before making changes
-- Clear suggestions provided for resolving common issues
-- Failed edits include similar matches to help identify typos
+- Edit operations create automatic backups before making changes
+- `revert_edit` restores any backup; the pre-revert state is itself saved as a new backup
+- Failed edit searches include similar matches in the error message to help identify typos
 
 ## Performance Considerations
 
@@ -603,15 +694,15 @@ All tools return structured error information when operations fail:
 - Files >500MB: Streaming access with chunked processing
 
 **Search Performance:**
-- Exact matches: O(n) scan with early termination
+- Exact matches: O(n) scan over file lines
 - Fuzzy matches: O(n*m) with configurable similarity threshold
-- Regex matches: O(n) with Python re module
-- Tree-sitter parsing: ~100ms for typical source files
+- Regex matches: O(n) with Python re module, under a time budget (`LARGEFILE_SEARCH_TIMEOUT`, default 5s)
+- Tree-sitter parsing: fast for typical source files, with a text-based outline fallback on failure
 
 **Memory Usage:**
 - Small files: File size + parsing overhead
 - Large files: Minimal memory footprint via streaming
-- AST caching: Parse once per session, reuse for semantic operations
+- Responses are capped by byte budgets with explicit `truncated` flags
 
 **Configuration:**
 See [Configuration Guide](configuration.md) for performance tuning options.

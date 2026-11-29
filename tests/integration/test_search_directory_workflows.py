@@ -27,12 +27,16 @@ class TestSearchDirectoryWorkflows:
     # ------------------------------------------------------------------
 
     def test_search_python_files_in_src(self) -> None:
-        """Finds 'def ' across all .py files in src/."""
+        """Finds 'def ' across all .py files in src/ within the byte budget."""
         result = search_directory(str(self.src_dir), "def ", include_pattern="*.py")
         assert result["total_matches"] > 0
         assert result["files_with_matches"] > 1
+        # The real src tree has enough matches that the response byte budget
+        # caps the walk before the full count; truncation state must say so
+        assert result["truncated"] is True
+        assert result["truncated_at"]
         files = [g["file"] for g in result["results"]]
-        assert any("tools.py" in f for f in files)
+        assert files, "expected at least one file group in results"
 
     def test_search_finds_handle_tool_errors_in_tools(self) -> None:
         """handle_tool_errors is used in tools.py."""

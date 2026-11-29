@@ -7,10 +7,22 @@ import os
 from .config import config
 from .data_models import Change, ChangeResult, EditResult, SimilarMatch
 from .exceptions import EditError
-from .file_access import normalize_path, read_file_content, write_file_content
+from .file_access import (
+    bom_write_encoding,
+    normalize_path,
+    read_file_content,
+    read_file_content_with_info,
+    write_file_content,
+)
 from .search_engine import find_similar_patterns
 
 logger = logging.getLogger(__name__)
+
+_LOSSY_DECODE_REFUSAL = (
+    "File contains bytes that could not be decoded with any supported "
+    "encoding; edit refused to avoid silent corruption. Use a binary-safe "
+    "tool or fix the encoding first."
+)
 
 
 def generate_diff_preview(original: str, modified: str, search_text: str) -> str:
@@ -333,9 +345,10 @@ def find_match_with_position(
     if best_line_idx < 0:
         return None
 
-    # Calculate positions
+    # Calculate positions. Exclude the line terminator from the span so the
+    # replacement cannot consume the newline separating this line from the next.
     start = sum(len(lines[j]) for j in range(best_line_idx))
-    end = start + len(best_line_content)
+    end = start + len(best_line_content.rstrip("\r\n"))
     line_number = best_line_idx + 1
 
     return start, end, line_number, "fuzzy", best_similarity
@@ -354,8 +367,14 @@ def apply_batch_edits(
         tuple[int, int, int, str, int, str, float]
     ] = []  # (index, start, end, replacement, line_num, match_type, similarity)
 
-    # Phase 1: Locate all matches
+    # Phase 1: Validate and locate all matches
     for i, change in enumerate(changes):
+        try:
+            validate_search_replace_params(change.search, change.replace)
+        except EditError as e:
+            results.append(ChangeResult(index=i, success=False, error=str(e)))
+            continue
+
         use_fuzzy = change.fuzzy if change.fuzzy is not None else default_fuzzy
         match = find_match_with_position(content, change.search, use_fuzzy)
 
@@ -443,9 +462,20 @@ def batch_edit_content(
 
     # Read original content
     try:
-        original_content = read_file_content(canonical_path)
+        # raw=True keeps the file's original line endings so the edit
+        # round-trip never rewrites a file's CRLF/LF style; encoding_used
+        # threads through to the write so the file re-encodes in its own
+        # encoding instead of being transcoded to UTF-8
+        original_content, encoding_used, encoding_warning = read_file_content_with_info(
+            canonical_path, raw=True
+        )
     except Exception as e:
         raise EditError(f"Cannot read {file_path}: {e}") from e
+
+    # A replacement-character read means the bytes did not survive decoding;
+    # writing the edit back would silently corrupt the file, so refuse
+    if encoding_warning and "replacement characters" in encoding_warning:
+        raise EditError(_LOSSY_DECODE_REFUSAL)
 
     # Apply batch edits
     modified_content, change_results = apply_batch_edits(
@@ -493,7 +523,17 @@ def batch_edit_content(
         from .file_access import create_backup
 
         backup_info = create_backup(canonical_path)
-        write_file_content(canonical_path, modified_content)
+        # A BOM'd file reads back under a BOM-less codec name; the BOM-emitting
+        # codec restores it, otherwise write back in the detected encoding.
+        # Only the utf-8 family gets the BOM codec: a fallback-decoded file
+        # (cp1252 etc.) carries the BOM as literal text, so re-encoding with
+        # encoding_used round-trips the original bytes without a double BOM
+        bom_codec = bom_write_encoding(canonical_path)
+        if bom_codec is not None and encoding_used in ("utf-8", "utf-8-sig"):
+            write_encoding = bom_codec
+        else:
+            write_encoding = encoding_used
+        write_file_content(canonical_path, modified_content, encoding=write_encoding)
         result.backup_created = backup_info.path
         return result
 
