@@ -3,7 +3,7 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
-## Unreleased
+## 0.5.0
 
 ### Languages
 
