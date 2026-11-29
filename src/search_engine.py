@@ -1,5 +1,6 @@
 import re
 import signal
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -8,6 +9,12 @@ from .config import config
 from .data_models import SimilarMatch
 from .exceptions import FileAccessError, SearchError
 from .file_access import read_file_lines
+
+# SIGALRM/setitimer are POSIX-only; getattr keeps mypy clean under the
+# Windows typeshed while the use_alarm guard preserves runtime behavior.
+_SETITIMER = getattr(signal, "setitimer", None)
+_SIGALRM = getattr(signal, "SIGALRM", None)
+_ITIMER_REAL = getattr(signal, "ITIMER_REAL", 0)
 
 
 class _RegexTimeout(Exception):
@@ -134,15 +141,18 @@ def find_regex_matches(
 
     # SIGALRM interrupts a catastrophic match inside C-level re code, but
     # only fires on the main thread; other threads fall back to checking
-    # the deadline between lines.
-    use_alarm = threading.current_thread() is threading.main_thread() and hasattr(
-        signal, "setitimer"
+    # the deadline between lines. setitimer/SIGALRM do not exist on
+    # Windows, and the platform guard is what mypy narrows on.
+    use_alarm = (
+        sys.platform != "win32"
+        and hasattr(signal, "setitimer")
+        and threading.current_thread() is threading.main_thread()
     )
 
     matches = []
-    if use_alarm:
-        previous_handler = signal.signal(signal.SIGALRM, _on_alarm)
-        previous_timer = signal.setitimer(signal.ITIMER_REAL, timeout)
+    if use_alarm and _SETITIMER is not None and _SIGALRM is not None:
+        previous_handler = signal.signal(_SIGALRM, _on_alarm)
+        previous_timer = _SETITIMER(_ITIMER_REAL, timeout)
     try:
         try:
             for line_num, line in enumerate(lines, 1):
@@ -167,12 +177,12 @@ def find_regex_matches(
         except _RegexTimeout:
             raise SearchError(_timeout_message(timeout)) from None
     finally:
-        if use_alarm:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, previous_handler)
+        if use_alarm and _SETITIMER is not None and _SIGALRM is not None:
+            _SETITIMER(_ITIMER_REAL, 0)
+            signal.signal(_SIGALRM, previous_handler)
             if previous_timer[0] > 0:
                 # Restore any timer a caller (or embedding app) had armed
-                signal.setitimer(signal.ITIMER_REAL, *previous_timer)
+                _SETITIMER(_ITIMER_REAL, *previous_timer)
 
     return matches
 
