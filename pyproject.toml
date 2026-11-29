@@ -108,6 +108,8 @@ line-length = 88
 exclude = [
     "tests/test_data",
     "docs/3rd-party",
+    "_docs",
+
 ]
 
 [tool.ruff.lint]

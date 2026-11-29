@@ -524,8 +524,15 @@ def batch_edit_content(
 
         backup_info = create_backup(canonical_path)
         # A BOM'd file reads back under a BOM-less codec name; the BOM-emitting
-        # codec restores it, otherwise write back in the detected encoding
-        write_encoding = bom_write_encoding(canonical_path) or encoding_used
+        # codec restores it, otherwise write back in the detected encoding.
+        # Only the utf-8 family gets the BOM codec: a fallback-decoded file
+        # (cp1252 etc.) carries the BOM as literal text, so re-encoding with
+        # encoding_used round-trips the original bytes without a double BOM
+        bom_codec = bom_write_encoding(canonical_path)
+        if bom_codec is not None and encoding_used in ("utf-8", "utf-8-sig"):
+            write_encoding = bom_codec
+        else:
+            write_encoding = encoding_used
         write_file_content(canonical_path, modified_content, encoding=write_encoding)
         result.backup_created = backup_info.path
         return result

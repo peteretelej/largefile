@@ -123,6 +123,20 @@ class TestEncodingFaithfulEdits:
         assert raw.startswith(b"\xef\xbb\xbf")
         assert raw.decode("utf-8-sig") == "# Title\ncontent\n"
 
+    def test_bom_file_decoded_via_fallback_round_trips_bytes(
+        self, tmp_path: Path
+    ) -> None:
+        # UTF-8-BOM file with a cp1252-only byte: the read falls back to
+        # cp1252 (BOM survives as literal text), so the write-back must use
+        # the fallback encoding and not a fresh utf-8-sig BOM on top
+        path = tmp_path / "bom_cp1252.log"
+        path.write_bytes(b"\xef\xbb\xbfold = caf\xe9\nsecond\n")
+        result = _edit(path, "old", "TITLE")
+        assert result.success
+        raw = path.read_bytes()
+        assert raw == b"\xef\xbb\xbfTITLE = caf\xe9\nsecond\n"
+        assert raw.count(b"\xef\xbb\xbf") == 1
+
 
 # --------------------------------------------------------------------------- #
 # RF-2: truthful outline_status

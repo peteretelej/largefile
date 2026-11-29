@@ -6,7 +6,7 @@ Environment-based configuration for the Largefile MCP Server.
 
 Largefile uses environment variables for all configuration to keep MCP tool signatures clean and simple. Set these variables before starting your MCP client.
 
-Note: `context_lines` and `max_results` are per-call tool parameters, not environment variables - pass them on each `search_content` / `read_content` / `search_directory` call.
+Note: `context_lines` and `max_results` are per-call tool parameters, not environment variables - pass them on each `search_content` / `search_directory` call (`read_enclosing` takes `context_lines` but not `max_results`). `read_content` takes neither; its response size is bounded by `limit` in lines, head, and tail modes (semantic mode is bounded by the selected semantic chunk), and by the server's output byte budget (`LARGEFILE_MAX_OUTPUT_BYTES`) in all modes.
 
 ## File Processing
 
