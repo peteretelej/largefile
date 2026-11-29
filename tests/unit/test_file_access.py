@@ -86,7 +86,9 @@ class TestFileAccess:
         # Create a small temporary file
         test_content = "Line 1\nLine 2\nLine 3\n"
 
-        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w", delete=False, suffix=".txt", newline="\n"
+        ) as f:
             f.write(test_content)
             temp_path = f.name
 

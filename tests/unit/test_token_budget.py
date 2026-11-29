@@ -185,7 +185,7 @@ class TestTruncationTokenAccuracy:
     def test_giant_cjk_line_capped_within_token_budget(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config, "max_output_tokens", 100)
         path = tmp_path / "cjk.txt"
-        path.write_text("日" * 20_000 + "\nsecond\n")
+        path.write_text("日" * 20_000 + "\nsecond\n", encoding="utf-8")
         result = read_content(str(path), offset=1, limit=3)
         assert result["truncated"] is True
         assert result["next_offset"] == 2
@@ -202,7 +202,7 @@ class TestTruncationTokenAccuracy:
     def test_multibyte_lines_fit_token_budget(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config, "max_output_tokens", 50)
         path = tmp_path / "cjk_many.txt"
-        path.write_text("".join("文" * 30 + "\n" for _ in range(100)))
+        path.write_text("".join("文" * 30 + "\n" for _ in range(100)), encoding="utf-8")
         result = read_content(str(path), offset=1, limit=100)
         assert result["truncated"] is True
         assert estimate_tokens(result["content"]) <= 50

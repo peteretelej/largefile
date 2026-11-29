@@ -5,6 +5,8 @@ actionable fix, missing-file errors carry a recovery hint, and invalid
 regex errors name the offending pattern.
 """
 
+import os
+
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
@@ -37,7 +39,7 @@ class TestRelativePathRejection:
     def test_tilde_paths_still_resolve(self):
         normalized = normalize_path("~/file.txt")
         assert "~" not in normalized
-        assert normalized.startswith("/")
+        assert os.path.isabs(normalized)
 
 
 class TestMissingFileHint:
