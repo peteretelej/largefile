@@ -19,6 +19,7 @@ EXPECTED_TOOLS = {
     "revert_edit",
     "list_directory",
     "search_directory",
+    "find_files",
 }
 
 READ_ONLY_TOOLS = {
@@ -28,6 +29,7 @@ READ_ONLY_TOOLS = {
     "read_enclosing",
     "list_directory",
     "search_directory",
+    "find_files",
 }
 
 DESTRUCTIVE_TOOLS = {"edit_content", "revert_edit"}
@@ -42,7 +44,7 @@ class TestMCPServer:
         assert mcp.name == "largefile"
 
     def test_all_tools_registered(self):
-        """All 8 tools are registered."""
+        """All 9 tools are registered."""
         tools = mcp._tool_manager.list_tools()
         tool_names = {t.name for t in tools}
         assert tool_names == EXPECTED_TOOLS

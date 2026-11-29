@@ -4,7 +4,7 @@ Detailed documentation for the Largefile MCP Server tools.
 
 ## Overview
 
-The Largefile MCP Server provides 8 tools for working with large text files:
+The Largefile MCP Server provides 9 tools for working with large text files:
 
 | Tool | Purpose |
 |------|---------|
@@ -16,6 +16,7 @@ The Largefile MCP Server provides 8 tools for working with large text files:
 | **revert_edit** | Recover from bad edits via backup restoration |
 | **list_directory** | List directory contents with recursive depth and filtering |
 | **search_directory** | Multi-file pattern search across directory trees |
+| **find_files** | Find files by name glob across directory trees |
 
 All tools require absolute file paths and support auto-detected text encoding.
 
@@ -476,6 +477,7 @@ def list_directory(
     max_depth: int = 1,
     max_entries: int | None = None,
     include_hidden: bool = False,
+    respect_gitignore: bool | None = None,
 ) -> dict
 ```
 
@@ -484,6 +486,7 @@ def list_directory(
 - `max_depth`: How many levels deep to recurse (default: 1 = direct children only)
 - `max_entries`: Maximum total entries to return (default: server config, 200)
 - `include_hidden`: Include entries starting with `.` (default: False)
+- `respect_gitignore`: Honor nested `.gitignore`/`.ignore` files when filtering (default: server default from `LARGEFILE_RESPECT_GITIGNORE`, true)
 
 **Returns:** Dictionary with:
 - `path`: Absolute path of the listed directory
@@ -514,7 +517,7 @@ result = list_directory("/path/to/project", max_depth=2, include_hidden=True)
 print(f"Found {result['total_files']} files, {result['total_dirs']} dirs")
 ```
 
-Directories are listed before files, sorted alphabetically within each group. `__pycache__`, `node_modules`, and `.git` are ignored by default (configurable via `LARGEFILE_IGNORED_DIR_PATTERNS`).
+Directories are listed before files, sorted alphabetically within each group. `__pycache__`, `node_modules`, and `.git` are ignored by default (configurable via `LARGEFILE_IGNORED_DIR_PATTERNS`), and nested `.gitignore`/`.ignore` rules are honored on top of that static list (disable per call with `respect_gitignore=false` or globally via `LARGEFILE_RESPECT_GITIGNORE=false`).
 
 ### search_directory
 
@@ -533,6 +536,7 @@ def search_directory(
     case_sensitive: bool = False,
     invert: bool = False,
     include_hidden: bool = False,
+    respect_gitignore: bool | None = None,
 ) -> dict
 ```
 
@@ -547,6 +551,7 @@ def search_directory(
 - `case_sensitive`: Case-sensitive matching (default: False)
 - `invert`: Return non-matching lines like `grep -v` (default: False)
 - `include_hidden`: Include dot-files and dot-directories (default: False)
+- `respect_gitignore`: Honor nested `.gitignore`/`.ignore` files when filtering files (default: server default from `LARGEFILE_RESPECT_GITIGNORE`, true)
 
 **Returns:** Dictionary with:
 - `results`: List of per-file result objects (see below)
@@ -596,6 +601,69 @@ print(
     f"Searched {result['files_searched']} files, found {result['total_matches']} matches"
 )
 print(f"Truncated: {result['truncated']}")
+```
+
+Files ignored by nested `.gitignore`/`.ignore` rules are not searched by default (`respect_gitignore=false` to include them); `__pycache__`, `node_modules`, and `.git` are always skipped via the static list.
+
+### find_files
+
+Find files by name across a directory tree, newest-first with metadata.
+
+**Signature:**
+```python
+def find_files(
+    absolute_dir_path: str,
+    pattern: str,
+    fuzzy: bool | None = None,
+    max_depth: int | None = None,
+    max_results: int | None = None,
+    include_hidden: bool = False,
+    respect_gitignore: bool | None = None,
+) -> dict
+```
+
+**Parameters:**
+- `absolute_dir_path`: Absolute path to the directory to search (required)
+- `pattern`: fnmatch glob matched against file names (required). Examples: `"*.log"`, `"config*.py"`
+- `fuzzy`: Enable fuzzy name matching for typo'd file names (default: `null` = False). With `fuzzy=True`, names close to a literal pattern also match (`"confg.py"` finds `"config.py"`)
+- `max_depth`: How many levels deep to recurse (default: unbounded, hard-capped by `LARGEFILE_MAX_DIR_SEARCH_FILES`)
+- `max_results`: Maximum files returned (default: `LARGEFILE_MAX_DIR_SEARCH_RESULTS = 100`)
+- `include_hidden`: Include dot-files and dot-directories (default: False)
+- `respect_gitignore`: Honor nested `.gitignore`/`.ignore` files when filtering (default: server default from `LARGEFILE_RESPECT_GITIGNORE`, true)
+
+**Returns:** Dictionary with:
+- `results`: List of per-file objects, newest-first, each with:
+  - `path`: Absolute path of the file
+  - `size_bytes`: File size in bytes
+  - `modified_time`: ISO 8601 modification timestamp
+- `total_matches`: Number of matching files found (before result caps)
+- `truncated`: True if a cap (`max_results`, the files-visited cap, or the response budget) cut the walk short
+- `truncated_at`: Path where truncation occurred (if `truncated`)
+- `pattern`: The glob pattern used
+- `fuzzy_enabled`: Whether fuzzy name matching was active
+- `path`: The absolute directory searched
+- `estimated_tokens`: Estimated tokens of the returned payload
+
+File contents are never read; only name matching and metadata are used.
+
+**Examples:**
+```python
+# Find all log files (gitignored ones excluded by default)
+result = find_files("/path/to/project", "*.log")
+for entry in result["results"]:
+    print(f"{entry['path']} ({entry['size_bytes']} bytes, {entry['modified_time']})")
+
+# Find recently changed Python files, including ignored ones
+result = find_files("/path/to/project", "*.py", respect_gitignore=False)
+
+# Find a file with a typo'd name
+result = find_files("/path/to/project", "confg.py", fuzzy=True)
+
+# Limit depth and result count
+result = find_files("/path/to/project", "*.ts", max_depth=2, max_results=20)
+print(
+    f"Found {result['total_matches']} files, returned {len(result['results'])} (truncated: {result['truncated']})"
+)
 ```
 
 ## Data Models

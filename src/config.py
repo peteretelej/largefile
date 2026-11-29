@@ -23,6 +23,16 @@ def _resolve_max_output_tokens(environ: Mapping[str, str] | None = None) -> int:
     return 4000
 
 
+def _resolve_respect_gitignore(environ: Mapping[str, str] | None = None) -> bool:
+    """Resolve the gitignore filtering default from the environment.
+
+    LARGEFILE_RESPECT_GITIGNORE=true (default) honors nested .gitignore/
+    .ignore files in directory tools; any other value disables the default.
+    """
+    env = os.environ if environ is None else environ
+    return env.get("LARGEFILE_RESPECT_GITIGNORE", "true").lower() == "true"
+
+
 @dataclass
 class Config:
     """Environment-based configuration with sensible defaults."""
@@ -72,6 +82,7 @@ class Config:
             if p.strip()
         ]
     )
+    respect_gitignore: bool = _resolve_respect_gitignore()
 
     @property
     def memory_threshold(self) -> int:

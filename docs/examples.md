@@ -345,6 +345,34 @@ for license_match in licenses["results"]:
 
 ## Multi-File Scenarios
 
+### Finding Files by Name (Respecting .gitignore)
+
+**AI Question:** *"Find all the log files in this project so I can check the most recent ones."*
+
+**AI Assistant workflow:**
+```python
+# AI finds files by name glob; nested .gitignore/.ignore rules are honored
+# by default, so generated files (build/, *.log ignored in git, node_modules)
+# do not drown the results. Results are newest-first with metadata.
+logs = find_files("/path/to/project", "*.log")
+for entry in logs["results"]:
+    print(f"{entry['path']} ({entry['size_bytes']} bytes, {entry['modified_time']})")
+
+# AI needs a file with a typo'd name: fuzzy name matching to the rescue
+config = find_files("/path/to/project", "confg.py", fuzzy=True)
+
+# AI wants ignored files too: per-call override (or set
+# LARGEFILE_RESPECT_GITIGNORE=false for a server-wide default)
+all_logs = find_files("/path/to/project", "*.log", respect_gitignore=False)
+```
+
+Gitignore behavior: patterns anchor to the directory containing their ignore
+file (a `/cache` rule in `sub/.gitignore` matches `sub/cache`, not a root-level
+`cache`), `.ignore` files override `.gitignore` in the same directory, deeper
+files override shallower ones, and ignored directories are pruned during the
+walk. `list_directory` and `search_directory` honor the same rules through
+their own `respect_gitignore` parameter.
+
 ### Cross-File Analysis
 
 **AI Question:** *"Find all the imports of 'shared_utils' across these large project files and show me how it's being used."*

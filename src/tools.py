@@ -5,6 +5,7 @@ import logging
 import os
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from .data_models import (
     DirectorySearchResult,
     EditResult,
     FileOverview,
+    FindFilesResult,
     LongLineStats,
     OutlineItem,
     SearchResult,
@@ -41,6 +43,7 @@ from .file_access import (
     read_head,
     read_tail,
 )
+from .ignore_rules import GitignoreFilter
 from .search_engine import search_file
 from .tree_parser import (
     extract_semantic_context,
@@ -1008,6 +1011,7 @@ def _collect_entries(
     counter: _Counter,
     current_depth: int = 0,
     prefix: str = "",
+    gitignore: GitignoreFilter | None = None,
 ) -> list[DirectoryEntry]:
     """Recursively collect directory entries up to max_depth.
 
@@ -1020,6 +1024,8 @@ def _collect_entries(
         counter: Shared mutable counter for totals / truncation state.
         current_depth: Current recursion level (starts at 0).
         prefix: Relative path prefix accumulated from the listing root.
+        gitignore: Optional nested .gitignore/.ignore filter; when set,
+            ignored directories are pruned and ignored files skipped.
 
     Returns:
         Flat list of DirectoryEntry items for this level.
@@ -1045,7 +1051,10 @@ def _collect_entries(
             break
         if not include_hidden and entry.name.startswith("."):
             continue
-        if entry.is_dir(follow_symlinks=False) and entry.name in ignored_patterns:
+        is_dir = entry.is_dir(follow_symlinks=False)
+        if is_dir and entry.name in ignored_patterns:
+            continue
+        if gitignore is not None and gitignore.is_ignored(dir_path, entry.name, is_dir):
             continue
 
         counter.total += 1
@@ -1082,6 +1091,7 @@ def _collect_entries(
                     current_depth + 1,
                     # Forward slash for display consistency (not a filesystem path)
                     f"{prefix}{entry.name}/",
+                    gitignore=gitignore,
                 )
                 entries.extend(child_entries)
         else:
@@ -1108,12 +1118,14 @@ def list_directory(
     max_depth: int = 1,
     max_entries: int | None = None,
     include_hidden: bool = False,
+    respect_gitignore: bool | None = None,
 ) -> dict:
     """List directory contents with optional recursive depth.
 
     Returns name, type, size, and child count for each entry.
     Directories are listed before files. Ignores __pycache__, node_modules,
     and .git by default (configurable via LARGEFILE_IGNORED_DIR_PATTERNS).
+    Nested .gitignore/.ignore files are honored by default.
 
     CRITICAL: You must use an absolute directory path.
 
@@ -1122,6 +1134,8 @@ def list_directory(
         max_depth: How many levels deep to recurse (default: 1 = direct children).
         max_entries: Maximum total entries to return (default: server config, 200).
         include_hidden: If True, include entries starting with '.' (default: False).
+        respect_gitignore: Honor nested .gitignore/.ignore files (None = server
+            default from LARGEFILE_RESPECT_GITIGNORE, true).
 
     Returns:
         Dict with entries list, total_files, total_dirs, truncated, truncated_at.
@@ -1138,6 +1152,13 @@ def list_directory(
 
     effective_max = max_entries if max_entries is not None else config.max_dir_entries
     counter = _Counter()
+    gitignore = (
+        GitignoreFilter()
+        if (
+            config.respect_gitignore if respect_gitignore is None else respect_gitignore
+        )
+        else None
+    )
 
     entries = _collect_entries(
         dir_path,
@@ -1146,6 +1167,7 @@ def list_directory(
         include_hidden,
         config.ignored_dir_patterns,
         counter,
+        gitignore=gitignore,
     )
 
     listing = DirectoryListing(
@@ -1185,6 +1207,7 @@ def _iter_searchable_files(
     include_pattern: str,
     include_hidden: bool,
     ignored_patterns: list[str],
+    gitignore: GitignoreFilter | None = None,
 ) -> Generator[str, None, None]:
     """Yield absolute paths of files matching include_pattern under dir_path.
 
@@ -1193,6 +1216,8 @@ def _iter_searchable_files(
         include_pattern: fnmatch pattern matched against file names.
         include_hidden: Whether to yield files/dirs starting with '.'.
         ignored_patterns: Directory names to skip entirely.
+        gitignore: Optional nested .gitignore/.ignore filter; when set,
+            ignored directories are pruned and ignored files skipped.
 
     Yields:
         Absolute file paths in sorted, deterministic order.
@@ -1201,10 +1226,14 @@ def _iter_searchable_files(
         dirs[:] = sorted(
             d
             for d in dirs
-            if (include_hidden or not d.startswith(".")) and d not in ignored_patterns
+            if (include_hidden or not d.startswith("."))
+            and d not in ignored_patterns
+            and (gitignore is None or not gitignore.is_ignored(root, d, True))
         )
         for fname in sorted(files):
             if not include_hidden and fname.startswith("."):
+                continue
+            if gitignore is not None and gitignore.is_ignored(root, fname, False):
                 continue
             if not fnmatch.fnmatch(fname, include_pattern):
                 continue
@@ -1223,13 +1252,15 @@ def search_directory(
     case_sensitive: bool = False,
     invert: bool = False,
     include_hidden: bool = False,
+    respect_gitignore: bool | None = None,
 ) -> dict:
     """Search for a pattern across all files in a directory.
 
     Walks the directory recursively, applies include_pattern filtering on
     filenames, and runs search_file() on each candidate. Results are grouped
     by file with relative paths from the search root. Binary and unreadable
-    files are skipped silently.
+    files are skipped silently. Nested .gitignore/.ignore files are honored
+    by default.
 
     CRITICAL: You must use an absolute directory path.
 
@@ -1247,6 +1278,8 @@ def search_directory(
         case_sensitive: Case-sensitive search (default False).
         invert: Return non-matching lines (default False).
         include_hidden: Include dot-files and dot-dirs (default False).
+        respect_gitignore: Honor nested .gitignore/.ignore files (None = server
+            default from LARGEFILE_RESPECT_GITIGNORE, true).
 
     Returns:
         Dict with results list grouped by file, match totals, and truncation status.
@@ -1282,8 +1315,19 @@ def search_directory(
     total_tokens = 0
 
     files_visited = 0
+    gitignore = (
+        GitignoreFilter()
+        if (
+            config.respect_gitignore if respect_gitignore is None else respect_gitignore
+        )
+        else None
+    )
     for abs_path in _iter_searchable_files(
-        dir_path, include_pattern, include_hidden, config.ignored_dir_patterns
+        dir_path,
+        include_pattern,
+        include_hidden,
+        config.ignored_dir_patterns,
+        gitignore,
     ):
         files_visited += 1
         if files_visited > config.max_dir_search_files:
@@ -1404,4 +1448,169 @@ def search_directory(
     result["estimated_tokens"] = _payload_size_tokens(result)
     if warnings:
         result["warnings"] = warnings
+    return result
+
+
+@handle_tool_errors
+def find_files(
+    absolute_dir_path: str,
+    pattern: str,
+    fuzzy: bool | None = None,
+    max_depth: int | None = None,
+    max_results: int | None = None,
+    include_hidden: bool = False,
+    respect_gitignore: bool | None = None,
+) -> dict:
+    """Find files by name across a directory tree.
+
+    Walks the directory recursively and returns files whose names match the
+    glob pattern, newest-first, with size and modification metadata. Honors
+    nested .gitignore/.ignore files by default and never reads file contents.
+
+    CRITICAL: You must use an absolute directory path.
+
+    Args:
+        absolute_dir_path: Absolute path to the directory to search.
+        pattern: fnmatch glob matched against file names (e.g. "*.log",
+            "config*.py"). With fuzzy=true, names close to a literal pattern
+            also match.
+        fuzzy: Enable fuzzy name matching (None = off); useful for typo'd
+            file names ("confg.py" finds "config.py").
+        max_depth: How many levels deep to recurse (default: unbounded,
+            hard-capped by server config).
+        max_results: Maximum files returned (default: server config, 100).
+        include_hidden: Include dot-files and dot-dirs (default False).
+        respect_gitignore: Honor nested .gitignore/.ignore files (None = server
+            default from LARGEFILE_RESPECT_GITIGNORE, true).
+
+    Returns:
+        Dict with results list of {path, size_bytes, modified_time}, match
+        totals, and truncation status.
+    """
+    dir_path = normalize_path(absolute_dir_path)
+
+    if not os.path.isdir(dir_path):
+        raise FileAccessError(f"Not a directory or does not exist: {dir_path}")
+
+    if fuzzy is None:
+        fuzzy = False
+    if max_depth is not None and max_depth < 1:
+        raise FileAccessError(f"Invalid max_depth {max_depth}: must be >= 1")
+    effective_max = (
+        max_results if max_results is not None else config.max_dir_search_results
+    )
+    if effective_max < 1:
+        raise FileAccessError(f"Invalid max_results {effective_max}: must be >= 1")
+
+    resolved_gitignore = (
+        config.respect_gitignore if respect_gitignore is None else respect_gitignore
+    )
+    gitignore = GitignoreFilter() if resolved_gitignore else None
+
+    if fuzzy:
+        try:
+            from rapidfuzz import fuzz
+        except ImportError as exc:
+            raise SearchError(
+                "rapidfuzz not installed - fuzzy matching unavailable"
+            ) from exc
+
+    def _relp(path: str) -> str:
+        return os.path.relpath(path, dir_path).replace(os.sep, "/")
+
+    matches: list[tuple[str, float, int]] = []  # (abs_path, mtime, size)
+    truncated = False
+    truncated_at: str | None = None
+    files_visited = 0
+    stop = False
+
+    for root, dirs, files in os.walk(dir_path):
+        if stop:
+            break
+        rel_root = os.path.relpath(root, dir_path)
+        depth = 0 if rel_root == "." else rel_root.count(os.sep) + 1
+
+        # Prune before descent: hidden check first, then static names, then
+        # gitignore; a kept dir must keep its own children within max_depth
+        dirs[:] = [
+            d
+            for d in sorted(dirs)
+            if (include_hidden or not d.startswith("."))
+            and d not in config.ignored_dir_patterns
+            and (gitignore is None or not gitignore.is_ignored(root, d, True))
+            and (max_depth is None or depth + 2 <= max_depth)
+        ]
+
+        if max_depth is not None and depth + 1 > max_depth:
+            continue
+
+        for fname in sorted(files):
+            if not include_hidden and fname.startswith("."):
+                continue
+            if gitignore is not None and gitignore.is_ignored(root, fname, False):
+                continue
+
+            abs_path = os.path.join(root, fname)
+            files_visited += 1
+            if files_visited > config.max_dir_search_files:
+                truncated = True
+                truncated_at = _relp(abs_path)
+                stop = True
+                break
+
+            if not fnmatch.fnmatch(fname, pattern):
+                if not fuzzy:
+                    continue
+                if fuzz.ratio(pattern, fname) / 100.0 < config.fuzzy_threshold:
+                    continue
+
+            try:
+                st = os.stat(abs_path)
+            except OSError:
+                continue  # vanished or unreadable entry
+            matches.append((abs_path, st.st_mtime, st.st_size))
+
+    matches.sort(key=lambda m: (-m[1], m[0]))
+    total_matches = len(matches)
+
+    if total_matches > effective_max:
+        truncated = True
+        truncated_at = _relp(matches[effective_max][0])
+        matches = matches[:effective_max]
+
+    results: list[dict] = []
+    total_tokens = 0
+    for abs_path, mtime, size in matches:
+        entry = {
+            "path": abs_path,
+            "size_bytes": size,
+            "modified_time": datetime.fromtimestamp(mtime).isoformat(),
+        }
+        entry_tokens = _payload_size_tokens(entry) + 2
+        if results and total_tokens + entry_tokens > config.max_output_tokens:
+            truncated = True
+            truncated_at = _relp(abs_path)
+            break
+        results.append(entry)
+        total_tokens += entry_tokens
+
+    summary = FindFilesResult(
+        path=dir_path,
+        pattern=pattern,
+        fuzzy_enabled=fuzzy,
+        total_matches=total_matches,
+        truncated=truncated,
+        truncated_at=truncated_at,
+    )
+
+    result = {
+        "path": summary.path,
+        "pattern": summary.pattern,
+        "fuzzy_enabled": summary.fuzzy_enabled,
+        "total_matches": summary.total_matches,
+        "truncated": summary.truncated,
+        "truncated_at": summary.truncated_at,
+        "results": results,
+    }
+    result["estimated_tokens"] = _payload_size_tokens(result)
     return result

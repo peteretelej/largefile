@@ -296,6 +296,9 @@ LARGEFILE_MAX_DIR_ENTRIES=200
 
 # Comma-separated directory names that are always skipped (default shown)
 LARGEFILE_IGNORED_DIR_PATTERNS=__pycache__,node_modules,.git
+
+# Honor nested .gitignore/.ignore files in directory tools (default: true)
+LARGEFILE_RESPECT_GITIGNORE=true
 ```
 
 **Notes:**
@@ -303,6 +306,13 @@ LARGEFILE_IGNORED_DIR_PATTERNS=__pycache__,node_modules,.git
 - `LARGEFILE_IGNORED_DIR_PATTERNS` matches exact directory *names* (not paths or globs).
   Hidden directories (e.g. `.git`) are filtered independently by `include_hidden`.
 - Entries are always listed directories-first, then files, each group sorted alphabetically.
+- `LARGEFILE_RESPECT_GITIGNORE` composes with `LARGEFILE_IGNORED_DIR_PATTERNS`: the
+  static list always applies, gitignore filtering is layered on top. When enabled,
+  ignored directories are pruned during descent and ignored files skipped. Patterns
+  anchor to the directory containing their ignore file (a `/cache` rule in `sub/.gitignore`
+  matches `sub/cache`, not a root-level `cache`), `.ignore` overrides `.gitignore`, and
+  deeper files override shallower ones. Set it to `false` (or pass
+  `respect_gitignore=false` per call) to include generated files in listings and searches.
 
 ## Directory Search Configuration
 
@@ -322,7 +332,10 @@ LARGEFILE_MAX_DIR_SEARCH_FILES=10000
   When reached, `truncated=True` and `truncated_at` indicates where scanning stopped.
 - `LARGEFILE_MAX_DIR_SEARCH_FILES` is a hard cap on *files visited* (not matches).
   Protects against very deep or wide trees; `truncated=True` is set when triggered.
+  `find_files` uses the same cap during its walk.
 - `LARGEFILE_IGNORED_DIR_PATTERNS` is shared with `list_directory` (one config
   controls both tools).
+- `LARGEFILE_RESPECT_GITIGNORE` is shared by `list_directory`, `search_directory`,
+  and `find_files`; each tool accepts a per-call `respect_gitignore` override.
 - `fuzzy=False` is the default for `search_directory`; enabling it on large trees
   can be slow. Use `include_pattern` to narrow the scope first.

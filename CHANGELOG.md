@@ -7,6 +7,16 @@ Notable changes to the Largefile MCP Server are documented here. For versions
 
 ### Agent experience
 
+- File discovery and gitignore filtering: a new `find_files` tool finds files
+  by name glob across a directory tree, newest-first with size and modification
+  metadata, budget-fitted like every other response. Nested `.gitignore` and
+  `.ignore` files are now honored by default in `find_files`, `list_directory`,
+  and `search_directory` (ignored directories pruned during descent, ignored
+  files skipped), with a per-call `respect_gitignore` override and a
+  `LARGEFILE_RESPECT_GITIGNORE` env default (true). Patterns anchor to their
+  own ignore-file directory, `.ignore` overrides `.gitignore`, and deeper files
+  override shallower ones; the static `LARGEFILE_IGNORED_DIR_PATTERNS` list
+  stays active on top. Directory tools stop drowning budgets in generated files.
 - Token-aware response budgets: `LARGEFILE_MAX_OUTPUT_TOKENS` (default 4000) now
   caps read/search responses by estimated tokens (4 ASCII chars per token,
   non-ASCII code points ~1 token each), and budgeted responses report

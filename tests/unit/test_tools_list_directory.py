@@ -368,3 +368,56 @@ class TestListDirectoryErrorPaths:
         assert result["total_files"] == 1
         assert result["entries"][0]["size_bytes"] == 0
         assert result["entries"][0]["name"] == "broken_file.txt"
+
+
+# ---------------------------------------------------------------------------
+# TestListDirectoryGitignore
+# ---------------------------------------------------------------------------
+
+
+class TestListDirectoryGitignore:
+    def test_gitignored_file_hidden_by_default(self, tmp_path: Path) -> None:
+        """Nested .gitignore files are honored by default."""
+        (tmp_path / ".gitignore").write_text("*.log\n")
+        (tmp_path / "app.py").write_text("x")
+        (tmp_path / "debug.log").write_text("x")
+        result = list_directory(str(tmp_path))
+        names = [e["name"] for e in result["entries"]]
+        assert "app.py" in names
+        assert "debug.log" not in names
+
+    def test_gitignored_dir_hidden_by_default(self, tmp_path: Path) -> None:
+        (tmp_path / ".gitignore").write_text("build/\n")
+        (tmp_path / "build").mkdir()
+        result = list_directory(str(tmp_path))
+        names = [e["name"] for e in result["entries"]]
+        assert "build" not in names
+
+    def test_respect_gitignore_false_returns_ignored_entries(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / ".gitignore").write_text("*.log\n")
+        (tmp_path / "debug.log").write_text("x")
+        result = list_directory(str(tmp_path), respect_gitignore=False)
+        names = [e["name"] for e in result["entries"]]
+        assert "debug.log" in names
+
+    def test_ancestor_gitignore_applies_to_subtree(self, tmp_path: Path) -> None:
+        """Listing a subdirectory still applies the parent's .gitignore."""
+        (tmp_path / ".gitignore").write_text("*.log\n")
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        (sub / "keep.txt").write_text("x")
+        (sub / "noisy.log").write_text("x")
+        result = list_directory(str(sub))
+        names = [e["name"] for e in result["entries"]]
+        assert names == ["keep.txt"]
+
+    def test_static_ignored_dirs_still_active(self, tmp_path: Path) -> None:
+        """The static ignored_dir_patterns list composes with gitignore."""
+        (tmp_path / "__pycache__").mkdir()
+        (tmp_path / "app.py").write_text("x")
+        result = list_directory(str(tmp_path))
+        names = [e["name"] for e in result["entries"]]
+        assert "__pycache__" not in names
+        assert "app.py" in names

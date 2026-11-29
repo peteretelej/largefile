@@ -342,19 +342,26 @@ def list_directory(
         bool,
         Field(description="Include entries starting with '.' (default: false)."),
     ] = False,
+    respect_gitignore: Annotated[
+        bool | None,
+        Field(
+            description="Honor nested .gitignore/.ignore files when filtering (default: server default, true). Set false to include ignored entries."
+        ),
+    ] = None,
 ) -> dict:
     """List the contents of a directory.
 
     Each entry has a type field: 'dir' for directories, 'file' for files.
     Use max_depth > 1 to recurse into subdirectories. Automatically ignores
-    __pycache__, node_modules, and .git. Returns entry type, size in bytes,
-    and child count for directories.
+    __pycache__, node_modules, and .git, plus nested .gitignore/.ignore
+    rules. Returns entry type, size in bytes, and child count for directories.
     """
     return tools.list_directory(  # type: ignore[no-any-return]
         absolute_dir_path,
         max_depth=max_depth,
         max_entries=max_entries,
         include_hidden=include_hidden,
+        respect_gitignore=respect_gitignore,
     )
 
 
@@ -407,13 +414,20 @@ def search_directory(
         bool,
         Field(description="Include dot-files and dot-dirs (default: false)."),
     ] = False,
+    respect_gitignore: Annotated[
+        bool | None,
+        Field(
+            description="Honor nested .gitignore/.ignore files when filtering files (default: server default, true). Set false to search ignored files too."
+        ),
+    ] = None,
 ) -> dict:
     """Search for a text pattern across all files in a directory.
 
     Returns results grouped by file with line numbers and context. Use
     include_pattern to filter by file extension (e.g. '*.py'). Automatically
-    ignores __pycache__, node_modules, and .git. Prefer fuzzy=False (default)
-    for multi-file search performance.
+    ignores __pycache__, node_modules, and .git, plus nested .gitignore/
+    .ignore rules. Prefer fuzzy=False (default) for multi-file search
+    performance.
     """
     return tools.search_directory(  # type: ignore[no-any-return]
         absolute_dir_path,
@@ -426,4 +440,69 @@ def search_directory(
         case_sensitive=case_sensitive,
         invert=invert,
         include_hidden=include_hidden,
+        respect_gitignore=respect_gitignore,
+    )
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False),
+    structured_output=False,
+)
+def find_files(
+    absolute_dir_path: Annotated[
+        str, Field(description="The absolute path to the directory to search.")
+    ],
+    pattern: Annotated[
+        str,
+        Field(
+            description="fnmatch glob matched against file names (e.g. '*.log', 'config*.py')."
+        ),
+    ],
+    fuzzy: Annotated[
+        bool | None,
+        Field(
+            description="Enable fuzzy name matching for typo'd file names (null = false; e.g. 'confg.py' finds 'config.py')."
+        ),
+    ] = None,
+    max_depth: Annotated[
+        int | None,
+        Field(
+            description="How many levels deep to recurse (default: unbounded, hard-capped by server config).",
+            ge=1,
+        ),
+    ] = None,
+    max_results: Annotated[
+        int | None,
+        Field(
+            description="Maximum files returned (1-500). Defaults to server config (100).",
+            ge=1,
+            le=500,
+        ),
+    ] = None,
+    include_hidden: Annotated[
+        bool,
+        Field(description="Include dot-files and dot-dirs (default: false)."),
+    ] = False,
+    respect_gitignore: Annotated[
+        bool | None,
+        Field(
+            description="Honor nested .gitignore/.ignore files when filtering (default: server default, true). Set false to find ignored files too."
+        ),
+    ] = None,
+) -> dict:
+    """Find files by name across a directory tree.
+
+    Walks the directory recursively and returns files whose names match the
+    glob pattern, newest-first, with size and modification time. Honors
+    nested .gitignore/.ignore rules (respect_gitignore=false to disable) and
+    never reads file contents.
+    """
+    return tools.find_files(  # type: ignore[no-any-return]
+        absolute_dir_path,
+        pattern,
+        fuzzy=fuzzy,
+        max_depth=max_depth,
+        max_results=max_results,
+        include_hidden=include_hidden,
+        respect_gitignore=respect_gitignore,
     )

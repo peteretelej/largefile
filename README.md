@@ -55,6 +55,7 @@ uv tool install diffchunk
 | `revert_edit`      | Recovering from bad edits                              |
 | `list_directory`   | Browse directory trees with recursive depth control    |
 | `search_directory` | Search patterns across all files in a directory        |
+| `find_files`       | Find files by name, honoring .gitignore rules          |
 
 ## When to Use Largefile
 

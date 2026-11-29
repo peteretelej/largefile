@@ -12,7 +12,7 @@ MCP server using **search/replace blocks** (proven by Aider, Cline, RooCode) wit
 
 ```mermaid
 graph TD
-    A[AI Assistant] --> B[8 MCP Tools]
+    A[AI Assistant] --> B[9 MCP Tools]
 
     B --> C[get_overview]
     B --> D[search_content]
@@ -22,6 +22,7 @@ graph TD
     B --> G[revert_edit]
     B --> H2[list_directory]
     B --> I2[search_directory]
+    B --> J2[find_files]
 
     C --> H[Tree-sitter<br/>File Metadata]
     D --> I[Search Engine<br/>Fuzzy Matching]
@@ -31,6 +32,7 @@ graph TD
     G --> L[Backup Management<br/>Restore System]
     H2 --> M2[Directory Walker<br/>Depth + Entry Caps]
     I2 --> M2
+    J2 --> M2
 
     H --> M[File Access Core]
     I --> M
@@ -257,6 +259,23 @@ def search_directory(
 
 Walks a directory tree, filters files by glob, and groups matches per file with totals and truncation metadata.
 
+**9. File Discovery Tool** - Name-based file lookup:
+
+```python
+@mcp.tool()
+def find_files(
+    absolute_dir_path: str,
+    pattern: str,                  # fnmatch glob on file names
+    fuzzy: bool | None = None,     # Fuzzy name matching (typo tolerance)
+    max_depth: int | None = None,  # None = unbounded (config-capped)
+    max_results: int | None = None,  # Defaults to config (100)
+    include_hidden: bool = False,
+    respect_gitignore: bool | None = None,
+) -> dict
+```
+
+Returns matching files newest-first with size and modification metadata, never reading file contents. Nested `.gitignore`/`.ignore` rules are honored by default alongside the static ignore list; ignored directories are pruned during descent.
+
 ### Enhanced Data Models
 
 ```python
@@ -348,14 +367,15 @@ class EditResult:
 src/
 ├── server.py          # FastMCP server and tool schemas
 ├── main.py            # CLI entry point (largefile-mcp)
-├── tools.py           # 8 MCP tools (get_overview, search_content, read_content,
+├── tools.py           # 9 MCP tools (get_overview, search_content, read_content,
 │                      #   read_enclosing, edit_content, revert_edit,
-│                      #   list_directory, search_directory)
+│                      #   list_directory, search_directory, find_files)
 ├── search_engine.py   # Fuzzy/regex/exact search engine (rapidfuzz) + suggestions
 ├── tree_parser.py     # Tree-sitter integration + outline + enclosing definitions
 ├── change_marker.py   # Diff-aware change marking for outlines
 ├── editor.py          # Search/replace engine with batch support
 ├── file_access.py     # File management + backup system + tail/head modes
+├── ignore_rules.py    # Nested .gitignore/.ignore evaluation for directory walks
 ├── data_models.py     # Dataclass definitions (BackupInfo, Change, ChangeResult, etc.)
 ├── exceptions.py      # Domain exceptions mapped to MCP tool errors
 ├── utils.py           # Line truncation and formatting helpers

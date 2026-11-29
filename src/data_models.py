@@ -153,3 +153,15 @@ class DirectorySearchResult:
     files_with_matches: int
     truncated: bool
     truncated_at: str | None = None
+
+
+@dataclass
+class FindFilesResult:
+    """Summary metadata for a file discovery operation."""
+
+    path: str
+    pattern: str
+    fuzzy_enabled: bool
+    total_matches: int
+    truncated: bool
+    truncated_at: str | None = None

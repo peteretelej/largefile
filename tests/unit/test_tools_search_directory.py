@@ -428,3 +428,39 @@ class TestSearchDirectoryErrorPaths:
         (tmp_path / "f.txt").write_text("hello\n")
         with pytest.raises(ToolError, match="Search failed"):
             search_directory(str(tmp_path), "[unclosed", regex=True)
+
+
+# ---------------------------------------------------------------------------
+# TestSearchDirectoryGitignore
+# ---------------------------------------------------------------------------
+
+
+class TestSearchDirectoryGitignore:
+    def test_gitignored_file_not_searched_by_default(self, tmp_path: Path) -> None:
+        """Nested .gitignore files are honored by default."""
+        (tmp_path / ".gitignore").write_text("*.log\n")
+        (tmp_path / "app.py").write_text("needle\n")
+        (tmp_path / "debug.log").write_text("needle\n")
+        result = search_directory(str(tmp_path), "needle", fuzzy=False)
+        files = [f["file"] for f in result["results"]]
+        assert files == ["app.py"]
+
+    def test_respect_gitignore_false_searches_ignored_files(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / ".gitignore").write_text("*.log\n")
+        (tmp_path / "debug.log").write_text("needle\n")
+        result = search_directory(
+            str(tmp_path), "needle", fuzzy=False, respect_gitignore=False
+        )
+        files = [f["file"] for f in result["results"]]
+        assert files == ["debug.log"]
+
+    def test_gitignored_dir_pruned_from_walk(self, tmp_path: Path) -> None:
+        (tmp_path / ".gitignore").write_text("generated/\n")
+        gen = tmp_path / "generated"
+        gen.mkdir()
+        (gen / "out.py").write_text("needle\n")
+        result = search_directory(str(tmp_path), "needle", fuzzy=False)
+        assert result["results"] == []
+        assert result["files_searched"] == 0
