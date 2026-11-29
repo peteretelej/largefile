@@ -285,6 +285,22 @@ def get_overview(
         search_hints = ["fn ", "struct ", "impl ", "use "]
     elif file_ext == ".java":
         search_hints = ["class ", "interface ", "enum ", "import ", "@interface "]
+    elif file_ext == ".cs":
+        search_hints = ["class ", "interface ", "record ", "namespace ", "using "]
+    elif file_ext in [".ps1", ".psm1"]:
+        search_hints = ["function ", "param(", "enum ", "class "]
+    elif file_ext in [".sh", ".bash"]:
+        search_hints = ["function ", "local ", "export ", "echo "]
+    elif file_ext in [".c", ".h"]:
+        search_hints = ["#include ", "struct ", "enum ", "static ", "void "]
+    elif file_ext in [".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"]:
+        search_hints = ["#include ", "class ", "namespace ", "template ", "struct "]
+    elif file_ext == ".rb":
+        search_hints = ["def ", "class ", "module ", "require ", "attr_"]
+    elif file_ext == ".php":
+        search_hints = ["function ", "class ", "public ", "namespace ", "use "]
+    elif file_ext in [".kt", ".kts"]:
+        search_hints = ["fun ", "class ", "object ", "val ", "import "]
     else:
         search_hints = ["TODO", "FIXME", "NOTE", "HACK"]
 
