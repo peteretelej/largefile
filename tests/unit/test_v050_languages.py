@@ -827,6 +827,38 @@ class TestDefinitionEligibility:
         assert enclosing[3] == "fun area()"
         assert (enclosing[1], enclosing[2]) == (3, 6)
 
+    def test_kotlin_lambda_local_property_excluded_from_outline(self):
+        content = (
+            "class S {\n"
+            "    fun area(): Int {\n"
+            "        val f = {\n"
+            "            val inner = 5\n"
+            "            inner\n"
+            "        }\n"
+            "        return f()\n"
+            "    }\n"
+            "}\n"
+        )
+        items, status = generate_outline("lambda.kt", content)
+        assert status == "semantic"
+        assert "property inner" not in [item.name for item in items]
+
+    def test_kotlin_lambda_local_property_enclosing_returns_function(self):
+        content = (
+            "class S {\n"
+            "    fun area(): Int {\n"
+            "        val f = {\n"
+            "            val inner = 5\n"
+            "            inner\n"
+            "        }\n"
+            "        return f()\n"
+            "    }\n"
+            "}\n"
+        )
+        enclosing = find_enclosing_definition("lambda.kt", content, 4)
+        assert enclosing is not None
+        assert enclosing[3] == "fun area()"
+
     def test_typedef_anonymous_struct_outlined(self):
         content = "typedef struct {\n    int x;\n} Point;\n"
         items, status = generate_outline("geom.c", content)
@@ -853,6 +885,19 @@ class TestDefinitionEligibility:
         found = {(item.name, item.line_number) for item in items}
         assert ("count()", 1) in found
         assert ("reset()", 2) in found
+
+    def test_c_pointer_returning_prototypes_in_outline(self):
+        content = "const char *get_name(void);\nchar *buf_dup(const char *s);\n"
+        items, status = generate_outline("api.h", content)
+        assert status == "semantic"
+        found = {(item.name, item.line_number) for item in items}
+        assert ("get_name()", 1) in found
+        assert ("buf_dup()", 2) in found
+
+    def test_c_pointer_returning_function_pointer_excluded(self):
+        content = "void *(*factory)(int x);\n"
+        items, _ = generate_outline("api.h", content)
+        assert [item.name for item in items] == []
 
     def test_c_function_pointer_variable_excluded_from_outline(self):
         content = "void (*cb)(int x);\n"

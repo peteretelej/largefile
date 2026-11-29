@@ -1218,11 +1218,18 @@ def _extract_type_definition_name(node: Any) -> str | None:
 def _extract_c_declaration_name(node: Any) -> str | None:
     """Extract the function name from a C/C++ prototype declaration.
 
-    Returns None for everything that is not a plain function declaration,
-    including function-pointer variables, whose declarator resolves
-    through a parenthesized wrapper instead of a name-like node.
+    Return-pointer wrappers (``const char *get_name(void);``) are unwound
+    before the ``function_declarator`` check. Returns None for everything
+    that is not a plain function declaration, including function-pointer
+    variables, whose declarator resolves through a parenthesized wrapper
+    instead of a name-like node.
     """
     declarator = node.child_by_field_name("declarator")
+    while declarator is not None and declarator.type in (
+        "pointer_declarator",
+        "reference_declarator",
+    ):
+        declarator = declarator.child_by_field_name("declarator")
     if declarator is None or declarator.type != "function_declarator":
         return None
     inner = declarator.child_by_field_name("declarator")
@@ -1241,13 +1248,13 @@ def _extract_c_declaration_name(node: Any) -> str | None:
 
 
 def _is_kotlin_local_property(node: Any) -> bool:
-    """Whether a property_declaration is a function-local Kotlin val/var.
+    """Whether a property_declaration is a function- or lambda-local val/var.
 
     Member properties live in ``class_body`` (classes and interfaces) or
     at file scope; Kotlin reuses ``property_declaration`` inside function
-    bodies, where it is not API surface.
+    bodies and lambda literals, where it is not API surface.
     """
-    return node.parent is not None and node.parent.type == "block"
+    return node.parent is not None and node.parent.type in ("block", "lambda_literal")
 
 
 def _is_definition_node(node: Any) -> bool:
