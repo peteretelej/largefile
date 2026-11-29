@@ -407,7 +407,7 @@ if recent_errors["results"]:
 import os
 
 os.environ["LARGEFILE_MEMORY_THRESHOLD_MB"] = "10"  # Conservative memory
-os.environ["LARGEFILE_MAX_OUTPUT_BYTES"] = "8000"  # Smaller responses
+os.environ["LARGEFILE_MAX_OUTPUT_TOKENS"] = "2000"  # Smaller responses
 
 # Import only after the environment variables above are set
 from src.tools import get_overview, read_content, search_content
@@ -544,7 +544,7 @@ if "ERROR" in recent["content"]:
 # Tail mode works with any file size - uses memory-efficient deque
 giant_log = "/path/to/10gb_production.log"
 last_chunk = read_content(giant_log, limit=1000, mode="tail")
-# Responses are capped by the byte budget: when truncated is true, continue
+# Responses are capped by the token budget: when truncated is true, continue
 # from next_offset instead of re-reading
 if last_chunk.get("truncated"):
     more = read_content(giant_log, offset=last_chunk["next_offset"], limit=1000)

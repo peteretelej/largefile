@@ -7,6 +7,17 @@ Notable changes to the Largefile MCP Server are documented here. For versions
 
 ### Agent experience
 
+- Token-aware response budgets: `LARGEFILE_MAX_OUTPUT_TOKENS` (default 4000) now
+  caps read/search responses by estimated tokens (4 ASCII chars per token,
+  non-ASCII code points ~1 token each), and budgeted responses report
+  `estimated_tokens`. `LARGEFILE_MAX_OUTPUT_BYTES` is deprecated and honored
+  only as a fallback (converted at 4 bytes per token, ceiling); when both are
+  set the token variable wins. CJK-heavy output is no longer under-priced ~4x
+  against host context limits.
+- Budget-accuracy fixes carried into the token unit: the always-include-first-
+  result guards on `search_content` and `search_directory` are preserved (and
+  pinned by tests), and the single-line cap now measures the tokens of what it
+  actually emits instead of assuming 4 bytes per character.
 - Server instructions: the initialize handshake now carries a short usage
   contract (overview -> search -> read -> preview-edit flow, `truncated` +
   `next_offset` continuation, absolute-path requirement, backup safety model).

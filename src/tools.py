@@ -50,7 +50,7 @@ from .tree_parser import (
     outline_supported,
     parse_file_content,
 )
-from .utils import truncate_line
+from .utils import estimate_tokens, truncate_line
 
 logger = logging.getLogger(__name__)
 
@@ -96,33 +96,47 @@ def handle_tool_errors(func: Callable) -> Callable:
     return wrapper
 
 
-def _payload_size_bytes(payload: Any) -> int:
-    """Approximate serialized size in bytes.
+def _payload_size_tokens(payload: Any) -> int:
+    """Estimated tokens of the JSON-serialized payload (the budgeted unit)."""
+    return estimate_tokens(json.dumps(payload, default=str))
 
-    json.dumps with default ensure_ascii escapes non-ASCII, so the JSON
-    length in characters equals the wire size in bytes and never
-    underestimates the real response size.
+
+def _cap_line_to_budget(line: str, budget: int) -> str:
+    """Cap a single over-budget line so the emitted text fits the budget.
+
+    Measures estimated tokens of the exact emitted string (prefix + "..."),
+    unlike truncate_line, whose character-count semantics the 500-char
+    search-context caps depend on.
     """
-    return len(json.dumps(payload, default=str))
+    if estimate_tokens(line) <= budget:
+        return line
+    lo, hi = 0, len(line)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if estimate_tokens(line[:mid] + "...") <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return line[:lo] + "..."
 
 
 def _fit_lines_to_budget(
     entries: list[tuple[int, str]], budget: int
 ) -> tuple[str, bool, int | None]:
-    """Join numbered lines until the byte budget would be exceeded.
+    """Join lines until the token budget would be exceeded.
 
     Returns (content, truncated, next_offset). next_offset is the number of
     the first line not included, set only when truncation happened. A single
-    line that alone exceeds the remaining budget is capped via truncate_line.
+    line that alone exceeds the remaining budget is capped to the budget.
     """
     parts: list[str] = []
     used = 0
     for line_num, line in entries:
-        size = len(line.encode("utf-8"))
+        size = estimate_tokens(line)
         if used + size > budget:
             if not parts:
                 # Single line over the budget: cap it and resume after it
-                capped, _ = truncate_line(line, max(1, budget))
+                capped = _cap_line_to_budget(line, budget)
                 return capped, True, line_num + 1
             return "".join(parts), True, line_num
         parts.append(line)
@@ -131,7 +145,7 @@ def _fit_lines_to_budget(
 
 
 def _apply_budget_to_window(result: dict) -> None:
-    """Apply the output byte budget to a tail/head read window in place.
+    """Apply the output token budget to a tail/head read window in place.
 
     Lines are split on \\n only (true file line numbers) and when the budget
     cuts the window, lines_returned and end_line are recomputed from the
@@ -143,7 +157,7 @@ def _apply_budget_to_window(result: dict) -> None:
     start_line = result.get("start_line", 1)
     entries = [(start_line + i, line) for i, line in enumerate(_split_lines(content))]
     fitted, truncated, next_offset = _fit_lines_to_budget(
-        entries, config.max_output_bytes
+        entries, config.max_output_tokens
     )
     if truncated:
         result["content"] = fitted
@@ -156,6 +170,7 @@ def _apply_budget_to_window(result: dict) -> None:
             total_lines is None or next_offset <= total_lines
         ):
             result["next_offset"] = next_offset
+    result["estimated_tokens"] = _payload_size_tokens(result)
 
 
 @handle_tool_errors
@@ -322,19 +337,19 @@ def get_overview(
         else:
             changed_fields["changed_symbols"] = changed_count
 
-    # Cap the serialized outline at the response byte budget so files with
+    # Cap the serialized outline at the response token budget so files with
     # thousands of symbols cannot flood the caller's context
     outline_entries: list[dict] = []
     outline_truncated = False
-    outline_bytes = 0
+    outline_tokens = 0
     for item in overview.outline:
         entry = _serialize_outline_item(item, include_changes=changed_lines is not None)
-        entry_size = _payload_size_bytes(entry)
-        if outline_entries and outline_bytes + entry_size > config.max_output_bytes:
+        entry_tokens = _payload_size_tokens(entry)
+        if outline_entries and outline_tokens + entry_tokens > config.max_output_tokens:
             outline_truncated = True
             break
         outline_entries.append(entry)
-        outline_bytes += entry_size
+        outline_tokens += entry_tokens
 
     response: dict = {
         "line_count": overview.line_count,
@@ -358,6 +373,7 @@ def get_overview(
         response["outline_truncated"] = True
     if encoding_warning:
         response["encoding_warning"] = encoding_warning
+    response["estimated_tokens"] = _payload_size_tokens(response)
     return response
 
 
@@ -458,7 +474,7 @@ def search_content(
         pass
 
     results: list[dict[str, Any]] = []
-    total_bytes = 0
+    total_tokens = 0
     budget_truncated = False
     for match in matches[:max_results]:
         line_num = match.line_number
@@ -507,16 +523,17 @@ def search_content(
             "truncated": result.truncated,
             "match_type": match.match_type,
         }
-        result_size = _payload_size_bytes(result_dict)
+        result_tokens = _payload_size_tokens(result_dict)
 
-        # Stop before exceeding the response byte budget; always include
-        # at least the first result
-        if results and total_bytes + result_size > config.max_output_bytes:
+        # Stop before exceeding the response token budget; always include
+        # at least the first result (it stays bounded by the 500-char
+        # context/match caps)
+        if results and total_tokens + result_tokens > config.max_output_tokens:
             budget_truncated = True
             break
 
         results.append(result_dict)
-        total_bytes += result_size
+        total_tokens += result_tokens
 
     response: dict = {
         "results": results,
@@ -533,6 +550,7 @@ def search_content(
         response["warnings"] = warnings
     if encoding_warning:
         response["encoding_warning"] = encoding_warning
+    response["estimated_tokens"] = _payload_size_tokens(response)
     return response
 
 
@@ -635,7 +653,7 @@ def read_content(
                 for i, line in enumerate(_split_lines(chunk_content))
             ]
             fitted, budget_truncated, next_offset = _fit_lines_to_budget(
-                entries, config.max_output_bytes
+                entries, config.max_output_tokens
             )
             result = {
                 "content": fitted,
@@ -657,6 +675,7 @@ def read_content(
                 result["encoding_warning"] = encoding_warning
             if warnings:
                 result["warnings"] = warnings
+            result["estimated_tokens"] = _payload_size_tokens(result)
             return result
         except Exception:
             # Fall back to line-based reading
@@ -669,7 +688,7 @@ def read_content(
         for i, line in enumerate(lines[start_line - 1 : end_line])
     ]
     content, budget_truncated, next_offset = _fit_lines_to_budget(
-        entries, config.max_output_bytes
+        entries, config.max_output_tokens
     )
 
     if budget_truncated and next_offset is not None:
@@ -696,6 +715,7 @@ def read_content(
         result["encoding_warning"] = encoding_warning
     if warnings:
         result["warnings"] = warnings
+    result["estimated_tokens"] = _payload_size_tokens(result)
     return result
 
 
@@ -1259,7 +1279,7 @@ def search_directory(
     truncated = False
     truncated_at: str | None = None
     results: list[dict] = []
-    total_bytes = 0
+    total_tokens = 0
 
     files_visited = 0
     for abs_path in _iter_searchable_files(
@@ -1299,12 +1319,12 @@ def search_directory(
 
         rel_path = os.path.relpath(abs_path, dir_path).replace("\\", "/")
 
-        # Build the file's match list incrementally so the byte budget cuts
+        # Build the file's match list incrementally so the token budget cuts
         # within the group, including the first one; the very first match is
         # always kept so the response still shows the file's matches
         first_group = not results
         match_dicts: list[dict] = []
-        group_bytes = _payload_size_bytes({"file": rel_path, "matches": []})
+        group_tokens = _payload_size_tokens({"file": rel_path, "matches": []})
         for m in clipped:
             line_num = m.line_number
 
@@ -1333,13 +1353,13 @@ def search_directory(
             }
             # +2 covers the JSON list separator so the estimate never
             # undershoots the serialized group size
-            match_bytes = _payload_size_bytes(match_dict) + 2
+            match_tokens = _payload_size_tokens(match_dict) + 2
             if (
                 match_dicts or not first_group
-            ) and total_bytes + group_bytes + match_bytes > config.max_output_bytes:
+            ) and total_tokens + group_tokens + match_tokens > config.max_output_tokens:
                 break
             match_dicts.append(match_dict)
-            group_bytes += match_bytes
+            group_tokens += match_tokens
 
         file_result = {"file": rel_path, "matches": match_dicts}
 
@@ -1352,7 +1372,7 @@ def search_directory(
         results.append(file_result)
         total_matches += len(match_dicts)
         files_with_matches += 1
-        total_bytes += _payload_size_bytes(file_result)
+        total_tokens += _payload_size_tokens(file_result)
 
         if len(match_dicts) < len(matches):
             truncated = True
@@ -1381,6 +1401,7 @@ def search_directory(
         "truncated_at": summary.truncated_at,
         "results": results,
     }
+    result["estimated_tokens"] = _payload_size_tokens(result)
     if warnings:
         result["warnings"] = warnings
     return result

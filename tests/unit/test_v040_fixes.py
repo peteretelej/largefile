@@ -1,6 +1,6 @@
 """Tests for the v0.4.0 read/search reliability fixes.
 
-Covers: output byte budgets, context-line caps, UTF-8-first decoding with
+Covers: output token budgets, context-line caps, UTF-8-first decoding with
 fallback warnings, Go/Rust/Markdown outlines, outline_status, regex search
 timeout, the raised max_results ceiling, and lazy heavy imports.
 """
@@ -23,7 +23,7 @@ from src.search_engine import find_regex_matches
 from src.tools import get_overview, read_content, search_content
 
 # --------------------------------------------------------------------------- #
-# Item 1: context caps and output byte budget
+# Item 1: context caps and output token budget
 # --------------------------------------------------------------------------- #
 
 
@@ -58,7 +58,7 @@ class TestSearchContentBudget:
         assert len(result["results"]) < 200
         size = len(json.dumps(result, default=str))
         # First result is always included, so allow its slack
-        assert size < config.max_output_bytes + 1000
+        assert size < config.max_output_tokens * 4 + 1000
 
     def test_no_truncation_key_when_under_budget(self, tmp_path: Path):
         path = tmp_path / "small.txt"
@@ -75,7 +75,7 @@ class TestReadContentBudget:
         assert result["mode"] == "head"
         assert result["truncated"] is True
         assert result["next_offset"] == 4  # the giant line is the first excluded
-        assert len(result["content"]) < config.max_output_bytes + 600
+        assert len(result["content"]) < config.max_output_tokens * 4 + 600
         assert len(result["content"].splitlines()) == 3
 
     def test_lines_mode_budget_truncation(self, tmp_path: Path):
@@ -108,7 +108,7 @@ class TestReadContentBudget:
         assert result["truncated"] is True
         assert result["next_offset"] == 2
         assert result["lines_returned"] == 1
-        assert len(result["content"]) < config.max_output_bytes + 600
+        assert len(result["content"]) < config.max_output_tokens * 4 + 600
 
     def test_tail_giant_line_in_window(self, tmp_path: Path):
         lines = [f"tail line {i}" for i in range(1, 26)] + ["t" * 1_000_000]
@@ -117,7 +117,7 @@ class TestReadContentBudget:
         result = read_content(str(path), mode="tail", limit=26)
         assert result["truncated"] is True
         assert result["next_offset"] == 26
-        assert len(result["content"]) < config.max_output_bytes + 600
+        assert len(result["content"]) < config.max_output_tokens * 4 + 600
         assert "t" * 1000 not in result["content"]
 
     def test_semantic_mode_budget(self, tmp_path: Path):
@@ -128,7 +128,7 @@ class TestReadContentBudget:
         path.write_text("\n".join(lines) + "\n")
         result = read_content(str(path), mode="semantic", offset=2)
         assert result["mode"] == "semantic"
-        assert len(result["content"]) < config.max_output_bytes + 600
+        assert len(result["content"]) < config.max_output_tokens * 4 + 600
 
 
 class TestSearchDirectoryBudget:
@@ -146,7 +146,7 @@ class TestSearchDirectoryBudget:
         assert result["truncated"] is True
         assert result["truncated_at"]
         size = len(json.dumps(result, default=str))
-        assert size < config.max_output_bytes + 2000
+        assert size < config.max_output_tokens * 4 + 2000
         # total_matches reflects only the matches actually returned
         returned = sum(len(g["matches"]) for g in result["results"])
         assert result["total_matches"] == returned
@@ -162,7 +162,7 @@ class TestSearchDirectoryBudget:
 
         result = search_directory(str(tmp_path), "needle", fuzzy=False, context_lines=0)
         size = len(json.dumps(result, default=str))
-        assert size < config.max_output_bytes + 500  # summary keys slack
+        assert size < config.max_output_tokens * 4 + 500  # summary keys slack
         assert result["truncated"] is True
         assert result["truncated_at"] == "one.txt"
         assert result["results"], "expected a bounded prefix of matches"

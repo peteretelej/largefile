@@ -6,7 +6,7 @@ Environment-based configuration for the Largefile MCP Server.
 
 Largefile uses environment variables for all configuration to keep MCP tool signatures clean and simple. Set these variables before starting your MCP client.
 
-Note: `context_lines` and `max_results` are per-call tool parameters, not environment variables - pass them on each `search_content` / `search_directory` call (`read_enclosing` takes `context_lines` but not `max_results`). `read_content` takes neither; its response size is bounded by `limit` in lines, head, and tail modes (semantic mode is bounded by the selected semantic chunk), and by the server's output byte budget (`LARGEFILE_MAX_OUTPUT_BYTES`) in all modes.
+Note: `context_lines` and `max_results` are per-call tool parameters, not environment variables - pass them on each `search_content` / `search_directory` call (`read_enclosing` takes `context_lines` but not `max_results`). `read_content` takes neither; its response size is bounded by `limit` in lines, head, and tail modes (semantic mode is bounded by the selected semantic chunk), and by the server's output token budget (`LARGEFILE_MAX_OUTPUT_TOKENS`) in all modes.
 
 ## File Processing
 
@@ -44,16 +44,28 @@ LARGEFILE_TRUNCATE_LENGTH=500
 - Original file content is never modified
 - Full content available via `read_content` tool
 
-### Response Byte Budget
+### Response Token Budget
 
-Cap how much data the search and read tools may return:
+Cap how much data the search and read tools may return, measured in estimated tokens:
 
 ```bash
-# Response byte budget for search/read tools (default: 16000)
+# Response token budget for search/read tools (default: 4000)
+LARGEFILE_MAX_OUTPUT_TOKENS=4000
+```
+
+When a response would exceed this budget, results stop early and `truncated` is set (plus `next_offset` where the read can be resumed). Budgeted responses also report `estimated_tokens`, the estimated token count of the returned payload. The budget applies to `search_content` results, `read_content` windows, `get_overview` outlines, `read_enclosing` output, and `search_directory` per-file results.
+
+Token counts use a documented approximation: 4 ASCII characters per token (ceiling), and each non-ASCII code point (CJK characters, emoji) counted as ~1 token. This keeps CJK-heavy output from silently overflowing host context limits, which a pure byte budget under-counts.
+
+**Deprecated: `LARGEFILE_MAX_OUTPUT_BYTES`**
+
+```bash
+# Deprecated: converted to tokens at 4 bytes per token (ceiling), and
+# ignored when LARGEFILE_MAX_OUTPUT_TOKENS is set
 LARGEFILE_MAX_OUTPUT_BYTES=16000
 ```
 
-When a response would exceed this budget, results stop early and `truncated` is set (plus `next_offset` where the read can be resumed). The budget applies to `search_content` results, `read_content` windows, `get_overview` outlines, `read_enclosing` output, and `search_directory` per-file results.
+The old byte-budget variable is honored only as a fallback: it is converted to tokens with `(bytes + 3) // 4`, so `16000` still behaves like the previous default. `LARGEFILE_MAX_OUTPUT_TOKENS` always wins when both are set; invalid values fall through to the next rule, and with neither variable set the default is 4000 tokens.
 
 ## Search Configuration
 

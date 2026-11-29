@@ -22,6 +22,18 @@ def truncate_line(line: str, max_length: int | None = None) -> tuple[str, bool]:
     return line[:max_length] + "...", True
 
 
+def estimate_tokens(text: str) -> int:
+    """Estimate the LLM token count of text for response budgeting.
+
+    Approximation: 4 ASCII characters per token (ceiling); each non-ASCII
+    code point counts as ~1 token, since CJK and emoji tokenize densely.
+    """
+    if not text:
+        return 0
+    non_ascii = sum(1 for ch in text if ord(ch) > 127)
+    return (len(text) - non_ascii + 3) // 4 + non_ascii
+
+
 def is_long_line(line: str, threshold: int | None = None) -> bool:
     """Check if a line exceeds the long line threshold.
 

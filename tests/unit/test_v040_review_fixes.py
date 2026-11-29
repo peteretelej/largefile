@@ -350,7 +350,7 @@ class TestSearchTimeoutClamp:
 
 
 # --------------------------------------------------------------------------- #
-# RF-9: read_enclosing and get_overview byte budgets
+# RF-9: read_enclosing and get_overview token budgets
 # --------------------------------------------------------------------------- #
 
 
@@ -364,7 +364,7 @@ class TestReadEnclosingBudget:
         assert result["mode"] == "enclosing"
         assert result["enclosing_symbol"] == "def outer()"
         assert result["truncated"] is True
-        assert len(result["content"]) <= config.max_output_bytes + 600
+        assert len(result["content"]) <= config.max_output_tokens * 4 + 600
 
     def test_fallback_window_budgeted(self, tmp_path: Path) -> None:
         path = tmp_path / "huge.txt"
@@ -372,7 +372,7 @@ class TestReadEnclosingBudget:
         result = read_enclosing(str(path), line=5)
         assert result["mode"] == "context_window"
         assert result["truncated"] is True
-        assert len(result["content"]) <= config.max_output_bytes + 600
+        assert len(result["content"]) <= config.max_output_tokens * 4 + 600
 
 
 class TestOverviewOutlineBudget:
@@ -386,7 +386,7 @@ class TestOverviewOutlineBudget:
         assert 0 < len(result["outline"]) < 2000
         size = len(json.dumps(result, default=str))
         # Metadata adds slack, but the outline itself must fit the budget
-        assert size < config.max_output_bytes * 2
+        assert size < config.max_output_tokens * 8
 
     def test_small_outline_not_truncated(self, tmp_path: Path) -> None:
         path = tmp_path / "small.py"

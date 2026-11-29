@@ -49,7 +49,8 @@ def get_overview(
 - `search_hints`: Suggested search patterns for exploration
 - `warning` (binary files only): Message noting that text operations may not work correctly
 - `changed_symbols` (int, when `changed_lines` provided): Number of outline symbols that overlap with changed lines
-- `truncated` + `outline_truncated` (when present): The outline list hit the response byte budget and was cut short; `outline` reflects only the items returned
+- `truncated` + `outline_truncated` (when present): The outline list hit the response token budget and was cut short; `outline` reflects only the items returned
+- `estimated_tokens`: Estimated tokens of the returned payload (the outline is budget-fitted)
 
 For binary files the response returns early: `line_count` is 0, `encoding` is `None`, `outline` and `search_hints` are empty, and a `warning` key explains the detection.
 
@@ -136,7 +137,7 @@ def search_content(
 
 **Note:** Regex searches run under a time budget (`LARGEFILE_SEARCH_TIMEOUT`, default 5 seconds) so pathological patterns cannot hang the search; see the [Configuration Guide](configuration.md).
 
-Match and context lines are capped at 500 characters each; truncated lines carry a `truncated: true` flag. Responses are also capped by an overall byte budget: when the budget truncates a response, `truncated` is set (and `next_offset` is provided where the read can be resumed).
+Match and context lines are capped at 500 characters each; truncated lines carry a `truncated: true` flag. Responses are also capped by an overall token budget (`LARGEFILE_MAX_OUTPUT_TOKENS`): when the budget truncates a response, `truncated` is set (and `next_offset` is provided where the read can be resumed).
 
 **Returns (Standard Mode):** Dictionary with:
 - `results`: List of search results (see below)
@@ -144,6 +145,7 @@ Match and context lines are capped at 500 characters each; truncated lines carry
 - `pattern`: The search pattern used
 - `fuzzy_enabled`, `regex_enabled`, `case_sensitive`, `inverted`: Search options used (effective values after auto-resolution)
 - `warnings`: Array of warnings (if any, e.g. explicit `fuzzy=true` ignored under regex)
+- `estimated_tokens`: Estimated tokens of the returned payload (the results list is budget-fitted)
 
 **Returns (count_only Mode):** Dictionary with:
 - `count`: Number of matches found
@@ -226,8 +228,9 @@ def read_content(
 - `lines_returned`: Number of lines returned
 - `total_lines`: Total lines in file
 - `mode`: The mode used
-- `truncated`: True if more content exists beyond limit (lines mode), or if the response hit the byte budget
-- `next_offset`: Line to resume from when a byte budget truncated the response (all modes)
+- `truncated`: True if more content exists beyond limit (lines mode), or if the response hit the token budget
+- `next_offset`: Line to resume from when a token budget truncated the response (all modes)
+- `estimated_tokens`: Estimated tokens of the returned payload (the content window is budget-fitted)
 - `encoding_warning`: Present when the file had to be decoded with a fallback encoding (e.g. non-UTF-8 bytes); names the encoding used
 - `warnings`: Array of warnings about ignored parameters (if any)
 - Pattern match info (if pattern used): `pattern`, `match_line`, `similarity_score`
@@ -283,7 +286,8 @@ def read_enclosing(
 - `total_lines`: Total lines in file
 - `mode`: `"enclosing"` when a definition was found, `"context_window"` for the fallback
 - `enclosing_symbol`: Human-readable label of the enclosing definition (e.g. `"def process_data()"`, `"class UserModel"`), or `null` in fallback mode
-- `truncated` + `next_offset` (when present): The returned text hit the response byte budget and was cut short; `next_offset` is the line to resume from
+- `truncated` + `next_offset` (when present): The returned text hit the response token budget and was cut short; `next_offset` is the line to resume from
+- `estimated_tokens`: Estimated tokens of the returned payload (the content window is budget-fitted)
 
 **Examples:**
 ```python
@@ -551,6 +555,7 @@ def search_directory(
 - `files_with_matches`: Number of files that had at least one match
 - `truncated`: True if cap was reached before finishing
 - `truncated_at`: Relative path of file where truncation occurred (if `truncated`)
+- `estimated_tokens`: Estimated tokens of the returned payload (the per-file groups are budget-fitted)
 - `pattern`: The search pattern used
 - `include_pattern`: The file glob pattern used to filter files
 - `path`: The absolute directory searched
@@ -702,7 +707,7 @@ Suggestion: Check file path and permissions
 **Memory Usage:**
 - Small files: File size + parsing overhead
 - Large files: Minimal memory footprint via streaming
-- Responses are capped by byte budgets with explicit `truncated` flags
+- Responses are capped by token budgets with explicit `truncated` flags
 
 **Configuration:**
 See [Configuration Guide](configuration.md) for performance tuning options.

@@ -1,6 +1,26 @@
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+def _resolve_max_output_tokens(environ: Mapping[str, str] | None = None) -> int:
+    """Resolve the response token budget from the environment.
+
+    LARGEFILE_MAX_OUTPUT_TOKENS wins; the deprecated byte-budget variable is
+    honored only as a fallback, converted at 4 bytes per token (ceiling).
+    Unparseable values fall through to the next rule; default 4000.
+    """
+    env = os.environ if environ is None else environ
+    try:
+        return int(env["LARGEFILE_MAX_OUTPUT_TOKENS"])
+    except (KeyError, ValueError):
+        pass
+    try:
+        return max(1, (int(env["LARGEFILE_MAX_OUTPUT_BYTES"]) + 3) // 4)
+    except (KeyError, ValueError):
+        pass
+    return 4000
 
 
 @dataclass
@@ -34,7 +54,7 @@ class Config:
     )
     search_timeout: int = max(1, int(os.getenv("LARGEFILE_SEARCH_TIMEOUT", "5")))
 
-    max_output_bytes: int = int(os.getenv("LARGEFILE_MAX_OUTPUT_BYTES", "16000"))
+    max_output_tokens: int = _resolve_max_output_tokens()
 
     max_dir_entries: int = int(os.getenv("LARGEFILE_MAX_DIR_ENTRIES", "200"))
     max_dir_search_results: int = int(
