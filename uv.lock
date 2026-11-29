@@ -827,7 +827,7 @@ requires-dist = [
     { name = "click", specifier = ">=8.2.1" },
     { name = "mcp", specifier = ">=1.7.0,<2.0.0" },
     { name = "rapidfuzz", specifier = ">=3.0.0" },
-    { name = "tree-sitter", specifier = ">=0.21.0" },
+    { name = "tree-sitter", specifier = ">=0.25.0" },
     { name = "tree-sitter-bash", specifier = ">=0.21.0" },
     { name = "tree-sitter-c", specifier = ">=0.21.0" },
     { name = "tree-sitter-c-sharp", specifier = ">=0.21.0" },
