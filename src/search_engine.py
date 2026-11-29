@@ -131,7 +131,7 @@ def find_regex_matches(
     try:
         compiled = re.compile(pattern, flags)
     except re.error as e:
-        raise SearchError(f"Invalid regex pattern: {e}") from e
+        raise SearchError(f"Invalid regex pattern '{pattern}': {e}") from e
 
     timeout = config.search_timeout
     deadline = time.monotonic() + timeout
@@ -234,6 +234,9 @@ def search_file(
 
     try:
         lines = read_file_lines(file_path)
+    except FileAccessError:
+        # Already carries the recovery hint from the read layer
+        raise
     except Exception as e:
         raise FileAccessError(f"Cannot read {file_path}: {e}") from e
 

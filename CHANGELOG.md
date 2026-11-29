@@ -3,6 +3,31 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
+## Unreleased
+
+### Agent experience
+
+- Server instructions: the initialize handshake now carries a short usage
+  contract (overview -> search -> read -> preview-edit flow, `truncated` +
+  `next_offset` continuation, absolute-path requirement, backup safety model).
+- Absolute paths required: relative paths to file/directory tools are rejected
+  with an actionable error instead of silently resolving against the server
+  process CWD (`~/...` forms keep working).
+- Recovery-oriented errors: missing-file and permission errors append a hint
+  (`verify the path (list_directory) or use get_overview`); invalid regex
+  errors name the offending pattern alongside the regex engine's message.
+
+### Docs and registry
+
+- `docs/examples.md` re-executed against the current API: examples updated to
+  the `changes=[{search, replace}]` edit API, real `read_content` signature,
+  dict-shaped results, and regex mode for alternation patterns; one change
+  per occurrence and byte-budget continuation are documented as they behave.
+- Official registry artifacts: `server.json` (schema 2025-12-11), the
+  `mcp-name` ownership marker in `README.md`, ready-to-paste directory
+  listings (`docs/3rd-party/listings.md`), and an owner release checklist
+  (`docs/owner-release-steps.md`).
+
 ## 0.5.0
 
 ### Languages

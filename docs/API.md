@@ -668,13 +668,13 @@ Binary files return `encoding: null`, `is_binary: true` with a `binary_hint`, an
 On failure, tools raise MCP tool errors (responses with `isError=true`). The error message describes what went wrong and includes an actionable `Suggestion:` line (added by the shared tool error handler):
 
 ```text
-File access failed: Cannot access file /path/to/file.py: [Errno 2] No such file or directory
+File access failed: Cannot access file /path/to/file.py: [Errno 2] No such file or directory - verify the path (list_directory) or use get_overview
 
 Suggestion: Check file path and permissions
 ```
 
 **Common Error Types:**
-- **File Access**: File not found, permission denied, encoding issues
+- **File Access**: File not found (with a recovery hint), permission denied, relative path rejected (file and directory tools require absolute paths), encoding issues
 - **Search**: Invalid regex (regex+fuzzy input conflicts resolve automatically with a warning, not an error)
 - **Edit**: Pattern not found (with similar-match suggestions), write permission denied, backup failed, invalid change objects, failed batch (all-or-nothing: nothing is written)
 - **Tree-sitter**: Parsing failed, language not supported

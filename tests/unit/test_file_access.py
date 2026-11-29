@@ -173,16 +173,14 @@ class TestFileAccess:
         normalized = normalize_path(abs_path)
         assert normalized == abs_path
 
-        # Test relative path normalization
+        # Relative paths are rejected loudly instead of resolving against CWD
         rel_path = "file.txt"
-        normalized = normalize_path(rel_path)
-        assert normalized.endswith("file.txt")
-        if os.name == "nt":  # Windows
-            assert len(normalized) > len(
-                rel_path
-            )  # Should be absolute (has drive letter)
-        else:  # Unix-like
-            assert normalized.startswith("/")  # Should be absolute
+        try:
+            normalize_path(rel_path)
+            raise AssertionError("Should have raised FileAccessError")
+        except FileAccessError as e:
+            assert "not absolute" in str(e)
+            assert "list_directory" in str(e)
 
         # Test home directory expansion
         home_path = "~/file.txt"

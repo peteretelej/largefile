@@ -1,11 +1,14 @@
 """MCP server integration test.
 
-Tests covering FastMCP server setup, tool registration, schemas, and annotations.
+Tests covering FastMCP server setup, tool registration, schemas, annotations,
+and the initialize handshake.
 """
+
+import asyncio
 
 from mcp.server.fastmcp import FastMCP
 
-from src.server import mcp
+from src.server import INSTRUCTIONS, mcp
 
 EXPECTED_TOOLS = {
     "get_overview",
@@ -75,3 +78,17 @@ class TestMCPServer:
             assert tool.annotations.destructiveHint is True, (
                 f"{name} should have destructiveHint=True"
             )
+
+    def test_instructions_in_initialize_result(self):
+        """A real initialize handshake carries the server instructions."""
+        from mcp.shared.memory import create_connected_server_and_client_session
+
+        async def handshake():
+            async with create_connected_server_and_client_session(mcp) as session:
+                return await session.initialize()
+
+        result = asyncio.run(handshake())
+        assert result.instructions == INSTRUCTIONS, (
+            "instructions silently dropped from the initialize result"
+        )
+        assert "absolute paths" in result.instructions

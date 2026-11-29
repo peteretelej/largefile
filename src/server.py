@@ -18,7 +18,21 @@ logging.basicConfig(
 )
 logging.getLogger().setLevel(getattr(logging, config.log_level, logging.WARNING))
 
-mcp = FastMCP("largefile")
+# Shown to agents at initialize time (initialize result instructions field);
+# carries only what tool descriptions do not already say per tool.
+INSTRUCTIONS = (
+    "Largefile helps AI assistants work with files too large for their context "
+    "windows: code, logs, and data files. Start with get_overview, then "
+    "search_content to locate, read_content to examine (tail/head for logs), "
+    "and edit_content with preview=true to dry-run before applying; "
+    "revert_edit restores the automatic backup every edit creates. "
+    "Budgeted responses carry truncated (and next_offset where a read can "
+    "resume): continue from next_offset instead of re-reading. "
+    "File and directory tools require absolute paths; every applied edit "
+    "auto-creates a backup (backup_created)."
+)
+
+mcp = FastMCP("largefile", instructions=INSTRUCTIONS)
 
 
 @mcp.tool(

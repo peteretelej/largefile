@@ -2,6 +2,8 @@
 
 Real-world usage examples showing how AI assistants work with the Largefile MCP Server.
 
+Tool results are JSON objects (dicts in Python): match lists live under `results`, and per-match fields like `line_number` and `match` are accessed by key. Every example below was executed against this API.
+
 ## Code Analysis Examples
 
 ### Analyzing Large Python Files
@@ -16,18 +18,20 @@ Real-world usage examples showing how AI assistants work with the Largefile MCP 
 ```python
 # AI gets file structure
 overview = get_overview("/path/to/django-models.py")
-# Returns: 2,847 lines, 15 classes, semantic outline with Tree-sitter
+# Returns: line_count, file_size, semantic outline via Tree-sitter
 
 # AI searches for all class definitions
 classes = search_content("/path/to/django-models.py", "class ", max_results=20)
-# Returns: Model classes with line numbers and context
+# Returns: matches with line numbers and context under classes["results"]
 
-# AI examines specific class implementation
-model_code = read_content("/path/to/django-models.py", "class User", mode="semantic")
-# Returns: Complete class definition with all methods
+# AI examines the first class implementation at its line
+model_code = read_content(
+    "/path/to/django-models.py", classes["results"][0]["line_number"], mode="semantic"
+)
+# Returns: the class definition with all methods
 
-# AI looks for potential issues
-todos = search_content("/path/to/django-models.py", "TODO|FIXME", fuzzy=True)
+# AI looks for potential issues (alternations are regex, not fuzzy text)
+todos = search_content("/path/to/django-models.py", "TODO|FIXME", regex=True)
 long_methods = search_content("/path/to/django-models.py", "def ", max_results=50)
 # Check each method length using read_content
 ```
@@ -47,10 +51,10 @@ exports = search_content(
 )
 
 # AI reads each exported function
-for export in exports:
-    if "function" in export.match.lower():
+for export in exports["results"]:
+    if "function" in export["match"].lower():
         func_code = read_content(
-            "/path/to/vscode-extension.ts", export.line_number, mode="semantic"
+            "/path/to/vscode-extension.ts", export["line_number"], mode="semantic"
         )
         # Shows complete function with types and documentation
 ```
@@ -61,19 +65,21 @@ for export in exports:
 
 **AI Assistant workflow:**
 ```python
-# AI searches for Go structs
-structs = search_content("/path/to/docker-daemon.go", "type.*struct", max_results=20)
+# AI searches for Go structs (pattern syntax needs regex mode)
+structs = search_content(
+    "/path/to/docker-daemon.go", "type.*struct", regex=True, max_results=20
+)
 
 # AI finds methods for each struct
-for struct in structs:
-    struct_name = struct.match.split()[1]  # Extract struct name
+for struct in structs["results"]:
+    struct_name = struct["match"].split()[1]  # Extract struct name
     methods = search_content(
-        "/path/to/docker-daemon.go", f"func.*{struct_name}", fuzzy=True
+        "/path/to/docker-daemon.go", f"func.*{struct_name}", regex=True
     )
 
     # AI reads complete struct definition
     struct_def = read_content(
-        "/path/to/docker-daemon.go", struct.line_number, mode="semantic"
+        "/path/to/docker-daemon.go", struct["line_number"], mode="semantic"
     )
 ```
 
@@ -91,13 +97,12 @@ install_sections = search_content(
 )
 
 # AI reads the installation section
-install_content = read_content("/path/to/readme.md", "## Installation", mode="semantic")
+install_content = read_content("/path/to/readme.md", 5, limit=20, mode="lines")
 
-# AI replaces pip with uv
+# AI replaces pip with uv (one change replaces the first match)
 edit_result = edit_content(
     "/path/to/readme.md",
-    search_text="pip install anthropic",
-    replace_text="uv add anthropic",
+    changes=[{"search": "pip install anthropic", "replace": "uv add anthropic"}],
     preview=True,
 )
 ```
@@ -121,10 +126,8 @@ auth_examples = search_content(
     "/path/to/api-docs.md", "auth", fuzzy=True, context_lines=5
 )
 
-# AI reads complete authentication section
-auth_section = read_content(
-    "/path/to/api-docs.md", "## Authentication", mode="semantic"
-)
+# AI reads the authentication section around its heading line
+auth_section = read_content("/path/to/api-docs.md", 10, limit=30, mode="lines")
 ```
 
 ### Updating Documentation
@@ -133,15 +136,29 @@ auth_section = read_content(
 
 **AI Assistant workflow:**
 ```python
-# AI finds all version references
-versions = search_content("/path/to/docs.md", "v1.0", fuzzy=False, max_results=100)
+# AI counts the occurrences first
+count = search_content("/path/to/docs.md", "v1.0", fuzzy=False, count_only=True)[
+    "count"
+]
 
-# AI previews all changes first
-preview = edit_content("/path/to/docs.md", "v1.0", "v2.0", preview=True)
-print(f"Will update {preview.changes_made} occurrences")
+# AI previews one change (a change replaces the first match only)
+preview = edit_content(
+    "/path/to/docs.md",
+    changes=[{"search": "v1.0", "replace": "v2.0"}],
+    preview=True,
+)
+print(f"Preview shows {preview['changes_applied']} change applied")
 
-# AI applies changes with backup
-result = edit_content("/path/to/docs.md", "v1.0", "v2.0", preview=False)
+# AI applies one occurrence per call until all are replaced
+# (identical changes in one call overlap-fail by design)
+applied = 0
+while applied < count:
+    result = edit_content(
+        "/path/to/docs.md",
+        changes=[{"search": "v1.0", "replace": "v2.0"}],
+        preview=False,
+    )
+    applied += result["changes_applied"]
 ```
 
 ## Debugging and Maintenance Examples
@@ -154,20 +171,23 @@ result = edit_content("/path/to/docs.md", "v1.0", "v2.0", preview=False)
 ```python
 # AI gets log file overview
 overview = get_overview("/path/to/production.log")
-# Returns: 150,000 lines, 2.1GB file size
+# Returns: line_count (150,000), file_size (2.1GB)
 
 # AI reads last 2000 lines efficiently using tail mode
-recent = read_content("/path/to/production.log", 2000, mode="tail")
+recent = read_content("/path/to/production.log", limit=2000, mode="tail")
 # No need to know total line count - just get the end of the file
 
 # AI searches for critical errors in recent entries
+# (CRITICAL|ERROR alternation is regex mode)
 errors = search_content(
-    "/path/to/production.log", "CRITICAL|ERROR", fuzzy=True, max_results=10
+    "/path/to/production.log", "CRITICAL|ERROR", regex=True, max_results=10
 )
 
 # AI examines context around each error
-for error in errors:
-    context = read_content("/path/to/production.log", error.line_number, mode="lines")
+for error in errors["results"]:
+    context = read_content(
+        "/path/to/production.log", error["line_number"], mode="lines"
+    )
     # Shows surrounding log entries for debugging
 ```
 
@@ -182,12 +202,12 @@ overview = get_overview("/path/to/app.conf")
 
 # AI searches for performance-related settings
 perf_settings = search_content(
-    "/path/to/app.conf", "timeout|cache|pool|thread", fuzzy=True
+    "/path/to/app.conf", "timeout|cache|pool|thread", regex=True
 )
 
 # AI examines each setting's context
-for setting in perf_settings:
-    section = read_content("/path/to/app.conf", setting.line_number, mode="semantic")
+for setting in perf_settings["results"]:
+    section = read_content("/path/to/app.conf", setting["line_number"], mode="semantic")
     # Shows complete configuration section
 ```
 
@@ -204,22 +224,20 @@ usages = search_content(
     "/path/to/codebase.py", "process_data", fuzzy=False, max_results=50
 )
 
-# AI previews the changes
+# AI previews the change (one change = one occurrence, fuzzy-safe)
 preview = edit_content(
     "/path/to/codebase.py",
-    search_text="process_data",
-    replace_text="transform_data",
+    changes=[{"search": "process_data", "replace": "transform_data"}],
     preview=True,
 )
 
-# AI applies changes after confirmation
+# AI applies the change; repeat per remaining occurrence
 result = edit_content(
     "/path/to/codebase.py",
-    search_text="process_data",
-    replace_text="transform_data",
+    changes=[{"search": "process_data", "replace": "transform_data"}],
     preview=False,
 )
-# Creates automatic backup before changes
+# Creates automatic backup before changes (result["backup_created"])
 ```
 
 ### Code Modernization
@@ -230,20 +248,21 @@ result = edit_content(
 ```python
 # AI finds old-style formatting
 old_format = search_content(
-    "/path/to/legacy.py", "%s|%d|.format", fuzzy=True, max_results=50
+    "/path/to/legacy.py", "%s|%d|\\.format", regex=True, max_results=50
 )
 
 # AI examines each case and updates appropriately
-for match in old_format:
-    context = read_content("/path/to/legacy.py", match.line_number, mode="lines")
+for match in old_format["results"]:
+    context = read_content("/path/to/legacy.py", match["line_number"], mode="lines")
 
     # AI identifies specific pattern and updates
-    if ".format(" in context:
+    if ".format(" in context["content"]:
         # Update .format() to f-string
         edit_result = edit_content(
             "/path/to/legacy.py",
-            search_text=match.match,
-            replace_text="f'...'",  # AI generates appropriate f-string
+            changes=[
+                {"search": match["match"], "replace": "f'...'"}
+            ],  # AI generates appropriate f-string
             preview=True,
         )
 ```
@@ -255,20 +274,21 @@ for match in old_format:
 **AI Assistant workflow:**
 ```python
 # AI searches for deprecated patterns
-deprecated = search_content("/path/to/code.py", "deprecated|@deprecated", fuzzy=True)
+deprecated = search_content("/path/to/code.py", "deprecated|@deprecated", regex=True)
 
 # AI also searches for specific deprecated functions
-old_funcs = search_content("/path/to/code.py", "old_api_call|legacy_method", fuzzy=True)
+old_funcs = search_content("/path/to/code.py", "old_api_call|legacy_method", regex=True)
 
 # AI removes or updates each deprecated usage
-for dep in deprecated:
-    func_context = read_content("/path/to/code.py", dep.line_number, mode="semantic")
+for dep in deprecated["results"]:
+    func_context = read_content("/path/to/code.py", dep["line_number"], mode="semantic")
 
     # AI determines replacement and applies
     edit_result = edit_content(
         "/path/to/code.py",
-        search_text=dep.match,
-        replace_text="new_api_call",  # AI determines correct replacement
+        changes=[
+            {"search": dep["match"], "replace": "new_api_call"}
+        ],  # AI determines correct replacement
         preview=True,
     )
 ```
@@ -284,17 +304,19 @@ for dep in deprecated:
 # AI gets file overview
 overview = get_overview("/path/to/large_data.csv")
 
-# AI examines header structure
-header = read_content("/path/to/large_data.csv", 1, mode="lines")
+# AI examines the header row
+header = read_content("/path/to/large_data.csv", 1, limit=1, mode="lines")
 
 # AI searches for potential data issues
-empty_fields = search_content("/path/to/large_data.csv", ",,|, ,", max_results=20)
+empty_fields = search_content(
+    "/path/to/large_data.csv", ",,|, ,", regex=True, max_results=20
+)
 invalid_dates = search_content(
-    "/path/to/large_data.csv", "[0-9]{2}/[0-9]{2}/[0-9]{2}", fuzzy=True
+    "/path/to/large_data.csv", "[0-9]{2}/[0-9]{2}/[0-9]{2}", regex=True
 )
 
 # AI samples different sections of the file
-middle_line = overview.line_count // 2
+middle_line = overview["line_count"] // 2
 sample_data = read_content("/path/to/large_data.csv", middle_line, mode="lines")
 ```
 
@@ -309,14 +331,14 @@ overview = get_overview("/path/to/LICENSES.md")
 
 # AI searches for common license patterns
 licenses = search_content(
-    "/path/to/LICENSES.md", "MIT|Apache|GPL|BSD|ISC", fuzzy=True, max_results=50
+    "/path/to/LICENSES.md", "MIT|Apache|GPL|BSD|ISC", regex=True, max_results=50
 )
 
 # AI reads each license section
 license_types = set()
-for license_match in licenses:
+for license_match in licenses["results"]:
     license_section = read_content(
-        "/path/to/LICENSES.md", license_match.line_number, mode="semantic"
+        "/path/to/LICENSES.md", license_match["line_number"], mode="semantic"
     )
     # AI extracts license type from context
 ```
@@ -339,8 +361,8 @@ for file_path in project_files:
 
     # AI examines usage context
     usages = []
-    for imp in imports:
-        usage_context = read_content(file_path, imp.line_number, mode="semantic")
+    for imp in imports["results"]:
+        usage_context = read_content(file_path, imp["line_number"], mode="semantic")
         usages.append(usage_context)
 
     all_imports[file_path] = usages
@@ -360,16 +382,16 @@ huge_file = "/path/to/very_large_file.log"  # 2GB log file
 # Overview works efficiently regardless of size
 overview = get_overview(huge_file)
 print(
-    f"Huge file: {overview.line_count:,} lines ({overview.file_size / 1024 / 1024 / 1024:.2f} GB)"
+    f"Huge file: {overview['line_count']:,} lines ({overview['file_size'] / 1024 / 1024 / 1024:.2f} GB)"
 )
 
 # Search uses streaming for large files
 recent_errors = search_content(huge_file, "ERROR", max_results=10)
 
 # Reading specific sections is fast
-if recent_errors:
-    latest_error = recent_errors[0]
-    context = read_content(huge_file, latest_error.line_number, mode="lines")
+if recent_errors["results"]:
+    latest_error = recent_errors["results"][0]
+    context = read_content(huge_file, latest_error["line_number"], mode="lines")
 ```
 
 ### Memory-Efficient Processing
@@ -396,10 +418,10 @@ overview = get_overview(large_file)
 
 # AI searches for specific data patterns
 data_sections = search_content(
-    large_file, "^[0-9]{4}-", max_results=10
+    large_file, "^[0-9]{4}-", regex=True, max_results=10
 )  # Date patterns
-for section in data_sections:
-    section_data = read_content(large_file, section.line_number, mode="lines")
+for section in data_sections["results"]:
+    section_data = read_content(large_file, section["line_number"], mode="lines")
     # Process each section individually
 ```
 
@@ -443,30 +465,38 @@ for r in result["results"]:
 
 **AI Assistant workflow:**
 ```python
-# AI attempts edit with typo
+# AI attempts an exact-only edit with the typo (fuzzy disabled for this change,
+# otherwise the fuzzy matcher would fix the typo silently)
 result = edit_content(
     "/path/to/code.py",
-    search_text="def proces_data(",  # Typo!
-    replace_text="def transform_data(",
+    changes=[
+        {"search": "def proces_data(", "replace": "def transform_data(", "fuzzy": False}
+    ],
     preview=True,
 )
 
-# Result includes helpful suggestions
-if not result["success"]:
-    print(f"Search failed for: {result['search_attempted']}")
-    print(f"Suggestion: {result['suggestion']}")
+# The failed change carries helpful suggestions
+r = result["results"][0]
+if not r["success"]:
+    print(f"Change {r['index']} failed: {r['error']}")
 
     # Similar matches help identify the correct pattern
-    for match in result["similar_matches"]:
+    for match in r["similar_matches"]:
         print(
             f"  Line {match['line']}: {match['content']} (similarity: {match['similarity']:.0%})"
         )
 
     # Output:
-    # Search failed for: def proces_data(
-    # Suggestion: Did you mean 'def process_data(' on line 42?
-    #   Line 42: def process_data( (similarity: 93%)
-    #   Line 156: def process_data_batch( (similarity: 85%)
+    # Change 0 failed: Pattern not found
+    #   Line 1: def process_data(x): (similarity: 89%)
+    #   Line 5: def process_data_batch(xs): (similarity: 74%)
+
+# AI corrects the search text and retries
+result = edit_content(
+    "/path/to/code.py",
+    changes=[{"search": "def process_data(", "replace": "def transform_data("}],
+    preview=True,
+)
 ```
 
 ### Reverting Bad Edits
@@ -501,9 +531,9 @@ result = revert_edit("/path/to/code.py", backup_id="20240115_100000")
 # Just read directly from the end
 
 # Get last 500 lines efficiently
-recent = read_content("/path/to/huge.log", 500, mode="tail")
+recent = read_content("/path/to/huge.log", limit=500, mode="tail")
 print(
-    f"Read {recent['lines_read']} lines from file with {recent['total_lines']} total lines"
+    f"Read {recent['lines_returned']} lines from file with {recent['total_lines']} total lines"
 )
 
 # Now search within those recent lines
@@ -513,8 +543,11 @@ if "ERROR" in recent["content"]:
 
 # Tail mode works with any file size - uses memory-efficient deque
 giant_log = "/path/to/10gb_production.log"
-last_1000 = read_content(giant_log, 1000, mode="tail")
-# Returns quickly without loading entire file
+last_chunk = read_content(giant_log, limit=1000, mode="tail")
+# Responses are capped by the byte budget: when truncated is true, continue
+# from next_offset instead of re-reading
+if last_chunk.get("truncated"):
+    more = read_content(giant_log, offset=last_chunk["next_offset"], limit=1000)
 ```
 
 ### Combined Workflow - Refactor with Safety Net
@@ -525,28 +558,31 @@ last_1000 = read_content(giant_log, 1000, mode="tail")
 ```python
 # Step 1: Find all occurrences
 usages = search_content("/path/to/app.py", "UserManager", fuzzy=False, max_results=50)
-print(f"Found {len(usages['results'])} occurrences")
+print(f"Found {len(usages['results'])} lines with occurrences")
 
-# Step 2: Preview batch changes
+# Step 2: Preview batch changes (one non-overlapping change per line)
+changes = [
+    {"search": "class UserManager", "replace": "class UserService"},
+    {
+        "search": "def create(u: UserManager) -> UserManager:",
+        "replace": "def create(u: UserService) -> UserService:",
+    },
+    {"search": "mgr = UserManager()", "replace": "mgr = UserService()"},
+]
 result = edit_content(
     "/path/to/app.py",
-    changes=[
-        {"search": "class UserManager", "replace": "class UserService"},
-        {"search": "UserManager(", "replace": "UserService("},
-        {"search": ": UserManager", "replace": ": UserService"},  # Type hints
-        {"search": "-> UserManager", "replace": "-> UserService"},  # Return types
-    ],
+    changes=changes,
     preview=True,
 )
 
 # Step 3: Review preview
 print(result["preview"])
 
-# Step 4: Apply if looks good
+# Step 4: Apply if it looks good
 if input("Apply changes? (y/n): ") == "y":
     result = edit_content(
         "/path/to/app.py",
-        changes=[...],  # Same changes
+        changes=changes,
         preview=False,
     )
     print(f"Backup created: {result['backup_created']}")
@@ -568,25 +604,28 @@ if input("Apply changes? (y/n): ") == "y":
 
 ```python
 # Step 1: Get diff overview to identify changed files and line ranges
+# (list_chunks is a diffchunk MCP tool)
 chunks = list_chunks("/path/to/diff.patch")
-# file_details shows: src/auth.py has changes at lines 10-15, 45-52
+# file_details shows: src/auth.py has changes at lines 9-19, 45-52
 
 # Step 2: Get diff-aware overview
 overview = get_overview(
-    "/path/to/src/auth.py", changed_lines=[[10, 15, "added"], [45, 52, "modified"]]
+    "/path/to/src/auth.py", changed_lines=[[9, 19, "added"], [45, 52, "modified"]]
 )
 # Response includes:
 # {
 #   "changed_symbols": 2,
 #   "outline": [
-#     {"name": "validate_token", "type": "function", "line_number": 42,
-#      "end_line": 68, "changes": "modified"},
-#     {"name": "create_session", "type": "function", "line_number": 8,
-#      "end_line": 20, "changes": "added"},
-#     {"name": "logout", "type": "function", "line_number": 70,
-#      "end_line": 85, "changes": null}
+#     {"name": "def validate_token(token: str) -> bool:", "type": "function",
+#      "line_number": 9, "end_line": 19, "line_count": 11, "changes": "added"},
+#     {"name": "def create_session(user_id: int) -> dict:", "type": "function",
+#      "line_number": 45, "end_line": 52, "line_count": 8, "changes": "modified"},
+#     {"name": "def logout(session_id: str) -> None:", "type": "function",
+#      "line_number": 60, "end_line": 61, "line_count": 2, "changes": null}
 #   ]
 # }
+# "added" requires the range to fully cover the symbol; partial overlap
+# classifies as "modified"
 
 # Step 3: Focus review on changed functions
 changed = [s for s in overview["outline"] if s["changes"]]

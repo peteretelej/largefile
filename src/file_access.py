@@ -102,8 +102,18 @@ def _chardet_encoding(sample: bytes) -> str | None:
 
 
 def normalize_path(file_path: str) -> str:
-    """Convert to absolute canonical path with home directory expansion."""
+    """Convert to absolute canonical path with home directory expansion.
+
+    Relative paths are rejected loudly: they would otherwise silently
+    resolve against the server process CWD, a classic agent first-call
+    failure. Runs after expanduser so valid ~/... forms stay valid.
+    """
     expanded = os.path.expanduser(file_path)
+    if not os.path.isabs(expanded):
+        raise FileAccessError(
+            f"path '{file_path}' is not absolute - pass an absolute path "
+            f"(find files with list_directory)"
+        )
     return os.path.abspath(expanded)
 
 
@@ -363,7 +373,10 @@ def get_file_info(file_path: str) -> dict:
             "strategy": choose_file_strategy(stat.st_size),
         }
     except (FileNotFoundError, PermissionError, OSError) as e:
-        raise FileAccessError(f"Cannot access file {file_path}: {e}") from e
+        raise FileAccessError(
+            f"Cannot access file {file_path}: {e} - verify the path "
+            f"(list_directory) or use get_overview"
+        ) from e
 
 
 def _normalize_newlines(text: str) -> str:
@@ -504,7 +517,10 @@ def _read_file_memory(
         with open(file_path, "rb") as f:
             data = f.read()
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
-        raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
+        raise FileAccessError(
+            f"Cannot read file {file_path}: {e} - verify the path "
+            f"(list_directory) or use get_overview"
+        ) from e
     return _decode_bytes(data, _decoding_candidates(file_path), fold_newlines)
 
 
@@ -517,7 +533,10 @@ def _read_file_mmap(
             with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
                 data = mm.read()
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
-        raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
+        raise FileAccessError(
+            f"Cannot read file {file_path}: {e} - verify the path "
+            f"(list_directory) or use get_overview"
+        ) from e
     except OSError:
         # Fall back to regular reading if mmap fails
         return _read_file_memory(file_path, fold_newlines)
@@ -537,7 +556,10 @@ def _read_file_streaming(
                     break
                 chunks.append(chunk)
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
-        raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
+        raise FileAccessError(
+            f"Cannot read file {file_path}: {e} - verify the path "
+            f"(list_directory) or use get_overview"
+        ) from e
     return _decode_bytes(
         b"".join(chunks), _decoding_candidates(file_path), fold_newlines
     )
@@ -606,7 +628,10 @@ def read_tail(file_path: str, num_lines: int) -> dict:
     try:
         result, warning = _read_text_with_fallback(canonical_path, read_with, file_path)
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
-        raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
+        raise FileAccessError(
+            f"Cannot read file {file_path}: {e} - verify the path "
+            f"(list_directory) or use get_overview"
+        ) from e
 
     result.update(_encoding_warning_field(warning))
     return result
@@ -668,7 +693,10 @@ def read_head(file_path: str, num_lines: int) -> dict:
     try:
         result, warning = _read_text_with_fallback(canonical_path, read_with, file_path)
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
-        raise FileAccessError(f"Cannot read file {file_path}: {e}") from e
+        raise FileAccessError(
+            f"Cannot read file {file_path}: {e} - verify the path "
+            f"(list_directory) or use get_overview"
+        ) from e
 
     result.update(_encoding_warning_field(warning))
     return result
