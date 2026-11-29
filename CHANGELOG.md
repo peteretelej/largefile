@@ -10,6 +10,14 @@ Notable changes to the Largefile MCP Server are documented here. For versions
 - Semantic code navigation (outlines, semantic context, and `read_enclosing`) extended to C# (`.cs`), PowerShell (`.ps1`/`.psm1`), Bash (`.sh`/`.bash`), C/C++ (`.c`/`.h`, `.cpp`/`.cc`/`.cxx`/`.hpp`/`.hh`/`.hxx`), Ruby (`.rb`), PHP (`.php`), and Kotlin (`.kt`/`.kts`) via Tree-sitter. Bodyless C/C++ `struct`/`enum`/`class` type references are excluded from outlines and enclosing lookups; keyword-token node entries (`struct`, `impl`) that matched non-definitions were removed from `DEFINITION_NODE_TYPES` (Rust keeps its real `struct_item`/`impl_item` entries). Kotlin interfaces and PHP traits are outlined under their native kinds.
 - JavaScript/TypeScript class methods now appear in outlines and semantic context with their names (`method_definition` name extraction accepted only `identifier`, but the grammars use `property_identifier`); outline, semantic context, and `read_enclosing` labels now agree for JS/TS methods.
 
+### Name extraction fixes
+
+- Definition names now come from the grammar's `name` field first, with the child-order scan kept as a fallback. This fixes labels that picked up the wrong identifier: C#/Java method outlines showed the return type instead of the method name (`public User Load()` outlined as `User()`), C# properties showed the property type (`property User`), and Ruby qualified names (`class A::B`, `module M::N`) and Ruby setter/operator methods (`def value=`, `def []`) were missing from outlines entirely.
+- Ruby singleton methods keep their receiver: `def worker.run` no longer labels as `def self.worker`.
+- Anonymous keyword tokens (node type `class`/`module`/`impl`) can no longer pass as definitions: `read_enclosing` on a Ruby or C# class declaration line now returns the whole class, not a one-line keyword, and Rust outlines no longer emit phantom `impl block` entries from keyword tokens.
+- Kotlin member properties (`val created: Int = 0`) appear in outlines and enclosing lookups; function-local `val`/`var` declarations stay out and no longer hijack `read_enclosing` (it returns the enclosing function instead).
+- C/C++ `typedef` blocks are outlined (`typedef Point`, including anonymous typedef'd structs), and header files list function prototypes in outlines (`count()`); function-pointer variables are excluded from both.
+
 ## 0.4.0
 
 ### Search and Read

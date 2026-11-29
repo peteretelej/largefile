@@ -6,10 +6,12 @@ the parse_failed honesty rule for syntax-errored files.
 """
 
 from pathlib import Path
+from unittest.mock import MagicMock
 
 from src.tools import get_overview
 from src.tree_parser import (
     SUPPORTED_LANGUAGES,
+    extract_node_name,
     extract_semantic_context,
     find_enclosing_definition,
     generate_outline,
@@ -636,3 +638,236 @@ class TestJsMethodDefinitionConsistency:
         enclosing = find_enclosing_definition(str(self.FIXTURE), content, 12)
         assert enclosing is not None
         assert "on()" in enclosing[3]
+
+
+class TestNameFieldExtraction:
+    """Definition names come from the grammar's ``name`` field first.
+
+    Regression: child-order scans picked up leading type identifiers
+    (C# ``public User Load()`` outlined as ``User()``) and missed names
+    the grammars model as non-identifier nodes (Ruby setters, operators,
+    scope-qualified classes, singleton receivers).
+    """
+
+    def test_csharp_method_uses_declared_name(self):
+        content = (
+            "public class Repo {\n"
+            "    public User Load(int id) {\n"
+            "        return null;\n"
+            "    }\n"
+            "}\n"
+        )
+        items, status = generate_outline("repo.cs", content)
+        assert status == "semantic"
+        names = [item.name for item in items]
+        assert "  Load()" in names
+        assert "  User()" not in names
+
+    def test_csharp_property_uses_declared_name(self):
+        content = "public class Repo {\n    public User Current { get; }\n}\n"
+        items, _ = generate_outline("repo.cs", content)
+        names = [item.name for item in items]
+        assert "property Current" in names
+        assert "property User" not in names
+
+    def test_java_method_uses_declared_name(self):
+        content = (
+            "public class Repo {\n"
+            "    public User load() {\n"
+            "        return null;\n"
+            "    }\n"
+            "}\n"
+        )
+        items, _ = generate_outline("repo.java", content)
+        names = [item.name for item in items]
+        assert "  load()" in names
+        assert "  User()" not in names
+
+    def test_ruby_setter_and_operator_methods_in_outline(self):
+        content = (
+            "class C\n"
+            "  def value=(x)\n"
+            "    @v = x\n"
+            "  end\n"
+            "\n"
+            "  def [](i)\n"
+            "    @v[i]\n"
+            "  end\n"
+            "end\n"
+        )
+        items, status = generate_outline("c.rb", content)
+        assert status == "semantic"
+        names = [item.name for item in items]
+        assert "def value=" in names
+        assert "def []" in names
+
+    def test_ruby_singleton_receiver_preserved_in_outline(self):
+        content = (
+            "class C\n"
+            "  def worker.run\n"
+            "    1\n"
+            "  end\n"
+            "\n"
+            "  def self.other\n"
+            "    2\n"
+            "  end\n"
+            "end\n"
+        )
+        items, _ = generate_outline("c.rb", content)
+        names = [item.name for item in items]
+        assert "def worker.run" in names
+        assert "def self.other" in names
+        assert "def self.worker" not in names
+
+    def test_ruby_singleton_labels_agree_across_paths(self):
+        content = "class C\n  def worker.run\n    1\n  end\nend\n"
+        enclosing = find_enclosing_definition("c.rb", content, 2)
+        assert enclosing is not None
+        assert enclosing[3] == "def worker.run"
+
+    def test_ruby_qualified_names_in_outline(self):
+        content = "class A::B\n  def m\n  end\nend\n\nmodule M::N\n  X = 1\nend\n"
+        items, status = generate_outline("q.rb", content)
+        assert status == "semantic"
+        names = [item.name for item in items]
+        assert "class A::B" in names
+        assert "module M::N" in names
+
+    def test_ruby_qualified_enclosing_label(self):
+        content = "class A::B\n  def m\n  end\nend\n"
+        enclosing = find_enclosing_definition("q.rb", content, 2)
+        assert enclosing is not None
+        assert enclosing[3] == "def m"
+        outer = find_enclosing_definition("q.rb", content, 2, depth=2)
+        assert outer is not None
+        assert outer[3] == "class A::B"
+
+    def test_ruby_class_decl_line_enclosing_returns_full_class(self):
+        content = "class Outer\n  def m\n    1\n  end\nend\n"
+        enclosing = find_enclosing_definition("outer.rb", content, 1)
+        assert enclosing is not None
+        assert enclosing[3] == "class Outer"
+        assert (enclosing[1], enclosing[2]) == (1, 5)
+
+    def test_ruby_module_decl_line_enclosing_returns_full_module(self):
+        content = "module Outer\n  def m\n  end\nend\n"
+        enclosing = find_enclosing_definition("outer.rb", content, 1)
+        assert enclosing is not None
+        assert enclosing[3] == "module Outer"
+        assert (enclosing[1], enclosing[2]) == (1, 4)
+
+    def test_csharp_class_decl_line_enclosing_returns_full_class(self):
+        content = "class Outer {\n    public void M() {\n    }\n}\n"
+        enclosing = find_enclosing_definition("outer.cs", content, 1)
+        assert enclosing is not None
+        assert enclosing[3] == "class Outer"
+        assert (enclosing[1], enclosing[2]) == (1, 4)
+
+    def test_field_name_decode_error_returns_none(self):
+        node = MagicMock()
+        field = MagicMock()
+        field.text.decode.side_effect = UnicodeDecodeError("utf-8", b"", 0, 1, "err")
+        node.child_by_field_name.return_value = field
+        assert extract_node_name(node, "identifier") is None
+
+    def test_rust_outline_has_no_phantom_impl_from_keyword(self):
+        content = (
+            "struct Point {\n"
+            "    x: i32,\n"
+            "}\n"
+            "\n"
+            "impl Point {\n"
+            "    fn new() -> Point {\n"
+            "        Point { x: 0 }\n"
+            "    }\n"
+            "}\n"
+        )
+        items, status = generate_outline("point.rs", content)
+        assert status == "semantic"
+        names = [item.name for item in items]
+        assert names.count("impl block") == 1
+
+
+class TestDefinitionEligibility:
+    """Which nodes count as definitions: Kotlin member properties, local
+    vals, C/C++ typedefs, and header prototypes."""
+
+    KOTLIN_MEMBERS = (
+        "class Shape {\n"
+        "    val created: Int = 0\n"
+        "    fun area(): Int {\n"
+        "        val local = 5\n"
+        "        return local\n"
+        "    }\n"
+        "}\n"
+    )
+
+    def test_kotlin_member_property_in_outline(self):
+        items, status = generate_outline("shape.kt", self.KOTLIN_MEMBERS)
+        assert status == "semantic"
+        names = [item.name for item in items]
+        assert "property created" in names
+        assert "property local" not in names
+
+    def test_kotlin_interface_member_property_in_outline(self):
+        content = "interface S {\n    val count: Int\n    fun area(): Int\n}\n"
+        items, _ = generate_outline("s.kt", content)
+        assert "property count" in [item.name for item in items]
+
+    def test_kotlin_member_property_enclosing_label(self):
+        content = "class Shape {\n    val created: Int = 0\n}\n"
+        enclosing = find_enclosing_definition("shape.kt", content, 2)
+        assert enclosing is not None
+        assert enclosing[3] == "property created"
+        assert (enclosing[1], enclosing[2]) == (2, 2)
+
+    def test_kotlin_local_property_enclosing_returns_function(self):
+        enclosing = find_enclosing_definition("shape.kt", self.KOTLIN_MEMBERS, 4)
+        assert enclosing is not None
+        assert enclosing[3] == "fun area()"
+        assert (enclosing[1], enclosing[2]) == (3, 6)
+
+    def test_typedef_anonymous_struct_outlined(self):
+        content = "typedef struct {\n    int x;\n} Point;\n"
+        items, status = generate_outline("geom.c", content)
+        assert status == "semantic"
+        assert ("typedef Point", 1) in {(i.name, i.line_number) for i in items}
+
+    def test_typedef_names_outlined(self):
+        content = "typedef int StatusCode;\ntypedef char *Buffer;\n"
+        items, _ = generate_outline("types.h", content)
+        names = [item.name for item in items]
+        assert "typedef StatusCode" in names
+        assert "typedef Buffer" in names
+
+    def test_typedef_enclosing_label(self):
+        content = "typedef struct {\n    int x;\n} Point;\n"
+        enclosing = find_enclosing_definition("geom.c", content, 2, depth=2)
+        assert enclosing is not None
+        assert enclosing[3] == "typedef Point"
+
+    def test_c_prototypes_in_outline(self):
+        content = "int count(const char *text);\nvoid reset(void);\n"
+        items, status = generate_outline("api.h", content)
+        assert status == "semantic"
+        found = {(item.name, item.line_number) for item in items}
+        assert ("count()", 1) in found
+        assert ("reset()", 2) in found
+
+    def test_c_function_pointer_variable_excluded_from_outline(self):
+        content = "void (*cb)(int x);\n"
+        items, _ = generate_outline("api.h", content)
+        assert [item.name for item in items] == []
+
+    def test_c_function_pointer_typedef_excluded_from_outline(self):
+        content = "typedef void (*handler)(int x);\n"
+        items, _ = generate_outline("api.h", content)
+        assert [item.name for item in items] == []
+
+    def test_cpp_prototype_in_outline(self):
+        content = "namespace util {\n    int count(const char *text);\n}\n"
+        items, status = generate_outline("util.hpp", content)
+        assert status == "semantic"
+        names = [item.name for item in items]
+        assert "namespace util" in names
+        assert "count()" in names

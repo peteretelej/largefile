@@ -381,6 +381,7 @@ class TestJavaSupport:
         """get_node_context returns expected prefix for Java node types."""
         node = MagicMock()
         node.type = node_type
+        node.child_by_field_name.return_value = None
         child = MagicMock()
         child.type = "identifier"
         child.text = b"MyItem"
@@ -418,6 +419,7 @@ class TestJavaSupport:
         """create_outline_item_from_node returns OutlineItem for Java node types."""
         node = MagicMock()
         node.type = node_type
+        node.child_by_field_name.return_value = None
         node.start_point = (10, 0)
         node.end_point = (20, 1)
         child = MagicMock()
@@ -435,6 +437,7 @@ class TestJavaSupport:
     def test_extract_node_name_decode_error(self):
         """extract_node_name returns None when text.decode raises."""
         node = MagicMock()
+        node.child_by_field_name.return_value = None
         child = MagicMock()
         child.type = "identifier"
         child.text.decode.side_effect = UnicodeDecodeError("utf-8", b"", 0, 1, "err")
@@ -446,6 +449,7 @@ class TestJavaSupport:
     def test_extract_node_name_attribute_error(self):
         """extract_node_name returns None when child has no text attribute."""
         node = MagicMock()
+        node.child_by_field_name.return_value = None
         child = MagicMock()
         child.type = "identifier"
         child.text.decode.side_effect = AttributeError("no text")
@@ -457,6 +461,7 @@ class TestJavaSupport:
     def test_extract_node_name_tuple_types(self):
         """extract_node_name accepts a tuple of allowed types."""
         node = MagicMock()
+        node.child_by_field_name.return_value = None
         child = MagicMock()
         child.type = "type_identifier"
         child.text = b"MyInterface"
