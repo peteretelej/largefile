@@ -95,6 +95,9 @@ class TestFindFilesOrdering:
     def test_name_tie_break_for_equal_mtime(self, tmp_path: Path) -> None:
         for name in ["c.txt", "a.txt", "b.txt"]:
             (tmp_path / name).write_text("x")
+        now = time.time()
+        for name in ["c.txt", "a.txt", "b.txt"]:
+            os.utime(tmp_path / name, (now, now))
         result = find_files(str(tmp_path), "*.txt")
         paths = [Path(e["path"]).name for e in result["results"]]
         assert paths == ["a.txt", "b.txt", "c.txt"]
