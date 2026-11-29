@@ -2,7 +2,7 @@
 
 Ready-to-paste entries for the MCP directory listings. **All submissions are
 owner actions**: submit these from the project owner's accounts after
-publishing to PyPI and the official registry (`docs/owner-release-steps.md`).
+publishing to PyPI and the official registry.
 
 ## Tagline (one line)
 

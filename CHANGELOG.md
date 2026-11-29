@@ -69,10 +69,8 @@ Notable changes to the Largefile MCP Server are documented here. For versions
   behavior (release gate) covering the token budget, gitignore-aware
   discovery, and fidelity fixes; no drift found.
 - Official registry artifacts: `server.json` (schema 2025-12-11), the
-  `mcp-name` ownership marker in `README.md`, ready-to-paste directory
-  listings (`docs/3rd-party/listings.md`), and an owner release checklist
-  (`docs/owner-release-steps.md`, now with post-release Trusted Publisher
-  verification and legacy-token retirement steps).
+  `mcp-name` ownership marker in `README.md`, and ready-to-paste directory
+  listings (`docs/3rd-party/listings.md`).
 
 ### Packaging
 
