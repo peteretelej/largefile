@@ -3,7 +3,7 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
-## Unreleased
+## 1.0.0 (2026-11-29)
 
 ### Fidelity fixes
 
@@ -65,10 +65,28 @@ Notable changes to the Largefile MCP Server are documented here. For versions
   the `changes=[{search, replace}]` edit API, real `read_content` signature,
   dict-shaped results, and regex mode for alternation patterns; one change
   per occurrence and byte-budget continuation are documented as they behave.
+  The full example set was re-executed once more against the final 1.0.0
+  behavior (release gate) covering the token budget, gitignore-aware
+  discovery, and fidelity fixes; no drift found.
 - Official registry artifacts: `server.json` (schema 2025-12-11), the
   `mcp-name` ownership marker in `README.md`, ready-to-paste directory
   listings (`docs/3rd-party/listings.md`), and an owner release checklist
-  (`docs/owner-release-steps.md`).
+  (`docs/owner-release-steps.md`, now with post-release Trusted Publisher
+  verification and legacy-token retirement steps).
+
+### Packaging
+
+- Grammar floors for the 0.5.0 languages raised to their behavior-verified
+  versions: c-sharp 0.24.0, powershell 0.26.4, bash 0.25.1, c 0.24.2,
+  cpp 0.23.4, ruby 0.23.1, php 0.25.2, kotlin 1.1.0. Older grammars keep
+  their `>=0.21.0` floors.
+- PyPI publishing switched to Trusted Publishing (OIDC): the workflow
+  exchanges a short-lived token via `uv publish --trusted-publishing
+  automatic` instead of a long-lived `PYPI_API_TOKEN`, scoped to the publish
+  job only. Owners retire the legacy token after the first OIDC release.
+- Test suite consolidated (~50 fewer tests, all regression pins kept; the
+  sleep-driven backup tests now run instantly) with every `docs/examples.md`
+  example re-verified against final behavior.
 
 ## 0.5.0
 

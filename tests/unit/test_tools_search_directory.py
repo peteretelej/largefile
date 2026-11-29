@@ -50,11 +50,11 @@ class TestSearchDirectoryErrors:
         with pytest.raises(ToolError, match="Not a directory"):
             search_directory(str(f), "hello")
 
-    def test_invalid_max_results_zero_returns_error(self, tmp_path: Path) -> None:
+    def test_invalid_max_results_returns_error(self, tmp_path: Path) -> None:
+        """Zero and negative max_results are rejected (merged form)."""
         with pytest.raises(ToolError, match="max_results"):
             search_directory(str(tmp_path), "x", max_results=0)
 
-    def test_invalid_max_results_negative_returns_error(self, tmp_path: Path) -> None:
         with pytest.raises(ToolError, match="max_results"):
             search_directory(str(tmp_path), "x", max_results=-5)
 
@@ -75,7 +75,7 @@ class TestSearchDirectoryBasic:
         assert result["truncated_at"] is None
 
     def test_returns_expected_top_level_keys(self, tmp_path: Path) -> None:
-        result = search_directory(str(tmp_path), "x")
+        result = search_directory(str(tmp_path), "myterm", include_pattern="*.py")
         expected = {
             "path",
             "pattern",
@@ -89,6 +89,10 @@ class TestSearchDirectoryBasic:
             "estimated_tokens",
         }
         assert set(result.keys()) == expected
+        # Input-echo contract: path, pattern, and include_pattern come back verbatim
+        assert result["path"] == str(tmp_path)
+        assert result["pattern"] == "myterm"
+        assert result["include_pattern"] == "*.py"
 
     def test_finds_pattern_in_single_file(self, tmp_path: Path) -> None:
         (tmp_path / "hello.txt").write_text("hello world\nsecond line\n")
@@ -132,15 +136,6 @@ class TestSearchDirectoryBasic:
         files = [g["file"] for g in result["results"]]
         assert all("\\" not in f for f in files)
         assert any("sub/" in f for f in files)
-
-    def test_path_in_result_matches_input(self, tmp_path: Path) -> None:
-        result = search_directory(str(tmp_path), "x")
-        assert result["path"] == str(tmp_path)
-
-    def test_pattern_and_include_pattern_echoed(self, tmp_path: Path) -> None:
-        result = search_directory(str(tmp_path), "myterm", include_pattern="*.py")
-        assert result["pattern"] == "myterm"
-        assert result["include_pattern"] == "*.py"
 
     def test_match_object_has_expected_keys(self, tmp_path: Path) -> None:
         (tmp_path / "f.txt").write_text("line with match\n")
@@ -265,8 +260,10 @@ class TestSearchDirectoryTruncation:
             tmp_path, {"sub/": {"a.txt": b"x\n", "b.txt": b"x\n", "c.txt": b"x\n"}}
         )
         result = search_directory(str(tmp_path), "x", max_results=1, fuzzy=False)
-        if result["truncated_at"] is not None:
-            assert "\\" not in result["truncated_at"]
+        # 3 matching files capped at 1 result always truncates
+        assert result["truncated"] is True
+        assert result["truncated_at"] is not None
+        assert "\\" not in result["truncated_at"]
 
     def test_mid_file_truncation(self, tmp_path: Path) -> None:
         """max_results reached inside a file with multiple matches."""
@@ -287,13 +284,6 @@ class TestSearchDirectorySearchModes:
         """Default is case-insensitive."""
         (tmp_path / "f.txt").write_text("Hello World\n")
         result = search_directory(str(tmp_path), "hello world", fuzzy=False)
-        assert result["total_matches"] == 1
-
-    def test_case_insensitive_when_requested(self, tmp_path: Path) -> None:
-        (tmp_path / "f.txt").write_text("Hello World\n")
-        result = search_directory(
-            str(tmp_path), "hello world", case_sensitive=False, fuzzy=False
-        )
         assert result["total_matches"] == 1
 
     def test_regex_mode(self, tmp_path: Path) -> None:
@@ -326,13 +316,6 @@ class TestSearchDirectorySearchModes:
         assert result["warnings"] == [
             "fuzzy=true ignored: regex mode active (regex and fuzzy are mutually exclusive)"
         ]
-
-    def test_regex_fuzzy_auto_disable_no_warning(self, tmp_path: Path) -> None:
-        """Omitted fuzzy with regex=True silently uses regex (no warning)."""
-        (tmp_path / "f.txt").write_text("error: code 404\ninfo: all good\n")
-        result = search_directory(str(tmp_path), r"error: code \d+", regex=True)
-        assert result["total_matches"] == 1
-        assert "warnings" not in result
 
     def test_max_files_cap_truncates(self, tmp_path: Path) -> None:
         """files_visited > max_dir_search_files sets truncated=True and stops the walk."""

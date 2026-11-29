@@ -60,3 +60,33 @@ Ready-to-paste copy lives in `docs/3rd-party/listings.md`:
 
 Verify each listing renders the install snippet and description after
 submission.
+
+## 6. Post-merge verification (Trusted Publishing)
+
+The `publish-pypi` job publishes via PyPI Trusted Publishing (OIDC), not a
+token. After the release run finishes:
+
+1. Open the workflow run for the tag and confirm the `publish-pypi` job used
+   OIDC (`uv publish` step shows a trusted-publishing exchange, no token).
+2. Check <https://pypi.org/project/largefile/> shows the new version with the
+   expected files, and that the "Trusted Publisher" provenance is recorded on
+   the release files.
+3. If PyPI rejected the OIDC claim (`Forbidden` from the publish step), the
+   Trusted Publisher mapping does not match: verify owner (`peteretelej`),
+   repository (`largefile`), workflow filename (`release.yml`), and
+   environment (`pypi`) on <https://pypi.org/manage/project/largefile/settings/publishing/>,
+   delete the failed tag version attempt if any partial state exists, and
+   re-tag.
+
+## 7. Retire the legacy API token
+
+Publishing no longer uses `PYPI_API_TOKEN`. Once the OIDC publish has
+succeeded for this release:
+
+1. Go to <https://pypi.org/manage/account/> and remove the
+   `PYPI_API_TOKEN` API token, and delete the matching GitHub Actions secret
+   (`Settings` > `Secrets and variables` > `Actions`).
+2. If the token was stored anywhere locally (shell profiles, `.pypirc`,
+   secret stores), remove those copies too.
+3. Keep the Trusted Publisher mapping (step 3 above); it is the only
+   remaining publish path.

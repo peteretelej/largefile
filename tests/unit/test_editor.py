@@ -13,40 +13,6 @@ from src.editor import (
     batch_edit_content,
     find_match_with_position,
 )
-from src.file_access import create_backup
-
-
-class TestEditor:
-    """Test editor core functions."""
-
-    def test_backup_handling(self):
-        """Test backup file creation."""
-        # Create a temporary file
-        test_content = "Original content\nLine 2\nLine 3"
-
-        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
-            f.write(test_content)
-            temp_path = f.name
-
-        try:
-            # Test backup creation
-            backup_info = create_backup(temp_path)
-
-            # Backup should exist
-            assert Path(backup_info.path).exists()
-
-            # Backup should have same content
-            backup_content = Path(backup_info.path).read_text()
-            assert backup_content == test_content
-
-            # Backup path should be different from original
-            assert backup_info.path != temp_path
-
-            # Clean up backup
-            Path(backup_info.path).unlink()
-
-        finally:
-            Path(temp_path).unlink()
 
 
 class TestBatchEditing:
@@ -133,53 +99,6 @@ class TestBatchEditing:
         assert len(results) == 1
         assert results[0].success is True
 
-    def test_batch_edit_per_change_fuzzy(self):
-        """Per-change fuzzy override works."""
-        content = "def foo():\n    pass\n"
-        changes = [
-            # Exact match required, won't match fuzzy content
-            Change(search="def fooo():", replace="def bar():", fuzzy=False),
-            # Fuzzy match enabled
-            Change(search="def foo():", replace="def baz():"),
-        ]
-
-        modified, results = apply_batch_edits(content, changes, default_fuzzy=True)
-
-        # First change fails (exact match required, typo in search)
-        assert results[0].success is False
-        # Second change succeeds
-        assert results[1].success is True
-        assert "def baz():" in modified
-
-    def test_batch_edit_file_integration(self):
-        """Test batch_edit_content with actual file."""
-        content = "def foo():\n    return 1\n\ndef bar():\n    return 2\n"
-
-        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".py") as f:
-            f.write(content)
-            temp_path = f.name
-
-        try:
-            result = batch_edit_content(
-                temp_path,
-                changes=[
-                    Change(search="def foo():", replace="def foo(x):"),
-                    Change(search="def bar():", replace="def bar(y):"),
-                ],
-                preview=True,
-            )
-
-            assert result.success is True
-            assert result.changes_applied == 2
-            assert result.changes_failed == 0
-            assert result.results is not None
-            assert len(result.results) == 2
-            # Preview mode, file unchanged
-            assert Path(temp_path).read_text() == content
-
-        finally:
-            Path(temp_path).unlink()
-
     def test_batch_edit_file_with_backup(self):
         """Test batch edit creates backup when not in preview mode."""
         content = "line1\nline2\n"
@@ -233,9 +152,10 @@ class TestBatchEditing:
 
         # Should fail (exact match, typo)
         assert results[0].success is False
-        # Should include similar matches (process_data is similar to proccess_data)
-        if results[0].similar_matches:
-            assert len(results[0].similar_matches) > 0
+        # The typo'd search is near-identical to the real line, so the
+        # suggestion engine must attach matches for the error message
+        assert results[0].similar_matches
+        assert len(results[0].similar_matches) > 0
 
 
 class TestBatchEditAtomicity:

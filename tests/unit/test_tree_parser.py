@@ -26,110 +26,6 @@ from src.tree_parser import (
 )
 
 
-class TestTreeParser:
-    """Test tree-sitter parsing core functions."""
-
-    def test_language_detection(self):
-        """Test file extension to language parser mapping."""
-        # Test supported languages - should not crash
-        try:
-            python_parser = get_language_parser(".py")
-            js_parser = get_language_parser(".js")
-            ts_parser = get_language_parser(".ts")
-            go_parser = get_language_parser(".go")
-            rust_parser = get_language_parser(".rs")
-
-            # Should return parser objects or None (graceful handling)
-            parsers = [python_parser, js_parser, ts_parser, go_parser, rust_parser]
-            for parser in parsers:
-                # Each parser should be None or a valid parser object
-                assert parser is None or hasattr(parser, "parse")
-
-        except Exception:
-            # If tree-sitter has issues, functions should not crash
-            # but may raise exceptions that are handled by calling code
-            pass
-
-        # Test unsupported extension - should always return None
-        unsupported_parser = get_language_parser(".xyz")
-        assert unsupported_parser is None
-
-        # Test no extension - should always return None
-        no_ext_parser = get_language_parser("")
-        assert no_ext_parser is None
-
-    def test_basic_parsing(self):
-        """Test AST parsing for simple code content."""
-        # Simple Python code
-        python_content = """def hello():
-    return "world"
-
-class Test:
-    pass
-"""
-
-        # Try to parse - should not crash
-        try:
-            tree = parse_file_content("test.py", python_content)
-
-            # Should return tree object or None
-            if tree is not None:
-                assert hasattr(tree, "root_node")
-            else:
-                assert tree is None
-
-        except Exception:
-            # Tree-sitter may have compatibility issues
-            # Functions should handle gracefully
-            pass
-
-    def test_outline_generation(self):
-        """Test function/class outline extraction."""
-        # Simple Python code with functions and classes
-        python_content = """def function_one():
-    pass
-
-class MyClass:
-    def method_one(self):
-        pass
-
-    def method_two(self):
-        return True
-
-def function_two():
-    return 42
-"""
-
-        # Generate outline - should not crash even with tree-sitter issues
-        try:
-            outline, _status = generate_outline("test.py", python_content)
-            # Should always return a list (may be empty)
-            assert isinstance(outline, list)
-        except Exception:
-            # Tree-sitter may have compatibility issues - that's OK for this test
-            # The function should be callable without crashing the system
-            pass
-
-        # Test with empty content - should not crash
-        try:
-            empty_outline, _status = generate_outline("test.py", "")
-            assert isinstance(empty_outline, list)
-            assert len(empty_outline) == 0
-        except Exception:
-            # Tree-sitter compatibility issues are acceptable
-            pass
-
-        # Test with non-Python file
-        try:
-            js_outline, _status = generate_outline(
-                "test.js", "function test() { return 42; }"
-            )
-            assert isinstance(js_outline, list)
-        except Exception:
-            # Tree-sitter compatibility issues are acceptable
-            pass
-
-
 class TestGetSemanticChunk:
     """Tests for get_semantic_chunk() function."""
 
@@ -217,13 +113,17 @@ class TestSupportedLanguages:
     """Test supported language mapping."""
 
     def test_supported_languages_mapping(self):
-        """Verify expected languages are supported."""
+        """Verify expected languages are supported and unknown ones resolve to None."""
         assert ".py" in SUPPORTED_LANGUAGES
         assert SUPPORTED_LANGUAGES[".py"] == "python"
         assert ".js" in SUPPORTED_LANGUAGES
         assert ".ts" in SUPPORTED_LANGUAGES
         assert ".rs" in SUPPORTED_LANGUAGES
         assert ".go" in SUPPORTED_LANGUAGES
+
+        # Unsupported extensions (folded from the vacuous TestTreeParser test)
+        assert get_language_parser(".xyz") is None
+        assert get_language_parser("") is None
 
     def test_jsx_tsx_mapped_correctly(self):
         """JSX and TSX use correct parsers."""
@@ -287,11 +187,10 @@ class TestExtractSemanticContext:
     return True
 """
         tree = parse_file_content("test.py", content)
-        if tree:
-            result = extract_semantic_context(tree, 1)
-            # Should return some context
-            assert isinstance(result, str)
-            assert len(result) > 0
+        assert tree is not None
+        result = extract_semantic_context(tree, 1)
+        assert isinstance(result, str)
+        assert len(result) > 0
 
 
 class TestGetNodeContext:
@@ -347,9 +246,10 @@ class TestJavaSupport:
         """generate_outline extracts class when tree-sitter parses Java."""
         java_content = "public class Hello {\n    public void greet() {}\n}\n"
         outline, _status = generate_outline("Hello.java", java_content)
-        if outline:  # only assert if tree-sitter parsed successfully
-            types = [item.type for item in outline]
-            assert "class" in types
+        # Tree-sitter Java is a hard dependency; both semantic and fallback
+        # outlines carry the class item, so the assert is unconditional
+        types = [item.type for item in outline]
+        assert "class" in types
 
     def test_java_simple_outline_fallback(self):
         """generate_simple_outline handles .java patterns."""
@@ -480,10 +380,11 @@ class TestJavaSupport:
         )
         outline, _status = generate_outline("Calculator.java", java_content)
         assert isinstance(outline, list)
-        if any(item.type == "class" for item in outline):
-            # When tree-sitter is active, methods must also be in the flat list
-            method_items = [item for item in outline if item.type == "method"]
-            assert len(method_items) >= 1
+        # Tree-sitter Java is a hard dependency: the class parses and its
+        # methods must appear in the flat outline list
+        assert any(item.type == "class" for item in outline)
+        method_items = [item for item in outline if item.type == "method"]
+        assert len(method_items) >= 1
 
 
 class TestFindEnclosingDefinition:

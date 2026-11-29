@@ -29,33 +29,22 @@ class TestParseChangedLines:
         result = parse_changed_lines([[1, 5], [10, 20, "removed"]])
         assert result == [(1, 5, "modified"), (10, 20, "removed")]
 
-    def test_invalid_start_greater_than_end(self):
-        with pytest.raises(ValueError, match="start.*<=.*end"):
-            parse_changed_lines([[15, 10]])
-
-    def test_invalid_negative_start(self):
-        with pytest.raises(ValueError, match="start must be >= 1"):
-            parse_changed_lines([[0, 5]])
-
-    def test_invalid_bad_type_string(self):
-        with pytest.raises(ValueError, match="type must be one of"):
-            parse_changed_lines([[1, 5, "deleted"]])
-
-    def test_invalid_wrong_length_one(self):
-        with pytest.raises(ValueError, match="2 or 3 elements"):
-            parse_changed_lines([[5]])
-
-    def test_invalid_wrong_length_four(self):
-        with pytest.raises(ValueError, match="2 or 3 elements"):
-            parse_changed_lines([[1, 2, "added", "extra"]])
-
-    def test_invalid_non_integer_start(self):
-        with pytest.raises(ValueError, match="integers"):
-            parse_changed_lines([["a", 5]])
-
-    def test_invalid_non_integer_end(self):
-        with pytest.raises(ValueError, match="integers"):
-            parse_changed_lines([[1, "b"]])
+    @pytest.mark.parametrize(
+        "ranges,message_fragment",
+        [
+            ([[15, 10]], "start.*<=.*end"),
+            ([[0, 5]], "start must be >= 1"),
+            ([[1, 5, "deleted"]], "type must be one of"),
+            ([[5]], "2 or 3 elements"),
+            ([[1, 2, "added", "extra"]], "2 or 3 elements"),
+            ([["a", 5]], "integers"),
+            ([[1, "b"]], "integers"),
+        ],
+    )
+    def test_invalid_ranges(self, ranges, message_fragment):
+        """Every validation branch of parse_changed_lines raises ValueError."""
+        with pytest.raises(ValueError, match=message_fragment):
+            parse_changed_lines(ranges)
 
     def test_sorting_unsorted_input(self):
         result = parse_changed_lines([[20, 25], [1, 5], [10, 15]])

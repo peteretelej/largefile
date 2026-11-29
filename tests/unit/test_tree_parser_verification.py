@@ -3,11 +3,17 @@
 Verify that tree-sitter actually works and produces real AST parsing.
 """
 
+import pytest
+
 from src.tree_parser import (
     generate_outline,
     get_language_parser,
     is_tree_sitter_available,
     parse_file_content,
+)
+
+pytestmark = pytest.mark.skipif(
+    not is_tree_sitter_available(), reason="tree-sitter not available"
 )
 
 
@@ -16,10 +22,6 @@ class TestTreeSitterVerification:
 
     def test_tree_sitter_actually_works(self):
         """Verify tree-sitter parsing actually produces AST."""
-        if not is_tree_sitter_available():
-            # Skip if tree-sitter not available
-            return
-
         content = """def hello():
     return "world"
 
@@ -62,9 +64,6 @@ class MyClass:
 
     def test_outline_uses_real_ast(self):
         """Verify outline generation uses real AST when available."""
-        if not is_tree_sitter_available():
-            return
-
         content = """def function_one():
     pass
 
@@ -113,9 +112,6 @@ def function_two():
 
     def test_multiple_language_support(self):
         """Test tree-sitter works for multiple supported languages."""
-        if not is_tree_sitter_available():
-            return
-
         test_cases = [
             (".py", "def test(): pass", "module"),
             (".js", "function test() { return 42; }", "program"),
@@ -141,9 +137,6 @@ def function_two():
 
     def test_semantic_context_extraction(self):
         """Test that semantic context can be extracted from AST."""
-        if not is_tree_sitter_available():
-            return
-
         content = """class Calculator:
     def add(self, a, b):
         return a + b

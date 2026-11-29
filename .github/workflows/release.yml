@@ -102,6 +102,9 @@ jobs:
       name: pypi
       url: https://pypi.org/project/largefile/
 
+    permissions:
+      id-token: write
+
     steps:
     - name: Check if version exists on PyPI
       id: pypi_check
@@ -132,6 +135,4 @@ jobs:
 
     - name: Publish to PyPI
       if: steps.pypi_check.outputs.exists == 'false'
-      run: uv publish dist/*
-      env:
-        UV_PUBLISH_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+      run: uv publish dist/* --trusted-publishing automatic

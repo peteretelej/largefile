@@ -25,19 +25,17 @@ class TestListDirectoryErrors:
         with pytest.raises(ToolError, match="Not a directory"):
             list_directory(str(f))
 
-    def test_invalid_max_depth_zero(self, tmp_path: Path) -> None:
+    def test_invalid_numeric_arguments(self, tmp_path: Path) -> None:
+        """Zero and negative max_depth/max_entries are rejected (merged form)."""
         with pytest.raises(ToolError, match="max_depth"):
             list_directory(str(tmp_path), max_depth=0)
 
-    def test_invalid_max_depth_negative(self, tmp_path: Path) -> None:
         with pytest.raises(ToolError, match="max_depth"):
             list_directory(str(tmp_path), max_depth=-1)
 
-    def test_invalid_max_entries_zero(self, tmp_path: Path) -> None:
         with pytest.raises(ToolError, match="max_entries"):
             list_directory(str(tmp_path), max_entries=0)
 
-    def test_invalid_max_entries_negative(self, tmp_path: Path) -> None:
         with pytest.raises(ToolError, match="max_entries"):
             list_directory(str(tmp_path), max_entries=-5)
 
@@ -67,6 +65,8 @@ class TestListDirectoryBasic:
             "truncated_at",
         }
         assert set(result.keys()) == expected
+        # Input-echo contract: the scanned path comes back verbatim
+        assert result["path"] == str(tmp_path)
 
     def test_single_file(self, tmp_path: Path) -> None:
         (tmp_path / "hello.txt").write_bytes(b"hello")
@@ -101,10 +101,6 @@ class TestListDirectoryBasic:
         # First entry should be the dir even though 'aaa' < 'zzz'
         assert types[0] == "dir"
         assert types[1] == "file"
-
-    def test_path_in_result(self, tmp_path: Path) -> None:
-        result = list_directory(str(tmp_path))
-        assert result["path"] == str(tmp_path)
 
 
 # ---------------------------------------------------------------------------

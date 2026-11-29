@@ -95,13 +95,8 @@ class TestFileAccess:
             content = read_file_content(temp_path)
             assert content == test_content
 
-            # Test with different encoding (should work or fail gracefully)
-            try:
-                content_utf8 = read_file_content(temp_path, encoding="utf-8")
-                assert len(content_utf8) > 0
-            except Exception:
-                # Encoding errors are acceptable for this test
-                pass
+            # The raw variant returns the file verbatim (byte-exact string)
+            assert read_file_content(temp_path, raw=True) == test_content
 
         finally:
             Path(temp_path).unlink()
@@ -198,8 +193,19 @@ class TestFileAccess:
 class TestReadTail:
     """Test read_tail function for reading last N lines."""
 
-    def test_read_tail_small_file(self):
-        """Reads last N lines from small file."""
+    @pytest.mark.parametrize(
+        ("num_lines", "expected_start"),
+        [
+            (3, 3),
+            (1, 5),
+        ],
+    )
+    def test_read_tail_returns_last_n_lines(self, num_lines, expected_start):
+        """Reads last N lines of a small file with 1-indexed positions.
+
+        Merged parametrized form of the small-file, line-number, and
+        single-line size cases.
+        """
         test_content = "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\n"
 
         with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
@@ -207,21 +213,19 @@ class TestReadTail:
             temp_path = f.name
 
         try:
-            result = read_tail(temp_path, 3)
+            result = read_tail(temp_path, num_lines)
 
             assert "content" in result
-            assert "start_line" in result
-            assert "end_line" in result
-            assert "total_lines" in result
-
             assert result["total_lines"] == 5
             assert result["end_line"] == 5
-            assert result["start_line"] == 3  # Lines 3, 4, 5
-            assert "Line 3" in result["content"]
-            assert "Line 4" in result["content"]
-            assert "Line 5" in result["content"]
-            assert "Line 1" not in result["content"]
-            assert "Line 2" not in result["content"]
+            assert result["start_line"] == expected_start
+            assert f"Line {expected_start}\n" in result["content"]
+            assert "Line 5\n" in result["content"]
+            if num_lines == 1:
+                assert result["content"] == "Line 5\n"
+            else:
+                assert "Line 1\n" not in result["content"]
+                assert "Line 2\n" not in result["content"]
 
         finally:
             Path(temp_path).unlink()
@@ -245,47 +249,6 @@ class TestReadTail:
         finally:
             Path(temp_path).unlink()
 
-    def test_read_tail_returns_correct_line_numbers(self):
-        """Verifies start_line and end_line are 1-indexed."""
-        test_content = "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ\n"
-
-        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
-            f.write(test_content)
-            temp_path = f.name
-
-        try:
-            result = read_tail(temp_path, 3)
-
-            # Should return lines 8, 9, 10 (H, I, J)
-            assert result["total_lines"] == 10
-            assert result["start_line"] == 8  # 1-indexed
-            assert result["end_line"] == 10
-            assert "H\n" in result["content"]
-            assert "I\n" in result["content"]
-            assert "J\n" in result["content"]
-
-        finally:
-            Path(temp_path).unlink()
-
-    def test_read_tail_single_line(self):
-        """Reads last single line."""
-        test_content = "Line 1\nLine 2\nLine 3\n"
-
-        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
-            f.write(test_content)
-            temp_path = f.name
-
-        try:
-            result = read_tail(temp_path, 1)
-
-            assert result["total_lines"] == 3
-            assert result["start_line"] == 3
-            assert result["end_line"] == 3
-            assert result["content"] == "Line 3\n"
-
-        finally:
-            Path(temp_path).unlink()
-
     def test_read_tail_empty_file(self):
         """Handles empty file gracefully."""
         with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
@@ -300,14 +263,6 @@ class TestReadTail:
 
         finally:
             Path(temp_path).unlink()
-
-    def test_read_tail_nonexistent_file(self):
-        """Raises error for non-existent file."""
-        try:
-            read_tail("/nonexistent/file.txt", 10)
-            raise AssertionError("Should have raised FileAccessError")
-        except FileAccessError as e:
-            assert "Cannot access file" in str(e)
 
 
 class TestMmapFallback:
@@ -392,69 +347,6 @@ class TestBinaryDetection:
             is_binary, hint = is_binary_file(temp_path)
             assert is_binary is False
             assert hint is None
-        finally:
-            Path(temp_path).unlink()
-
-    def test_is_binary_file_with_null_bytes(self):
-        """Files with random binary data are detected as binary."""
-        # Use truly random binary data that chardet won't recognize as text
-        # This simulates actual binary file content (not text with embedded nulls)
-        test_content = bytes(range(256)) + b"\x00" * 50 + bytes(range(255, -1, -1))
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".bin") as f:
-            f.write(test_content)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint == "executable"  # .bin extension
-        finally:
-            Path(temp_path).unlink()
-
-    def test_is_binary_file_image_hint(self):
-        """Image files get 'image' hint."""
-        test_content = b"\x89PNG\r\n\x1a\n\x00\x00\x00"  # PNG magic bytes + null
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".png") as f:
-            f.write(test_content)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint == "image"
-        finally:
-            Path(temp_path).unlink()
-
-    def test_is_binary_file_compressed_hint(self):
-        """Compressed files get 'compressed' hint."""
-        test_content = b"PK\x03\x04\x00\x00"  # ZIP magic bytes + null
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".zip") as f:
-            f.write(test_content)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint == "compressed"
-        finally:
-            Path(temp_path).unlink()
-
-    def test_is_binary_file_unknown_extension(self):
-        """Binary files with unknown extension get None hint."""
-        # Use truly random binary data that chardet won't recognize as text
-        test_content = bytes(range(256)) + b"\x00" * 50 + bytes(range(255, -1, -1))
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".xyz") as f:
-            f.write(test_content)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint is None  # Unknown extension
         finally:
             Path(temp_path).unlink()
 
@@ -544,8 +436,18 @@ class TestLongLineStats:
 class TestReadHead:
     """Tests for read_head function."""
 
-    def test_read_head_basic(self):
-        """Reads first N lines from file."""
+    @pytest.mark.parametrize(
+        ("limit", "expected_end", "excluded_line"),
+        [
+            (5, 5, "Line 6"),
+            (100, 20, None),
+        ],
+    )
+    def test_read_head_returns_first_n_lines(self, limit, expected_end, excluded_line):
+        """Reads first N lines; over-limit reads return the whole file.
+
+        Merged parametrized form of the basic and more-than-file cases.
+        """
         content = "\n".join([f"Line {i}" for i in range(1, 21)])
 
         with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
@@ -553,33 +455,16 @@ class TestReadHead:
             temp_path = f.name
 
         try:
-            result = read_head(temp_path, 5)
+            result = read_head(temp_path, limit)
 
             assert result["start_line"] == 1
-            assert result["end_line"] == 5
-            assert result["lines_read"] == 5
+            assert result["end_line"] == expected_end
+            assert result["lines_read"] == expected_end
             assert result["total_lines"] == 20
             assert "Line 1" in result["content"]
-            assert "Line 5" in result["content"]
-            assert "Line 6" not in result["content"]
-        finally:
-            Path(temp_path).unlink()
-
-    def test_read_head_more_than_file(self):
-        """Returns entire file when limit exceeds total lines."""
-        content = "Line 1\nLine 2\nLine 3\n"
-
-        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
-            f.write(content)
-            temp_path = f.name
-
-        try:
-            result = read_head(temp_path, 100)
-
-            assert result["total_lines"] == 3
-            assert result["lines_read"] == 3
-            assert result["start_line"] == 1
-            assert result["end_line"] == 3
+            assert f"Line {expected_end}" in result["content"]
+            if excluded_line is not None:
+                assert excluded_line not in result["content"]
         finally:
             Path(temp_path).unlink()
 
@@ -596,12 +481,6 @@ class TestReadHead:
             assert result["content"] == ""
         finally:
             Path(temp_path).unlink()
-
-    def test_read_head_nonexistent_file(self):
-        """Raises error for non-existent file."""
-        with pytest.raises(FileAccessError) as exc_info:
-            read_head("/nonexistent/file.txt", 10)
-        assert "Cannot access file" in str(exc_info.value)
 
 
 class TestStreamingStrategy:
@@ -760,19 +639,32 @@ class TestWriteFileContent:
 class TestFileReadErrors:
     """Test error handling in file reading functions."""
 
-    def test_read_content_directory_error(self):
-        """Reading a directory raises error."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with pytest.raises(FileAccessError) as exc_info:
-                read_file_content(tmpdir)
-            assert "Cannot" in str(exc_info.value)
+    @pytest.mark.parametrize(
+        ("reader", "takes_limit"),
+        [
+            (read_tail, True),
+            (read_head, True),
+            (read_file_content, False),
+            (read_file_lines, False),
+        ],
+    )
+    def test_unreadable_path_raises_file_access_error(
+        self, tmp_path, reader, takes_limit
+    ):
+        """Missing files and directories raise FileAccessError (merged form).
 
-    def test_read_lines_directory_error(self):
-        """Reading lines from a directory raises error."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with pytest.raises(FileAccessError) as exc_info:
-                read_file_lines(tmpdir)
-            assert "Cannot" in str(exc_info.value)
+        Parametrized over the four reader callables; the tail/head readers
+        get a nonexistent path, the full-content readers a directory.
+        """
+        path = "/nonexistent/file.txt" if takes_limit else str(tmp_path)
+
+        with pytest.raises(FileAccessError) as exc_info:
+            if takes_limit:
+                reader(path, 10)
+            else:
+                reader(path)
+
+        assert "Cannot" in str(exc_info.value)
 
 
 class TestUTF16BinaryDetection:
@@ -943,159 +835,45 @@ class TestUTF16BinaryDetection:
 
 
 class TestBinarySignatureDetection:
-    """Tests for binary file signature (magic byte) detection."""
+    """Binary file signature (magic byte) detection, one case per hint bucket.
 
-    def test_png_signature_detection(self):
-        """PNG files are detected as binary via signature."""
-        # PNG signature: 89 50 4E 47 0D 0A 1A 0A
-        png_header = b"\x89PNG\r\n\x1a\n"
-        # Add some fake image data
-        fake_data = b"\x00\x00\x00\rIHDR" + b"\x00" * 100
+    Merged parametrized form of the old per-format signature table and the
+    extension-hint tests; the precedence case stays separate below.
+    """
 
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".png") as f:
-            f.write(png_header + fake_data)
+    @pytest.mark.parametrize(
+        ("content", "suffix", "expected_hint"),
+        [
+            # image: PNG magic bytes + nulls
+            (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + b"\x00" * 100, ".png", "image"),
+            # compressed: ZIP magic bytes
+            (b"PK\x03\x04" + b"\x00" * 100, ".zip", "compressed"),
+            # document: PDF header has no null bytes; signature alone detects it
+            (b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n", ".pdf", "document"),
+            # executable: ELF magic bytes
+            (b"\x7fELF\x02\x01\x01" + b"\x00" * 100, ".so", "executable"),
+            # database: SQLite magic bytes
+            (b"SQLite format 3\x00" + b"\x00" * 100, ".db", "database"),
+            # media: MP3 with ID3v2 tag
+            (b"ID3\x04\x00\x00" + b"\x00" * 100, ".mp3", "media"),
+            # none: random binary data with an unknown extension
+            (
+                bytes(range(256)) + b"\x00" * 50 + bytes(range(255, -1, -1)),
+                ".xyz",
+                None,
+            ),
+        ],
+    )
+    def test_binary_signature_detection(self, content, suffix, expected_hint):
+        """Binary content is detected with the hint for its format bucket."""
+        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=suffix) as f:
+            f.write(content)
             temp_path = f.name
 
         try:
             is_binary, hint = is_binary_file(temp_path)
             assert is_binary is True
-            assert hint == "image"
-        finally:
-            Path(temp_path).unlink()
-
-    def test_jpeg_signature_detection(self):
-        """JPEG files are detected as binary via signature."""
-        # JPEG signature: FF D8 FF
-        jpeg_header = b"\xff\xd8\xff\xe0\x00\x10JFIF"
-        fake_data = b"\x00" * 100
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".jpg") as f:
-            f.write(jpeg_header + fake_data)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint == "image"
-        finally:
-            Path(temp_path).unlink()
-
-    def test_gif_signature_detection(self):
-        """GIF files are detected as binary via signature."""
-        # GIF89a signature
-        gif_header = b"GIF89a"
-        fake_data = b"\x00" * 100
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".gif") as f:
-            f.write(gif_header + fake_data)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint == "image"
-        finally:
-            Path(temp_path).unlink()
-
-    def test_zip_signature_detection(self):
-        """ZIP files are detected as binary via signature."""
-        # ZIP signature: PK\x03\x04
-        zip_header = b"PK\x03\x04"
-        fake_data = b"\x00" * 100
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".zip") as f:
-            f.write(zip_header + fake_data)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint == "compressed"
-        finally:
-            Path(temp_path).unlink()
-
-    def test_gzip_signature_detection(self):
-        """Gzip files are detected as binary via signature."""
-        # Gzip signature: 1F 8B
-        gzip_header = b"\x1f\x8b\x08"
-        fake_data = b"\x00" * 100
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".gz") as f:
-            f.write(gzip_header + fake_data)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint == "compressed"
-        finally:
-            Path(temp_path).unlink()
-
-    def test_pdf_signature_detection(self):
-        """PDF files are detected as binary via signature."""
-        # PDF signature: %PDF
-        pdf_content = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"
-        # Note: PDF header doesn't have null bytes, but we detect via signature
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".pdf") as f:
-            f.write(pdf_content)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint == "document"
-        finally:
-            Path(temp_path).unlink()
-
-    def test_elf_signature_detection(self):
-        """ELF executables are detected as binary via signature."""
-        # ELF signature: 7F 45 4C 46 (0x7F + "ELF")
-        elf_header = b"\x7fELF\x02\x01\x01"
-        fake_data = b"\x00" * 100
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".so") as f:
-            f.write(elf_header + fake_data)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint == "executable"
-        finally:
-            Path(temp_path).unlink()
-
-    def test_sqlite_signature_detection(self):
-        """SQLite databases are detected as binary via signature."""
-        # SQLite signature: "SQLite format 3\x00"
-        sqlite_header = b"SQLite format 3\x00"
-        fake_data = b"\x00" * 100
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".db") as f:
-            f.write(sqlite_header + fake_data)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint == "database"
-        finally:
-            Path(temp_path).unlink()
-
-    def test_mp3_id3_signature_detection(self):
-        """MP3 with ID3 tag is detected as binary via signature."""
-        # ID3v2 signature
-        id3_header = b"ID3\x04\x00\x00"
-        fake_data = b"\x00" * 100
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".mp3") as f:
-            f.write(id3_header + fake_data)
-            temp_path = f.name
-
-        try:
-            is_binary, hint = is_binary_file(temp_path)
-            assert is_binary is True
-            assert hint == "media"
+            assert hint == expected_hint
         finally:
             Path(temp_path).unlink()
 

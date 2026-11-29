@@ -4,7 +4,6 @@ Tests for backup naming, listing, and cleanup functionality.
 """
 
 import tempfile
-import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -87,11 +86,10 @@ class TestListBackups:
                 mock_config.max_backups = 10
                 mock_config.memory_threshold = 50 * 1024 * 1024
 
-                # Create multiple backups with slight time differences
+                # Create multiple backups; strictly increasing nanosecond
+                # IDs (B2 fix) guarantee distinct, orderable timestamps
                 create_backup(temp_path)
-                time.sleep(1.1)  # Ensure different timestamps
                 create_backup(temp_path)
-                time.sleep(1.1)
                 create_backup(temp_path)
 
                 backups = list_backups(temp_path)
@@ -188,7 +186,6 @@ class TestCleanupBackups:
                 # Create 5 backups
                 for _ in range(5):
                     create_backup(temp_path)
-                    time.sleep(1.1)
 
                 backups_before = list_backups(temp_path)
                 assert len(backups_before) == 5
@@ -220,7 +217,6 @@ class TestCleanupBackups:
 
                 # Create 2 backups
                 create_backup(temp_path)
-                time.sleep(1.1)
                 create_backup(temp_path)
 
                 # Cleanup with max 5
@@ -251,7 +247,6 @@ class TestCreateBackupWithCleanup:
                 # Create more backups than limit
                 for _ in range(5):
                     create_backup(temp_path)
-                    time.sleep(1.1)
 
                 backups = list_backups(temp_path)
                 # Should have been cleaned up to max_backups

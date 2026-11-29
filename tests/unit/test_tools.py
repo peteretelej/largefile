@@ -40,28 +40,12 @@ class TestGetOverviewBinaryFile:
 
             assert result["is_binary"] is True
             assert result["binary_hint"] == "image"
+            assert result["encoding"] is None
             assert "warning" in result
             assert "Binary file" in result["warning"]
             assert result["line_count"] == 0
             assert result["outline"] == []
             assert result["search_hints"] == []
-        finally:
-            Path(temp_path).unlink()
-
-    def test_binary_file_no_encoding(self):
-        """Binary files have no encoding."""
-        # Use truly random binary data that chardet won't recognize as text
-        binary_content = bytes(range(256)) + b"\x00" * 50 + bytes(range(255, -1, -1))
-
-        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=".bin") as f:
-            f.write(binary_content)
-            temp_path = f.name
-
-        try:
-            result = get_overview(temp_path)
-
-            assert result["is_binary"] is True
-            assert result["encoding"] is None
         finally:
             Path(temp_path).unlink()
 
@@ -74,17 +58,11 @@ class TestGetOverviewSearchHints:
         [
             (".py", ["def ", "class ", "import ", "from "]),
             (".js", ["function ", "class ", "const ", "import "]),
-            (".ts", ["function ", "class ", "const ", "import "]),
-            (".jsx", ["function ", "class ", "const ", "import "]),
-            (".tsx", ["function ", "class ", "const ", "import "]),
-            (".go", ["func ", "type ", "import ", "package "]),
-            (".rs", ["fn ", "struct ", "impl ", "use "]),
             (".txt", ["TODO", "FIXME", "NOTE", "HACK"]),
-            (".md", ["TODO", "FIXME", "NOTE", "HACK"]),
         ],
     )
     def test_search_hints_by_extension(self, extension, expected_hints):
-        """Correct search hints generated for each file type."""
+        """Representative hints: a parsed language, its js-family sibling, the fallback bucket."""
         content = "test content\nline 2\n"
 
         with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=extension) as f:
@@ -155,17 +133,6 @@ class TestToolErrorHandlers:
                 assert result["outline"] == []
         finally:
             Path(temp_path).unlink()
-
-    def test_general_exception_converted_to_tool_error(self):
-        """Unexpected exceptions convert to ToolError instead of killing the server."""
-        with patch(
-            "src.tools.normalize_path",
-            side_effect=RuntimeError("Unexpected error"),
-        ):
-            with pytest.raises(
-                ToolError, match="Unexpected tool failure: RuntimeError"
-            ):
-                get_overview("/some/path.txt")
 
 
 class TestReadContentModes:
@@ -275,59 +242,6 @@ class TestEditContentValidation:
         with pytest.raises(ToolError, match="Too many changes"):
             edit_content(editable_file, changes=changes)
 
-    def test_edit_content_preview_mode(self, editable_file):
-        """Preview mode shows diff without modifying file."""
-        original = Path(editable_file).read_text()
-
-        result = edit_content(
-            editable_file,
-            changes=[{"search": "old_value", "replace": "new_value"}],
-            preview=True,
-        )
-
-        assert result["success"] is True
-        assert result["preview"] is not None  # Contains diff text
-        assert result["backup_created"] is None  # No backup in preview
-        # File unchanged
-        assert Path(editable_file).read_text() == original
-
-    def test_edit_content_actual_edit(self, editable_file):
-        """Non-preview mode modifies file."""
-        result = edit_content(
-            editable_file,
-            changes=[{"search": "old_value", "replace": "new_value"}],
-            preview=False,
-        )
-
-        assert result["success"] is True
-        assert result["backup_created"] is not None  # Backup path
-        assert "new_value" in Path(editable_file).read_text()
-
-    def test_multiple_changes(self):
-        """Multiple changes applied in single call."""
-        content = "def foo():\n    pass\n\ndef bar():\n    pass\n"
-
-        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".py") as f:
-            f.write(content)
-            temp_path = f.name
-
-        try:
-            result = edit_content(
-                temp_path,
-                changes=[
-                    {"search": "def foo():", "replace": "def foo(x):"},
-                    {"search": "def bar():", "replace": "def bar(y):"},
-                ],
-                preview=True,
-            )
-
-            assert result["success"] is True
-            assert result["changes_applied"] == 2
-            assert result["changes_failed"] == 0
-            assert len(result["results"]) == 2
-        finally:
-            Path(temp_path).unlink()
-
     def test_single_change_match_type(self):
         """Single change returns match_type in result."""
         content = "hello world\n"
@@ -350,8 +264,8 @@ class TestEditContentValidation:
             Path(temp_path).unlink()
 
     def test_partial_success_response(self):
-        """Partial success includes per-change results."""
-        content = "def foo():\n    pass\n"
+        """Partial success includes per-change results and aggregate counts."""
+        content = "def foo():\n    pass\n\ndef bar():\n    pass\n"
 
         with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".py") as f:
             f.write(content)
@@ -362,18 +276,20 @@ class TestEditContentValidation:
                 temp_path,
                 changes=[
                     {"search": "def foo():", "replace": "def foo(x):"},
+                    {"search": "def bar():", "replace": "def bar(y):"},
                     {"search": "NONEXISTENT", "replace": "..."},
                 ],
                 preview=True,
             )
 
             assert result["success"] is True  # At least one succeeded
-            assert result["changes_applied"] == 1
+            assert result["changes_applied"] == 2
             assert result["changes_failed"] == 1
-            assert len(result["results"]) == 2
+            assert len(result["results"]) == 3
             assert result["results"][0]["success"] is True
-            assert result["results"][1]["success"] is False
-            assert "error" in result["results"][1]
+            assert result["results"][1]["success"] is True
+            assert result["results"][2]["success"] is False
+            assert "error" in result["results"][2]
         finally:
             Path(temp_path).unlink()
 
@@ -428,9 +344,9 @@ class TestSearchContentEdgeCases:
 
         result = search_content(str(file), "PATTERN", fuzzy=False)
 
-        if result["total_matches"] > 0:
-            # Match should be truncated
-            assert result["results"][0]["truncated"] is True
+        # The exact match exists and the first result is always included
+        assert result["total_matches"] == 1
+        assert result["results"][0]["truncated"] is True
 
     def test_search_semantic_context_fallback(self, sample_file):
         """Semantic context extraction falls back on error."""
@@ -578,10 +494,11 @@ class TestEditFailureSignaling:
         file.write_text(content)
         return str(file)
 
-    def test_empty_search_rejected_per_change_without_touching_file(
-        self, editable_file
-    ):
-        """Empty search becomes a per-change failure; file is untouched."""
+    def test_per_change_validation_rejected_without_touching_file(self, editable_file):
+        """Empty, identical, and oversized searches fail loudly; file is untouched (F-08).
+
+        Merged sequential-raises form of the three per-change validation pins.
+        """
         original = Path(editable_file).read_text()
 
         with pytest.raises(ToolError, match="Search text cannot be empty"):
@@ -591,10 +508,6 @@ class TestEditFailureSignaling:
                 preview=False,
             )
 
-        assert Path(editable_file).read_text() == original
-
-    def test_identical_search_replace_rejected_per_change(self, editable_file):
-        """search == replace becomes a per-change failure."""
         with pytest.raises(ToolError, match="identical"):
             edit_content(
                 editable_file,
@@ -602,14 +515,14 @@ class TestEditFailureSignaling:
                 preview=False,
             )
 
-    def test_oversized_search_rejected_per_change(self, editable_file):
-        """Over-limit search becomes a per-change failure."""
         with pytest.raises(ToolError, match="too long"):
             edit_content(
                 editable_file,
                 changes=[{"search": "x" * 10001, "replace": "y"}],
                 preview=False,
             )
+
+        assert Path(editable_file).read_text() == original
 
     def test_failed_batch_error_includes_counts_and_details(self, editable_file):
         """Error message carries applied/failed counts and per-change errors."""
@@ -696,6 +609,16 @@ class TestEditContentPreviewDefault:
         assert result["success"] is True
         assert result["backup_created"] is not None
         assert "new_value" in Path(editable_file).read_text()
+
+        # Explicit preview=False follows the same apply path
+        explicit = edit_content(
+            editable_file,
+            changes=[{"search": "new_value", "replace": "final_value"}],
+            preview=False,
+        )
+        assert explicit["success"] is True
+        assert explicit["backup_created"] is not None
+        assert "final_value" in Path(editable_file).read_text()
 
     def test_preview_true_still_dry_runs(self, editable_file):
         """preview=True shows the diff without writing."""

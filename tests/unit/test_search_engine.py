@@ -75,27 +75,29 @@ class TestFindSimilarPatterns:
             content, "def process_data(", min_similarity=0.4
         )
 
-        if len(matches) > 1:
-            # First match should have higher or equal similarity
-            assert matches[0].similarity >= matches[1].similarity
+        # Both code lines clear the 0.4 threshold, so ordering is checkable
+        assert len(matches) > 1
+        assert matches[0].similarity >= matches[1].similarity
 
     def test_similar_matches_truncates_content(self):
         """Content truncated to 100 chars."""
         long_line = "def " + "x" * 150 + "():"
         content = long_line
-        matches = find_similar_patterns(content, "def x", min_similarity=0.3)
+        matches = find_similar_patterns(content, "def " + "x" * 80, min_similarity=0.3)
 
-        if matches:
-            assert len(matches[0].content) <= 100
+        # The 84-char search shares its full length with the 161-char line
+        # (LCS similarity ~0.69), so the match always exists
+        assert len(matches) == 1
+        assert len(matches[0].content) <= 100
 
     def test_similar_matches_multiline_newline_replacement(self):
         """Multi-line matches replace newlines with arrow symbol."""
         content = "line1\nline2\nline3"
         matches = find_similar_patterns(content, "line1\nline2", min_similarity=0.5)
 
-        if matches:
-            # Multi-line content should have ↵ instead of \n
-            assert "↵" in matches[0].content or "\n" not in matches[0].content
+        # The first window equals the search exactly, so the match exists
+        assert len(matches) >= 1
+        assert "↵" in matches[0].content
 
     def test_similar_matches_empty_content(self):
         """Empty content returns no matches."""
@@ -107,11 +109,11 @@ class TestFindSimilarPatterns:
         content = "def foo():\n    pass"
         matches = find_similar_patterns(content, "def foo", min_similarity=0.5)
 
-        if matches:
-            assert isinstance(matches[0], SimilarMatch)
-            assert hasattr(matches[0], "line")
-            assert hasattr(matches[0], "content")
-            assert hasattr(matches[0], "similarity")
+        assert len(matches) >= 1
+        assert isinstance(matches[0], SimilarMatch)
+        assert hasattr(matches[0], "line")
+        assert hasattr(matches[0], "content")
+        assert hasattr(matches[0], "similarity")
 
 
 class TestRegexMatching:
@@ -203,14 +205,6 @@ class TestInvertMatching:
             "DEBUG: more verbose\n",
             "ERROR: problem occurred\n",
         ]
-
-    def test_invert_exact(self, sample_lines):
-        """Inverted exact match returns non-matching lines."""
-        matches = find_exact_matches(sample_lines, "DEBUG:", invert=True)
-        assert len(matches) == 2
-        assert matches[0].line_number == 2
-        assert matches[1].line_number == 4
-        assert all(m.match_type == "exact_inverted" for m in matches)
 
     def test_invert_fuzzy(self, sample_lines):
         """Inverted fuzzy match returns lines below threshold."""

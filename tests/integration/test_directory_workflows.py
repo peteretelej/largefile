@@ -26,39 +26,46 @@ class TestDirectoryWorkflows:
     # Basic listing of real directories
     # ------------------------------------------------------------------
 
-    def test_list_test_data_root(self) -> None:
-        """test_data/ has several known language subdirectories."""
-        result = list_directory(str(self.test_data_dir))
+    @pytest.mark.parametrize(
+        ("subdir", "expect"),
+        [
+            # Root: several language subdirectories present
+            (None, {"dirs": ("python", "java", "go"), "min_dirs": 5}),
+            # python/: at least one .py fixture with real sizes
+            ("python", {"min_files": 1, "suffix": ".py"}),
+            # java/: the spring-application.java fixture
+            ("java", {"min_files": 1, "exact_name": "spring-application.java"}),
+        ],
+    )
+    def test_list_directory_workflows(self, subdir, expect) -> None:
+        """Real test_data listings expose the known fixtures (merged form).
 
-        assert result["total_dirs"] >= 5  # python, java, go, rust, js, ...
-        names = [e["name"] for e in result["entries"]]
-        for lang in ("python", "java", "go"):
-            assert lang in names, f"Expected '{lang}' subdir in test_data"
+        Merged from the test_data-root, python, and java listing tests.
+        """
+        target = self.test_data_dir if subdir is None else self.test_data_dir / subdir
+        result = list_directory(str(target))
 
-    def test_list_python_test_data(self) -> None:
-        """python/ contains exactly one .py fixture file."""
-        python_dir = self.test_data_dir / "python"
-        result = list_directory(str(python_dir))
+        if "dirs" in expect:
+            assert result["total_dirs"] >= expect["min_dirs"]
+            names = [e["name"] for e in result["entries"]]
+            for lang in expect["dirs"]:
+                assert lang in names, f"Expected '{lang}' subdir in test_data"
+            return
 
-        assert result["total_files"] >= 1
-        py_files = [e for e in result["entries"] if e["name"].endswith(".py")]
-        assert len(py_files) >= 1
-        # Sizes should be positive — real source file
-        for e in py_files:
-            assert e["size_bytes"] > 0
-
-    def test_list_java_test_data(self) -> None:
-        """java/ directory contains the spring-application.java file."""
-        java_dir = self.test_data_dir / "java"
-        result = list_directory(str(java_dir))
-
-        names = [e["name"] for e in result["entries"]]
-        assert "spring-application.java" in names
-        java_entry = next(
-            e for e in result["entries"] if e["name"] == "spring-application.java"
-        )
-        assert java_entry["type"] == "file"
-        assert java_entry["size_bytes"] > 0
+        assert result["total_files"] >= expect["min_files"]
+        if "exact_name" in expect:
+            entry = next(
+                e for e in result["entries"] if e["name"] == expect["exact_name"]
+            )
+            assert entry["type"] == "file"
+            assert entry["size_bytes"] > 0
+        else:
+            py_files = [
+                e for e in result["entries"] if e["name"].endswith(expect["suffix"])
+            ]
+            assert len(py_files) >= 1
+            for e in py_files:
+                assert e["size_bytes"] > 0
 
     # ------------------------------------------------------------------
     # Recursive scan

@@ -15,14 +15,16 @@ class TestCodebaseWorkflows:
     def test_data_dir(self):
         return Path(__file__).parent.parent / "test_data"
 
-    def test_web_framework_patterns_comparison(self):
-        """Compare patterns between Django and Laravel web frameworks.
+    def test_multi_language_patterns_comparison(self):
+        """Compare patterns across Django, Laravel, Go, and C# codebases.
 
-        Scenario: Developer migrating from Django to Laravel needs to
-        understand model patterns and validation approaches.
+        Merged scenario: web-framework model comparison plus the
+        cross-language async-pattern sweep (js, py, go, csharp).
         """
         django_models = self.test_data_dir / "python" / "django-models.py"
         laravel_model = self.test_data_dir / "php" / "laravel-model.php"
+        go_daemon = self.test_data_dir / "go" / "docker-daemon.go"
+        csharp_controller = self.test_data_dir / "csharp" / "aspnet-controller.cs"
 
         # Get overview of both frameworks
         django_overview = get_overview(str(django_models))
@@ -48,6 +50,11 @@ class TestCodebaseWorkflows:
         )
         assert total_validation >= 0
 
+        # Cross-language sweep: async patterns in Go and C# fixtures
+        for file_path in (go_daemon, csharp_controller):
+            result = search_content(str(file_path), "async", fuzzy=True)
+            assert result["total_matches"] >= 0
+
     def test_large_javascript_codebase_navigation(self):
         """Navigate large JavaScript utility library effectively.
 
@@ -72,28 +79,6 @@ class TestCodebaseWorkflows:
         map_search = search_content(str(lodash_file), "map", fuzzy=True, max_results=5)
         assert map_search["total_matches"] >= 0
 
-    def test_cross_language_async_patterns(self):
-        """Find async patterns across different programming languages.
-
-        Scenario: Developer wants to understand async patterns across
-        JavaScript, Python, Go, and C# codebases.
-        """
-        files = [
-            self.test_data_dir / "javascript" / "lodash-utility.js",
-            self.test_data_dir / "python" / "django-models.py",
-            self.test_data_dir / "go" / "docker-daemon.go",
-            self.test_data_dir / "csharp" / "aspnet-controller.cs",
-        ]
-
-        async_patterns_found = 0
-        for file_path in files:
-            if file_path.exists():
-                result = search_content(str(file_path), "async", fuzzy=True)
-                async_patterns_found += result["total_matches"]
-
-        # Should find some async patterns across languages
-        assert async_patterns_found >= 0
-
     def test_rust_serialization_code_analysis(self):
         """Analyze Rust serialization library code structure.
 
@@ -116,23 +101,36 @@ class TestCodebaseWorkflows:
         rust_patterns = impl_search["total_matches"] + struct_search["total_matches"]
         assert rust_patterns > 0
 
-    def test_spring_java_application_navigation(self):
-        """Navigate Java Spring application code.
+    def test_spring_java_navigation_and_preview_edit(self):
+        """Navigate Java Spring code and preview a safe edit.
 
-        Scenario: Developer needs to understand Spring Boot
-        application structure and annotations.
+        Merged scenario: Spring application navigation plus preview-mode
+        editing against the same fixture (preview never writes).
         """
         spring_file = self.test_data_dir / "java" / "spring-application.java"
 
         overview = get_overview(str(spring_file))
         assert overview["file_size"] > 0
 
-        # Search for Spring annotations and patterns
+        # Search for Spring annotations and interface declarations
+        # (this fixture declares an interface, not a class)
         annotation_search = search_content(str(spring_file), "@", fuzzy=False)
-        class_search = search_content(str(spring_file), "class", fuzzy=False)
+        interface_search = search_content(str(spring_file), "interface", fuzzy=False)
 
-        assert annotation_search["total_matches"] >= 0
-        assert class_search["total_matches"] >= 0
+        assert annotation_search["total_matches"] > 0
+        assert interface_search["total_matches"] > 0
+
+        # Preview a rename: response carries the diff, file is not written
+        result = edit_content(
+            str(spring_file),
+            changes=[{"search": "ApplicationContext", "replace": "ApplicationCore"}],
+            preview=True,
+            fuzzy=False,
+        )
+
+        assert result["success"] is True
+        assert result["preview"] is not None
+        assert result["backup_created"] is None  # No backup in preview mode
 
     def test_code_search_and_context_extraction(self):
         """Test targeted code search with context extraction.
@@ -160,32 +158,6 @@ class TestCodebaseWorkflows:
             detailed_content = read_content(str(vscode_extension), offset=line_num)
             assert "content" in detailed_content
 
-    def test_safe_code_editing_preview(self):
-        """Test safe code editing with preview mode.
-
-        Scenario: Developer wants to preview code changes before applying
-        them to ensure no unintended modifications.
-        """
-        # Use a small file for editing tests
-        spring_file = self.test_data_dir / "java" / "spring-application.java"
-
-        # Test search and replace in preview mode
-        result = edit_content(
-            str(spring_file),
-            changes=[{"search": "class", "replace": "public class"}],
-            preview=True,
-            fuzzy=False,
-        )
-
-        assert "success" in result
-        assert "preview" in result
-        assert "changes_applied" in result
-
-        # Verify preview mode doesn't actually modify file
-        if result["success"]:
-            assert result["preview"] is not None
-            assert result["backup_created"] is None  # No backup in preview mode
-
 
 class TestJavaWorkflows:
     """Integration tests for Java codebase navigation."""
@@ -194,26 +166,18 @@ class TestJavaWorkflows:
     def test_data_dir(self):
         return Path(__file__).parent.parent / "test_data"
 
-    def test_java_overview_line_count(self):
-        """get_overview returns valid line_count for Java file."""
+    def test_java_overview_shape_and_symbols(self):
+        """Overview of a Java file: line count, list outline, detected symbols.
+
+        Merged from the line-count, outline-is-list, and interface-detection
+        micro-tests.
+        """
         java_file = self.test_data_dir / "java" / "spring-application.java"
         result = get_overview(str(java_file))
         assert result["line_count"] > 0
-
-    def test_java_overview_outline_is_list(self):
-        """get_overview outline is always a list (never crashes)."""
-        java_file = self.test_data_dir / "java" / "spring-application.java"
-        result = get_overview(str(java_file))
         assert isinstance(result["outline"], list)
-
-    def test_java_overview_detects_interface(self):
-        """get_overview outline contains at least one interface or class item."""
-        java_file = self.test_data_dir / "java" / "spring-application.java"
-        result = get_overview(str(java_file))
-        outline = result["outline"]
-        if outline:  # only assert when tree-sitter parsed successfully
-            types = [item["type"] for item in outline]
-            assert "interface" in types or "class" in types
+        types = [item["type"] for item in result["outline"]]
+        assert "interface" in types or "class" in types
 
     def test_java_search_finds_method_names(self):
         """search_content finds methods by name in Java file."""
