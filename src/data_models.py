@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass
@@ -97,11 +97,6 @@ class EditResult:
     similarity_used: float
     match_type: str = "exact"
     backup_created: str | None = None
-    # Enhanced error fields
-    search_attempted: str | None = None
-    fuzzy_enabled: bool | None = None
-    similar_matches: list[SimilarMatch] = field(default_factory=list)
-    suggestion: str | None = None
     # Batch edit fields
     changes_applied: int | None = None
     changes_failed: int | None = None

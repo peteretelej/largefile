@@ -477,38 +477,52 @@ def outline_supported(file_path: str) -> bool:
     return extension in SUPPORTED_LANGUAGES or extension in MARKDOWN_EXTENSIONS
 
 
-_ATX_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+# ATX headings: up to three leading spaces; a closing hash sequence must be
+# preceded by whitespace, so "# C#" keeps its title "C#" while "# Title #"
+# strips the label
+_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)(?:(?<=\s)#+)?\s*$")
 
 
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+# Fence lines: up to three leading spaces (a 4+-space-indented fence line is
+# indented code, not a fence). An info string makes a line an opening fence
+# only; CommonMark forbids info strings on closing fences.
+_FENCE_RE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 
 
-def _fence_char(stripped: str) -> str | None:
-    """Return the fence character if the line opens/closes a code fence."""
-    match = _FENCE_RE.match(stripped)
-    if match:
-        return match.group(1)[0]
-    return None
+def _closes_fence(line: str, fence_char: str, open_len: int) -> bool:
+    """True when the line closes the open fence: same character, at least
+    as long as the opener, and no info string."""
+    match = _FENCE_RE.match(line)
+    if not match:
+        return False
+    marker = match.group("marker")
+    return (
+        marker[0] == fence_char
+        and len(marker) >= open_len
+        and not match.group("info").strip()
+    )
 
 
 def generate_markdown_outline(file_path: str, content: str) -> list[OutlineItem]:
     """Build an outline from ATX headings (``#`` to ``######``) with line numbers.
 
     Lines inside fenced code blocks (``` or ~~~) are skipped so commented-out
-    or example ``#`` text is not mistaken for headings.
+    or example ``#`` text is not mistaken for headings. Only a same-character,
+    info-string-free fence line at least as long as the opener closes a block.
     """
     outline_items: list[OutlineItem] = []
     open_fence: str | None = None
+    open_len = 0
     for line_number, line in enumerate(content.splitlines(), 1):
-        stripped = line.strip()
-        fence = _fence_char(stripped)
         if open_fence:
-            # Only a fence of the same character closes the block
-            if fence == open_fence:
+            if _closes_fence(line, open_fence, open_len):
                 open_fence = None
             continue
-        if fence:
-            open_fence = fence
+        open_match = _FENCE_RE.match(line)
+        if open_match:
+            marker = open_match.group("marker")
+            open_fence = marker[0]
+            open_len = len(marker)
             continue
         match = _ATX_HEADING_RE.match(line)
         if not match:

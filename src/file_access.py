@@ -24,6 +24,9 @@ _UTF7_BOM = b"+/v8"
 # Encoding candidates are (encoding, errors) pairs tried in order
 _EncodingCandidate = tuple[str, str]
 
+# Detection samples at most this many leading bytes of the snapshot
+_DETECT_SAMPLE_BYTES = 65536
+
 
 @functools.lru_cache(maxsize=1)
 def _get_chardet() -> ModuleType:
@@ -45,14 +48,17 @@ def _looks_like_utf7(sample: bytes) -> bool:
     return sample.startswith(_UTF7_BOM)
 
 
-def _decoding_candidates(file_path: str) -> list[_EncodingCandidate]:
-    """Build the ordered (encoding, errors) candidates for decoding a file.
+def _decoding_candidates(data: bytes) -> list[_EncodingCandidate]:
+    """Build the ordered (encoding, errors) candidates for decoding bytes.
 
     UTF-8 first (chardet mis-classifies plain UTF-8/ASCII as utf-7 and other
     codecs), chardet's guess only when strict UTF-8 fails, then a cp1252
     retry, then utf-8 with replacement characters as a last resort.
+
+    Candidates derive from the same byte snapshot the caller decodes, so a
+    file changed between reads can never be decoded with stale detection.
     """
-    sample = _read_bytes_sample(file_path)
+    sample = data[:_DETECT_SAMPLE_BYTES]
     is_utf7 = _looks_like_utf7(sample)
     utf8_primary = "utf-8-sig" if sample.startswith(b"\xef\xbb\xbf") else "utf-8"
 
@@ -396,6 +402,31 @@ def _split_lines(text: str) -> list[str]:
     return lines
 
 
+def _bom_decoded(data: bytes, fold_newlines: bool) -> tuple[str, str] | None:
+    """Decode BOM'd UTF-16/32 data in its own byte order.
+
+    The generic "utf-16"/"utf-32" codecs decode (and would re-encode) in
+    platform byte order, silently rewriting a BE file as LE on write-back.
+    Decoding with the BOM's explicit-endian codec keeps the byte order, and
+    the BOM itself is snipped from the text so it can be restored on
+    write-back as a single BOM character. Returns None when the data has no
+    UTF-16/32 BOM or does not decode cleanly under it.
+    """
+    for bom, encoding in sorted(
+        _TEXT_ENCODING_BOMS.items(), key=lambda item: len(item[0]), reverse=True
+    ):
+        if not data.startswith(bom) or not encoding.startswith(("utf-16", "utf-32")):
+            continue
+        try:
+            text = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        return _normalize_newlines(text) if fold_newlines else text, encoding
+    return None
+
+
 def _decode_bytes(
     data: bytes, candidates: list[_EncodingCandidate], fold_newlines: bool = True
 ) -> tuple[str, str, str | None]:
@@ -404,7 +435,13 @@ def _decode_bytes(
     Returns (text, encoding_used, warning). The warning is set when a
     non-primary encoding or replacement characters were used. With
     fold_newlines=False the text keeps the file's original line endings.
+    A UTF-16/32 BOM short-circuits the chain: the data decodes in its own
+    byte order (see _bom_decoded).
     """
+    bom_result = _bom_decoded(data, fold_newlines)
+    if bom_result is not None:
+        text, encoding = bom_result
+        return text, encoding, None
     first_failure: str | None = None
     last_error: UnicodeDecodeError | None = None
     for index, (encoding, errors) in enumerate(candidates):
@@ -464,7 +501,7 @@ def _read_text_with_fallback(
     is reopened with the next candidate until one succeeds. This keeps
     memory-bounded reads (tail/head) out of whole-file decoding.
     """
-    candidates = _decoding_candidates(canonical_path)
+    candidates = _decoding_candidates(_read_bytes_sample(canonical_path))
     first_failure: str | None = None
     last_error: UnicodeDecodeError | None = None
     for index, (encoding, errors) in enumerate(candidates):
@@ -521,7 +558,7 @@ def _read_file_memory(
             f"Cannot read file {file_path}: {e} - verify the path "
             f"(list_directory) or use get_overview"
         ) from e
-    return _decode_bytes(data, _decoding_candidates(file_path), fold_newlines)
+    return _decode_bytes(data, _decoding_candidates(data), fold_newlines)
 
 
 def _read_file_mmap(
@@ -540,7 +577,7 @@ def _read_file_mmap(
     except OSError:
         # Fall back to regular reading if mmap fails
         return _read_file_memory(file_path, fold_newlines)
-    return _decode_bytes(data, _decoding_candidates(file_path), fold_newlines)
+    return _decode_bytes(data, _decoding_candidates(data), fold_newlines)
 
 
 def _read_file_streaming(
@@ -560,9 +597,8 @@ def _read_file_streaming(
             f"Cannot read file {file_path}: {e} - verify the path "
             f"(list_directory) or use get_overview"
         ) from e
-    return _decode_bytes(
-        b"".join(chunks), _decoding_candidates(file_path), fold_newlines
-    )
+    data = b"".join(chunks)
+    return _decode_bytes(data, _decoding_candidates(data), fold_newlines)
 
 
 def read_file_lines_with_info(file_path: str) -> tuple[list[str], str, str | None]:
@@ -703,19 +739,25 @@ def read_head(file_path: str, num_lines: int) -> dict:
 
 
 def bom_write_encoding(file_path: str) -> str | None:
-    """Return a BOM-emitting codec when the file starts with a known BOM.
+    """Return an explicit-endian codec matching the file's leading BOM.
 
     The encoding reported by the read path would silently drop the BOM on
-    write-back (a utf-8-sig file reads back as plain "utf-8"); these codecs
-    emit the BOM again. UTF-16/UTF-32 emission uses platform byte order.
+    write-back (a utf-8-sig file reads back as plain "utf-8", BOM'd
+    UTF-16/32 reads back BOM-less), so callers re-emit the BOM explicitly.
+    The UTF-16/32 codecs are byte-order-explicit: platform-order codecs
+    ("utf-16") would silently rewrite a BE file as LE.
     """
     sample = _read_bytes_sample(file_path, 4)
     if sample.startswith(b"\xef\xbb\xbf"):
         return "utf-8-sig"
-    if sample.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
-        return "utf-32"
-    if sample.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return "utf-16"
+    if sample.startswith(b"\xff\xfe\x00\x00"):
+        return "utf-32-le"
+    if sample.startswith(b"\x00\x00\xfe\xff"):
+        return "utf-32-be"
+    if sample.startswith(b"\xff\xfe"):
+        return "utf-16-le"
+    if sample.startswith(b"\xfe\xff"):
+        return "utf-16-be"
     return None
 
 

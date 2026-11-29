@@ -110,6 +110,13 @@ def find_fuzzy_matches(
     return sorted(matches, key=lambda x: x.similarity_score, reverse=True)
 
 
+# The itimer is armed slightly under the budget so alarm delivery latency
+# (scheduling overshoot under load) does not push actual elapsed past the
+# configured search_timeout; the monotonic deadline stays at the full budget
+# as the between-lines backstop.
+_ALARM_MARGIN_S = 0.05
+
+
 def find_regex_matches(
     lines: list[str],
     pattern: str,
@@ -152,7 +159,7 @@ def find_regex_matches(
     matches = []
     if use_alarm and _SETITIMER is not None and _SIGALRM is not None:
         previous_handler = signal.signal(_SIGALRM, _on_alarm)
-        previous_timer = _SETITIMER(_ITIMER_REAL, timeout)
+        previous_timer = _SETITIMER(_ITIMER_REAL, max(timeout - _ALARM_MARGIN_S, 0.01))
     try:
         try:
             for line_num, line in enumerate(lines, 1):

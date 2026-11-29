@@ -22,6 +22,7 @@ from src.file_access import (
     is_binary_file,
     normalize_path,
     read_file_content,
+    read_file_content_with_info,
     read_file_lines,
     read_head,
     read_tail,
@@ -1218,3 +1219,30 @@ class TestAtomicCopyFile:
 
         assert dst.read_bytes() == b"original"
         assert list(tmp_path.glob("*.tmp")) == []
+
+
+class TestDecodeSnapshotConsistency:
+    """Detection must use the bytes being decoded, never a second read (T1839)."""
+
+    def test_stale_detection_sample_cannot_poison_decode(self, tmp_path):
+        """A detection read of different bytes must not decode the file wrong.
+
+        Simulates the TOCTOU window: before the fix, detection sampled the
+        file in a separate read, so bytes swapped between the sample and the
+        full read were decoded with the stale codec guess (cp1252 mojibake).
+        """
+        path = tmp_path / "swapped.txt"
+        text = "hello world\nsecond\n"
+        path.write_bytes(b"\xfe\xff" + text.encode("utf-16-be"))
+
+        # Poison the detection sample with bytes of an unrelated plain file
+        def _poisoned_sample(file_path: str, size: int = 65536) -> bytes:
+            return b"plain ascii text\n"
+
+        with patch("src.file_access._read_bytes_sample", _poisoned_sample):
+            content, encoding_used, _warning = read_file_content_with_info(
+                str(path), raw=True
+            )
+
+        assert encoding_used == "utf-16-be"
+        assert content == text

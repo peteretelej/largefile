@@ -7,49 +7,17 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from src.data_models import Change, SimilarMatch
+from src.data_models import Change
 from src.editor import (
     apply_batch_edits,
-    atomic_edit_file,
     batch_edit_content,
     find_match_with_position,
-    generate_suggestion,
 )
 from src.file_access import create_backup
 
 
 class TestEditor:
     """Test editor core functions."""
-
-    def test_content_replacement(self):
-        """Test find/replace operations with actual files."""
-        # Create a temporary file
-        original_content = "Hello world\nThis is a test\nHello again"
-
-        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
-            f.write(original_content)
-            temp_path = f.name
-
-        try:
-            # Test atomic edit with exact match
-            result = atomic_edit_file(
-                temp_path,
-                "Hello world",
-                "Hi world",
-                preview=True,  # Preview mode
-                fuzzy=False,
-            )
-
-            # Result should be EditResult object
-            assert hasattr(result, "success")
-            assert hasattr(result, "changes_made")
-
-            if result.success:
-                assert result.changes_made > 0
-                assert hasattr(result, "preview")
-
-        finally:
-            Path(temp_path).unlink()
 
     def test_backup_handling(self):
         """Test backup file creation."""
@@ -76,110 +44,6 @@ class TestEditor:
 
             # Clean up backup
             Path(backup_info.path).unlink()
-
-        finally:
-            Path(temp_path).unlink()
-
-
-class TestGenerateSuggestion:
-    """Test suggestion generation for enhanced error messages."""
-
-    def test_suggestion_with_matches_fuzzy_enabled(self):
-        """Generates appropriate suggestion when matches found with fuzzy enabled."""
-        matches = [
-            SimilarMatch(line=42, content="def process_data(items):", similarity=0.94),
-            SimilarMatch(
-                line=100, content="def process_data_async(items):", similarity=0.85
-            ),
-        ]
-        suggestion = generate_suggestion(matches, fuzzy_enabled=True)
-
-        assert "2 similar pattern" in suggestion
-        assert "Use one as your search text" in suggestion
-
-    def test_suggestion_with_near_match_fuzzy_disabled(self):
-        """Suggests enabling fuzzy for near-matches."""
-        matches = [SimilarMatch(line=42, content="def foo()", similarity=0.95)]
-        suggestion = generate_suggestion(matches, fuzzy_enabled=False)
-
-        assert "near-match" in suggestion or "line 42" in suggestion
-        assert "fuzzy" in suggestion.lower()
-
-    def test_suggestion_with_lower_similarity_fuzzy_disabled(self):
-        """Suggests enabling fuzzy for lower similarity matches."""
-        matches = [SimilarMatch(line=10, content="def bar()", similarity=0.7)]
-        suggestion = generate_suggestion(matches, fuzzy_enabled=False)
-
-        assert "similar pattern" in suggestion
-        assert "fuzzy" in suggestion.lower()
-
-    def test_suggestion_no_matches_fuzzy_enabled(self):
-        """Suggests verifying search text when no matches with fuzzy enabled."""
-        suggestion = generate_suggestion([], fuzzy_enabled=True)
-
-        assert "No similar patterns found" in suggestion
-        assert "Verify" in suggestion
-
-    def test_suggestion_no_matches_fuzzy_disabled(self):
-        """Suggests enabling fuzzy when no matches and fuzzy disabled."""
-        suggestion = generate_suggestion([], fuzzy_enabled=False)
-
-        assert "No similar patterns found" in suggestion
-        assert "fuzzy" in suggestion.lower()
-
-
-class TestEnhancedErrorResponses:
-    """Test enhanced error responses include similar matches."""
-
-    def test_edit_failure_includes_similar_matches(self):
-        """Edit failure with fuzzy returns similar matches."""
-        content = "def process_data(items):\n    pass\ndef other_func():\n    pass"
-
-        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".py") as f:
-            f.write(content)
-            temp_path = f.name
-
-        try:
-            # Search for something that won't fuzzy match (too different)
-            # but has some similarity for the similar_matches feature
-            result = atomic_edit_file(
-                temp_path,
-                "def completely_different_function_name(",
-                "def new_function(",
-                preview=True,
-                fuzzy=True,
-            )
-
-            assert result.success is False
-            assert result.search_attempted == "def completely_different_function_name("
-            assert result.fuzzy_enabled is True
-            assert result.suggestion is not None
-            # Fields should be populated even if no similar matches found
-            assert isinstance(result.similar_matches, list)
-
-        finally:
-            Path(temp_path).unlink()
-
-    def test_edit_failure_without_fuzzy_includes_similar_matches(self):
-        """Edit failure without fuzzy also returns similar matches."""
-        content = "def foo():\n    pass"
-
-        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".py") as f:
-            f.write(content)
-            temp_path = f.name
-
-        try:
-            result = atomic_edit_file(
-                temp_path,
-                "def bar()",  # Not in file
-                "def baz()",
-                preview=True,
-                fuzzy=False,
-            )
-
-            assert result.success is False
-            assert result.fuzzy_enabled is False
-            assert result.suggestion is not None
 
         finally:
             Path(temp_path).unlink()
@@ -563,3 +427,55 @@ class TestLineEndingPreservation:
                     assert fh.read() == 'value = "a\u2028b"\r\nnew = 2\r\n'
 
         Path(temp_path).unlink(missing_ok=True)
+
+
+class TestEncodingByteOrderPreservation:
+    """Edits must preserve a BOM'd file's byte order, not the platform's (T1851)."""
+
+    @staticmethod
+    def _edit_and_read_bytes(tmp_path, raw: bytes) -> bytes:
+        path = tmp_path / "encoded.txt"
+        path.write_bytes(raw)
+
+        with tempfile.TemporaryDirectory() as backup_dir:
+            with patch("src.file_access.config") as mock_config:
+                mock_config.backup_dir = backup_dir
+                mock_config.max_backups = 10
+                mock_config.memory_threshold = 50 * 1024 * 1024
+
+                result = batch_edit_content(
+                    str(path),
+                    changes=[Change(search="hello", replace="goodbye")],
+                    fuzzy=False,
+                    preview=False,
+                )
+
+                assert result.success is True, result.preview
+
+        return path.read_bytes()
+
+    def _assert_round_trip(self, tmp_path, bom: bytes, codec: str) -> None:
+        text = "hello world\nsecond\n"
+        raw = bom + text.encode(codec)
+        out = self._edit_and_read_bytes(tmp_path, raw)
+
+        assert out.startswith(bom), f"BOM {bom!r} not preserved (got {out[:4]!r})"
+        assert out[2 if len(bom) == 2 else 4 :].decode(codec) == (
+            "goodbye world\nsecond\n"
+        )
+
+    def test_utf16_be_bom_and_byte_order_preserved(self, tmp_path):
+        """A UTF-16BE BOM'd file stays BE after an edit (was rewritten LE)."""
+        self._assert_round_trip(tmp_path, b"\xfe\xff", "utf-16-be")
+
+    def test_utf16_le_bom_and_byte_order_preserved(self, tmp_path):
+        """A UTF-16LE BOM'd file stays LE after an edit."""
+        self._assert_round_trip(tmp_path, b"\xff\xfe", "utf-16-le")
+
+    def test_utf32_be_bom_and_byte_order_preserved(self, tmp_path):
+        """A UTF-32BE BOM'd file stays BE after an edit."""
+        self._assert_round_trip(tmp_path, b"\x00\x00\xfe\xff", "utf-32-be")
+
+    def test_utf32_le_bom_and_byte_order_preserved(self, tmp_path):
+        """A UTF-32LE BOM'd file stays LE after an edit."""
+        self._assert_round_trip(tmp_path, b"\xff\xfe\x00\x00", "utf-32-le")

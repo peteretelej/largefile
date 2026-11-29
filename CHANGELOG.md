@@ -5,6 +5,27 @@ Notable changes to the Largefile MCP Server are documented here. For versions
 
 ## Unreleased
 
+### Fidelity fixes
+
+- UTF-16/32 files keep their byte order through edits: a BOM'd UTF-16BE file
+  used to be rewritten in platform (little-endian) byte order, changing the
+  file's byte identity. BOM'd UTF-16/32 files now decode under their
+  explicit-endian codec and write back with the original BOM and order.
+- Encoding detection and decoding share one byte snapshot: the detector
+  previously re-read the file separately from the decode, so a file swapped
+  between the two reads could be decoded with a stale codec guess (mojibake).
+- Regex search deadlines hold their budget: the SIGALRM itimer is armed
+  slightly under `search_timeout` so alarm delivery latency under load no
+  longer pushes actual elapsed past the configured timeout.
+- Markdown outline fixes: ATX headings indented 1-3 spaces are recognized
+  (4+ spaces stay indented code), a closing hash sequence is only stripped
+  when preceded by whitespace (`# C#` now extracts the title `C#`), a fence
+  line with an info string (` ```python `) no longer closes an open backtick
+  fence, and 4+-space-indented fence lines are content rather than fences.
+- Removed the dead single-edit path (`atomic_edit_file`/`replace_content`);
+  `edit_content` (batch) is the only edit tool and now handles all encoding
+  cases the dead path covered.
+
 ### Agent experience
 
 - File discovery and gitignore filtering: a new `find_files` tool finds files

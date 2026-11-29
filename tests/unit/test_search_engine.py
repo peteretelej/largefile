@@ -3,11 +3,14 @@
 Test fuzzy matching, similarity search, and enhanced error messages.
 """
 
+import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
 
+from src.config import config
 from src.data_models import SimilarMatch
 from src.exceptions import FileAccessError, SearchError
 from src.search_engine import (
@@ -392,3 +395,24 @@ class TestSearchContentTool:
         first_result = result["results"][0]
         assert len(first_result["context_before"]) <= 2
         assert len(first_result["context_after"]) <= 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGALRM unavailable on Windows")
+class TestRegexWallTimeBudget:
+    """Elapsed wall time of an aborted regex must track the configured
+    search_timeout budget (T1871)."""
+
+    def test_timeout_bounds_elapsed_wall_time(self, monkeypatch):
+        """A deliberately slow regex aborts within timeout + tolerance."""
+        monkeypatch.setattr(config, "search_timeout", 1)
+        # One catastrophic line (uninterrupted match would take tens of
+        # seconds): the SIGALRM interrupt, not the between-lines check,
+        # is what aborts it, so elapsed measures the itimer budget
+        lines = ["a" * 28]
+
+        start = time.monotonic()
+        with pytest.raises(SearchError, match="timed out"):
+            find_regex_matches(lines, r"(a+)+b")
+        elapsed = time.monotonic() - start
+
+        assert elapsed <= 1 + 0.25
