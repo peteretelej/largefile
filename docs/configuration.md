@@ -29,20 +29,20 @@ LARGEFILE_MMAP_THRESHOLD_MB=500
 
 ### Line Handling
 
-Configure line truncation for very long lines:
+Configure long-line reporting and search output truncation:
 
 ```bash
-# Trigger truncation for lines longer than this (default: 1000)
+# Threshold for get_overview long_lines statistics (default: 1000)
 LARGEFILE_MAX_LINE_LENGTH=1000
 
-# Display length for truncated lines (default: 500)
+# Display truncation length for search match and context lines (default: 500)
 LARGEFILE_TRUNCATE_LENGTH=500
 ```
 
 **Behavior:**
-- Lines exceeding `MAX_LINE_LENGTH` are truncated in overview and search results
-- Original file content is never modified
-- Full content available via `read_content` tool
+- `LARGEFILE_MAX_LINE_LENGTH` sets the `long_lines.threshold` metric reported by `get_overview`
+- `LARGEFILE_TRUNCATE_LENGTH` truncates long match and context lines in search results
+- Original file content is never modified; full lines remain available via `read_content`
 
 ### Response Token Budget
 
@@ -53,7 +53,7 @@ Cap how much data the search and read tools may return, measured in estimated to
 LARGEFILE_MAX_OUTPUT_TOKENS=4000
 ```
 
-When a response would exceed this budget, results stop early and `truncated` is set (plus `next_offset` where the read can be resumed). Budgeted responses also report `estimated_tokens`, the estimated token count of the returned payload. The budget applies to `search_content` results, `read_content` windows, `get_overview` outlines, `read_enclosing` output, and `search_directory` per-file results.
+When a response would exceed this budget, results stop early and `truncated` is set (plus `next_offset` where the read can be resumed). Budgeted responses also report `estimated_tokens`, the estimated token count of the returned payload. The budget applies to `search_content` results, `read_content` windows, `get_overview` outlines, `read_enclosing` output, `list_directory` entries, `search_directory` per-file results, and `find_files` results.
 
 Token counts use a documented approximation: 4 ASCII characters per token (ceiling), and each non-ASCII code point (CJK characters, emoji) counted as ~1 token. This keeps CJK-heavy output from silently overflowing host context limits, which a pure byte budget under-counts.
 
@@ -319,22 +319,22 @@ LARGEFILE_RESPECT_GITIGNORE=true
 Control the `search_directory` tool behaviour:
 
 ```bash
-# Maximum total matches returned by search_directory across all files (default: 100)
+# Maximum total matches returned by search_directory (or files returned by find_files) (default: 100)
 LARGEFILE_MAX_DIR_SEARCH_RESULTS=100
 
-# Maximum number of files visited by search_directory before stopping (default: 10000)
+# Maximum number of files visited by search_directory / find_files before stopping (default: 10000)
 # Prevents runaway walks on very large directory trees (e.g. searching /)
 LARGEFILE_MAX_DIR_SEARCH_FILES=10000
 ```
 
 **Notes:**
-- `LARGEFILE_MAX_DIR_SEARCH_RESULTS` is a hard cap on *total matches* (not files).
+- `LARGEFILE_MAX_DIR_SEARCH_RESULTS` is a hard cap on *total matches* in `search_directory` (and default `max_results` in `find_files`).
   When reached, `truncated=True` and `truncated_at` indicates where scanning stopped.
 - `LARGEFILE_MAX_DIR_SEARCH_FILES` is a hard cap on *files visited* (not matches).
   Protects against very deep or wide trees; `truncated=True` is set when triggered.
   `find_files` uses the same cap during its walk.
-- `LARGEFILE_IGNORED_DIR_PATTERNS` is shared with `list_directory` (one config
-  controls both tools).
+- `LARGEFILE_IGNORED_DIR_PATTERNS` is shared by `list_directory`, `search_directory`,
+  and `find_files`.
 - `LARGEFILE_RESPECT_GITIGNORE` is shared by `list_directory`, `search_directory`,
   and `find_files`; each tool accepts a per-call `respect_gitignore` override.
 - `fuzzy=False` is the default for `search_directory`; enabling it on large trees

@@ -63,6 +63,7 @@ class TestListDirectoryBasic:
             "total_dirs",
             "truncated",
             "truncated_at",
+            "estimated_tokens",
         }
         assert set(result.keys()) == expected
         # Input-echo contract: the scanned path comes back verbatim

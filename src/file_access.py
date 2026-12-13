@@ -135,18 +135,18 @@ _TEXT_ENCODING_BOMS: dict[bytes, str] = {
     b"\xef\xbb\xbf": "utf-8-sig",
 }
 
-# Known binary file signatures (magic bytes)
+# Unambiguous binary file signatures (magic bytes). Short printable-ASCII
+# prefixes (BM, MZ, RIFF, BZh, ID3) are validated with header checks in
+# _match_binary_signature so plain text starting with those letters is not
+# misclassified as binary.
 _BINARY_SIGNATURES: dict[bytes, str] = {
     # Images
     b"\x89PNG\r\n\x1a\n": "image",
     b"\xff\xd8\xff": "image",  # JPEG
     b"GIF87a": "image",
     b"GIF89a": "image",
-    b"RIFF": "image",  # WebP (also other formats)
-    b"BM": "image",  # BMP
     # Executables
     b"\x7fELF": "executable",  # Linux/Unix
-    b"MZ": "executable",  # Windows PE
     b"\xfe\xed\xfa\xce": "executable",  # Mach-O 32-bit
     b"\xfe\xed\xfa\xcf": "executable",  # Mach-O 64-bit
     b"\xcf\xfa\xed\xfe": "executable",  # Mach-O 64-bit (reversed)
@@ -155,7 +155,6 @@ _BINARY_SIGNATURES: dict[bytes, str] = {
     b"PK\x03\x04": "compressed",  # ZIP
     b"PK\x05\x06": "compressed",  # ZIP (empty)
     b"\x1f\x8b": "compressed",  # gzip
-    b"BZh": "compressed",  # bzip2
     b"\xfd7zXZ\x00": "compressed",  # xz
     b"Rar!\x1a\x07": "compressed",  # RAR
     b"7z\xbc\xaf\x27\x1c": "compressed",  # 7z
@@ -165,12 +164,51 @@ _BINARY_SIGNATURES: dict[bytes, str] = {
     # Databases
     b"SQLite format 3": "database",
     # Media
-    b"ID3": "media",  # MP3 with ID3v2
     b"\xff\xfb": "media",  # MP3 frame
     b"\xff\xfa": "media",  # MP3 frame
     b"OggS": "media",  # Ogg
     b"fLaC": "media",  # FLAC
 }
+
+
+def _match_binary_signature(chunk: bytes) -> str | None:
+    """Return a binary format hint if chunk starts with a known binary header."""
+    for sig, hint in _BINARY_SIGNATURES.items():
+        if chunk.startswith(sig):
+            return hint
+
+    if (
+        chunk.startswith(b"BM")
+        and len(chunk) >= 14
+        and chunk[6:10] == b"\x00\x00\x00\x00"
+    ):
+        return "image"
+    if chunk.startswith(b"RIFF") and len(chunk) >= 12:
+        fourcc = chunk[8:12]
+        if fourcc == b"WEBP":
+            return "image"
+        if fourcc in (b"WAVE", b"AVI ", b"ACON", b"RMID"):
+            return "media"
+    if chunk.startswith(b"MZ") and b"\x00" in chunk:
+        return "executable"
+    if (
+        chunk.startswith(b"BZh")
+        and len(chunk) >= 10
+        and 0x31 <= chunk[3] <= 0x39
+        and chunk[4:10] in (b"1AY&SY", b"\x17rE8P\x90")
+    ):
+        return "compressed"
+    if (
+        chunk.startswith(b"ID3")
+        and len(chunk) >= 10
+        and chunk[3] < 0xFF
+        and chunk[4] < 0xFF
+        and (chunk[5] & 0x0F) == 0
+        and all(b < 0x80 for b in chunk[6:10])
+        and any(b < 0x09 or 0x0E <= b < 0x20 for b in chunk[:10])
+    ):
+        return "media"
+    return None
 
 
 def is_binary_file(path: str, check_bytes: int = 8192) -> tuple[bool, str | None]:
@@ -199,9 +237,9 @@ def is_binary_file(path: str, check_bytes: int = 8192) -> tuple[bool, str | None
             return False, None  # Empty file is not binary
 
         # Step 1: Check for known binary file signatures
-        for sig, hint in _BINARY_SIGNATURES.items():
-            if chunk.startswith(sig):
-                return True, hint
+        hint = _match_binary_signature(chunk)
+        if hint is not None:
+            return True, hint
 
         # Step 2: Check for text encoding BOMs (sorted by length, longest first)
         for bom in sorted(_TEXT_ENCODING_BOMS.keys(), key=len, reverse=True):
@@ -525,7 +563,15 @@ def _read_text_with_fallback(
     memory-bounded reads (tail/head) out of whole-file decoding while hashing
     raw file bytes in the same single pass.
     """
-    candidates = _decoding_candidates(_read_bytes_sample(canonical_path))
+    sample = _read_bytes_sample(canonical_path)
+    candidates = _decoding_candidates(sample)
+    for bom in sorted(_TEXT_ENCODING_BOMS, key=len, reverse=True):
+        if sample.startswith(bom):
+            bom_enc = _TEXT_ENCODING_BOMS[bom]
+            if bom_enc.startswith(("utf-16", "utf-32")):
+                stream_codec = "utf-16" if bom_enc.startswith("utf-16") else "utf-32"
+                candidates = [(stream_codec, "strict"), *candidates]
+            break
     first_failure: str | None = None
     last_error: UnicodeDecodeError | None = None
     for index, (encoding, errors) in enumerate(candidates):
@@ -576,8 +622,8 @@ def _read_bytes_mmap(file_path: str) -> bytes:
             f"Cannot read file {file_path}: {e} - verify the path "
             f"(list_directory) or use get_overview"
         ) from e
-    except OSError:
-        # Fall back to regular reading if mmap fails
+    except (OSError, ValueError):
+        # Fall back to regular reading if mmap fails (e.g. empty/truncated file)
         return _read_bytes_memory(file_path)
 
 

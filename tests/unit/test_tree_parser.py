@@ -128,7 +128,7 @@ class TestSupportedLanguages:
     def test_jsx_tsx_mapped_correctly(self):
         """JSX and TSX use correct parsers."""
         assert SUPPORTED_LANGUAGES[".jsx"] == "javascript"
-        assert SUPPORTED_LANGUAGES[".tsx"] == "typescript"
+        assert SUPPORTED_LANGUAGES[".tsx"] == "tsx"
 
 
 class TestSimpleOutline:

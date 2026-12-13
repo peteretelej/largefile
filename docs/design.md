@@ -135,7 +135,7 @@ File → Canonicalize → Tools
     [Overview] [Search+Fuzzy] [Semantic Read] [Enclosing Definition] [Search/Replace Edit] [Directory Tools]
 ```
 
-## Tools (8 Total)
+## Tools (9 Total)
 
 ### Research-Backed Progressive Workflow
 
@@ -232,8 +232,9 @@ def revert_edit(
 def list_directory(
     absolute_dir_path: str,
     max_depth: int = 1,                  # Recursion depth
-    max_entries: int | None = None,      # Defaults to config (200)
+    max_entries: int | None = None,      # Defaults to config (200), max 1000
     include_hidden: bool = False,
+    respect_gitignore: bool | None = None,
 ) -> dict
 ```
 
@@ -247,13 +248,14 @@ def search_directory(
     absolute_dir_path: str,
     pattern: str,
     include_pattern: str = "*",    # fnmatch glob on file names
-    max_results: int | None = None,  # Defaults to config (100)
+    max_results: int | None = None,  # Defaults to config (100), max 500
     context_lines: int = 2,
     fuzzy: bool | None = None,     # None = off (expensive on trees)
     regex: bool = False,
     case_sensitive: bool = False,
     invert: bool = False,
     include_hidden: bool = False,
+    respect_gitignore: bool | None = None,
 ) -> dict
 ```
 
@@ -333,7 +335,7 @@ class EditResult:
 - **<50MB**: Memory loading
 - **50-500MB**: Memory-mapped access
 - **>500MB**: Streaming processing for very large files
-- **Line truncation**: Auto-truncate lines >1000 chars for overview
+- **Long lines**: Report lines >1000 chars in overview `long_lines` stats; truncate search match/context lines at 500 chars
 - **Atomic operations**: File writes use temp file + rename for integrity
 - **Automatic backups**: Created before edits in `~/.largefile/backups/` with collision-proof names (`{filename}.{path_hash}.{id}`, path hash = first 8 chars of MD5 of the absolute path)
 
@@ -398,7 +400,7 @@ src/
 
 ## LLM Usage Patterns
 
-**Design Philosophy**: 8 focused, composable tools that LLMs can chain creatively.
+**Design Philosophy**: 9 focused, composable tools that LLMs can chain creatively.
 
 ### Common Workflows
 
@@ -475,7 +477,7 @@ implementation = read_content(
 
 **Log Analysis (v0.2.0)**
 ```
-1. read_content(file, 1000, mode="tail") → Last 1000 lines
+1. read_content(file, limit=1000, mode="tail") → Last 1000 lines
 2. search_content("ERROR") → Find issues in recent entries
 3. read_content(error.line_number) → Get context
 ```

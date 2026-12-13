@@ -135,7 +135,7 @@ Other file types use text-based analysis with graceful fallback.
 
 | Size     | Strategy                                |
 | -------- | --------------------------------------- |
-| < 50MB   | Full memory loading with AST caching    |
+| < 50MB   | Full memory loading                     |
 | 50-500MB | Memory-mapped access                    |
 | > 500MB  | Streaming (tail/head modes recommended) |
 

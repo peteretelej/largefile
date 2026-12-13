@@ -258,7 +258,15 @@ def search_file(
             # For non-inverted fuzzy, also check exact matches
             exact_matches = find_exact_matches(lines, pattern, case_sensitive, invert)
             return combine_results(exact_matches, fuzzy_matches)
-        return fuzzy_matches
+        # Inverted fuzzy must also exclude lines that literally contain the pattern
+        exact_hits = {
+            m.line_number
+            for m in find_exact_matches(lines, pattern, case_sensitive, False)
+        }
+        return sorted(
+            (m for m in fuzzy_matches if m.line_number not in exact_hits),
+            key=lambda m: m.line_number,
+        )
 
     # Exact match mode
     return find_exact_matches(lines, pattern, case_sensitive, invert)

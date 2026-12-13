@@ -59,7 +59,7 @@ SUPPORTED_LANGUAGES = {
     ".js": "javascript",
     ".jsx": "javascript",
     ".ts": "typescript",
-    ".tsx": "typescript",
+    ".tsx": "tsx",
     ".rs": "rust",
     ".go": "go",
     ".java": "java",
@@ -135,6 +135,10 @@ def get_language_parser(file_extension: str) -> Any | None:
             import tree_sitter_typescript
 
             language_capsule = tree_sitter_typescript.language_typescript()
+        elif language_name == "tsx":
+            import tree_sitter_typescript
+
+            language_capsule = tree_sitter_typescript.language_tsx()
         elif language_name == "rust":
             import tree_sitter_rust
 
@@ -254,8 +258,15 @@ def find_node_at_line(node: Any, target_line: int) -> Any | None:
     if not node:
         return None
 
+    # Tree-sitter end_point is exclusive: a node ending at column 0 of the
+    # next line (e.g. C/C++/C# preprocessor directives including their trailing
+    # newline) belongs to the previous line, not target_line.
+    end_row = node.end_point[0]
+    if end_row > node.start_point[0] and node.end_point[1] == 0:
+        end_row -= 1
+
     # Check if this node contains the target line
-    if node.start_point[0] <= target_line <= node.end_point[0]:
+    if node.start_point[0] <= target_line <= end_row:
         # Check children first (more specific). Anonymous tokens (keywords,
         # operators) are skipped so a `class` keyword token never shadows
         # the definition node that contains it.
@@ -536,9 +547,11 @@ def _extract_markdown_sections(
         open_match = _FENCE_RE.match(line)
         if open_match:
             marker = open_match.group("marker")
-            open_fence = marker[0]
-            open_len = len(marker)
-            continue
+            # CommonMark 4.5: backtick fence info strings cannot contain backticks
+            if not (marker[0] == "`" and "`" in open_match.group("info")):
+                open_fence = marker[0]
+                open_len = len(marker)
+                continue
         match = _ATX_HEADING_RE.match(line)
         if not match:
             continue
@@ -1163,6 +1176,19 @@ def extract_node_name(
     return None
 
 
+def _unwrap_c_declarator(declarator: Any, wrapper_types: tuple[str, ...]) -> Any:
+    """Unwrap pointer/reference/parenthesized declarators in C/C++ ASTs."""
+    while declarator is not None and declarator.type in wrapper_types:
+        next_decl = declarator.child_by_field_name("declarator")
+        if next_decl is None:
+            next_decl = next(
+                (c for c in declarator.children if c.is_named and c.type != "comment"),
+                None,
+            )
+        declarator = next_decl
+    return declarator
+
+
 def _extract_c_function_name(node: Any) -> str | None:
     """Resolve a C/C++ ``function_definition`` name from its declarator chain.
 
@@ -1171,16 +1197,16 @@ def _extract_c_function_name(node: Any) -> str | None:
     pointer wrappers, and appears as ``field_identifier`` or
     ``qualified_identifier`` for class members.
     """
-    declarator = node.child_by_field_name("declarator")
-    while declarator is not None and declarator.type in (
-        "pointer_declarator",
-        "reference_declarator",
-        "parenthesized_declarator",
-    ):
-        declarator = declarator.child_by_field_name("declarator")
+    declarator = _unwrap_c_declarator(
+        node.child_by_field_name("declarator"),
+        ("pointer_declarator", "reference_declarator", "parenthesized_declarator"),
+    )
     if declarator is None or declarator.type != "function_declarator":
         return None
-    name_node = declarator.child_by_field_name("declarator")
+    name_node = _unwrap_c_declarator(
+        declarator.child_by_field_name("declarator"),
+        ("parenthesized_declarator",),
+    )
     if name_node is not None and name_node.type in (
         "identifier",
         "field_identifier",
@@ -1216,15 +1242,12 @@ def _extract_property_name(node: Any) -> str | None:
     PHP wraps the ``variable_name`` inside a ``property_element``; Kotlin
     wraps the ``identifier`` inside a ``variable_declaration``.
     """
-    name = extract_node_name(node, ("identifier", "name", "variable"))
-    if name:
-        return name
     for child in node.children:
         if child.type == "variable_declaration":
             return extract_node_name(child, "identifier")
         if child.type == "property_element":
             return extract_node_name(child, "variable_name")
-    return None
+    return extract_node_name(node, ("identifier", "name", "variable"))
 
 
 def _kotlin_interface_name(node: Any) -> str | None:
@@ -1271,12 +1294,10 @@ def _extract_type_definition_name(node: Any) -> str | None:
     pointer/reference declarators. Function-pointer typedefs resolve
     through a parenthesized declarator and yield no simple name.
     """
-    declarator = node.child_by_field_name("declarator")
-    while declarator is not None and declarator.type in (
-        "pointer_declarator",
-        "reference_declarator",
-    ):
-        declarator = declarator.child_by_field_name("declarator")
+    declarator = _unwrap_c_declarator(
+        node.child_by_field_name("declarator"),
+        ("pointer_declarator", "reference_declarator"),
+    )
     if declarator is not None and declarator.type in (
         "type_identifier",
         "identifier",
@@ -1297,12 +1318,10 @@ def _extract_c_declaration_name(node: Any) -> str | None:
     variables, whose declarator resolves through a parenthesized wrapper
     instead of a name-like node.
     """
-    declarator = node.child_by_field_name("declarator")
-    while declarator is not None and declarator.type in (
-        "pointer_declarator",
-        "reference_declarator",
-    ):
-        declarator = declarator.child_by_field_name("declarator")
+    declarator = _unwrap_c_declarator(
+        node.child_by_field_name("declarator"),
+        ("pointer_declarator", "reference_declarator"),
+    )
     if declarator is None or declarator.type != "function_declarator":
         return None
     inner = declarator.child_by_field_name("declarator")
@@ -1354,7 +1373,7 @@ def _is_definition_node(node: Any) -> bool:
 def generate_simple_outline(file_path: str, content: str) -> list[OutlineItem]:
     """Generate a simple text-based outline when tree-sitter is not available."""
     file_extension = Path(file_path).suffix.lower()
-    lines = content.splitlines()
+    lines = _split_markdown_lines(content)
     outline_items = []
 
     # Basic patterns for different languages
@@ -1518,6 +1537,16 @@ def generate_simple_outline(file_path: str, content: str) -> list[OutlineItem]:
     return outline_items
 
 
+def _fallback_line_chunk(content: str, target_line: int) -> tuple[str, int, int]:
+    lines = _split_markdown_lines(content)
+    if not lines or target_line > len(lines):
+        return "", min(target_line, len(lines) + 1), len(lines)
+    start_line = max(1, target_line - 10)
+    end_line = min(len(lines), target_line + 10)
+    chunk_lines = lines[start_line - 1 : end_line]
+    return "\n".join(chunk_lines), start_line, end_line
+
+
 def get_semantic_chunk(
     file_path: str, content: str, target_line: int
 ) -> tuple[str, int, int]:
@@ -1525,12 +1554,7 @@ def get_semantic_chunk(
     tree = parse_file_content(file_path, content)
 
     if not tree:
-        # Fall back to simple line-based chunk
-        lines = content.splitlines()
-        start_line = max(1, target_line - 10)
-        end_line = min(len(lines), target_line + 10)
-        chunk_lines = lines[start_line - 1 : end_line]
-        return "\n".join(chunk_lines), start_line, end_line
+        return _fallback_line_chunk(content, target_line)
 
     try:
         # Find the node containing the target line
@@ -1545,27 +1569,17 @@ def get_semantic_chunk(
             end_line = containing_node.end_point[0] + 1
 
             # Add some context around the node
-            lines = content.splitlines()
+            lines = _split_markdown_lines(content)
             context_start = max(1, start_line - 2)
             context_end = min(len(lines), end_line + 2)
 
             chunk_lines = lines[context_start - 1 : context_end]
             return "\n".join(chunk_lines), context_start, context_end
 
-        # Fall back to simple chunk
-        lines = content.splitlines()
-        start_line = max(1, target_line - 10)
-        end_line = min(len(lines), target_line + 10)
-        chunk_lines = lines[start_line - 1 : end_line]
-        return "\n".join(chunk_lines), start_line, end_line
+        return _fallback_line_chunk(content, target_line)
 
     except Exception:
-        # Fall back to simple chunk on any error
-        lines = content.splitlines()
-        start_line = max(1, target_line - 10)
-        end_line = min(len(lines), target_line + 10)
-        chunk_lines = lines[start_line - 1 : end_line]
-        return "\n".join(chunk_lines), start_line, end_line
+        return _fallback_line_chunk(content, target_line)
 
 
 def _build_definition_label(node: Any, file_path: str) -> str:
@@ -1797,7 +1811,7 @@ def find_enclosing_definition(
         # Extract content text
         start_line_0 = found_node.start_point[0]
         end_line_0 = found_node.end_point[0]
-        lines = content.splitlines()
+        lines = _split_markdown_lines(content)
         content_text = "\n".join(lines[start_line_0 : end_line_0 + 1])
 
         # Build label

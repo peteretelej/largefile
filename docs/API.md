@@ -50,11 +50,13 @@ def get_overview(
 - `outline_status`: `"ok"` (a semantic outline was produced - Tree-sitter parse and extraction, or the Markdown heading extractor), `"parse_failed"` (the semantic parse failed, e.g. the file has syntax errors, and a plain-text fallback outline was returned), or `"unsupported_language"` (no parser or heading extractor for this file type)
 - `search_hints`: Suggested search patterns for exploration
 - `warning` (binary files only): Message noting that text operations may not work correctly
-- `changed_symbols` (int, when `changed_lines` provided): Number of outline symbols that overlap with changed lines
+- `encoding_warning` (when present): Warning when fallback decoding was used (e.g. `cp1252` or UTF-8 replacement characters)
+- `changed_symbols` (int, when `changed_lines` provided for a supported language): Number of outline symbols that overlap with changed lines
+- `changed_lines_status` (when `changed_lines` provided for an unsupported language): `"unsupported"` (`changed_symbols` is omitted)
 - `truncated` + `outline_truncated` (when present): The outline list hit the response token budget and was cut short; `outline` reflects only the items returned
 - `estimated_tokens`: Estimated tokens of the returned payload (the outline is budget-fitted)
 
-For binary files the response returns early: `line_count` is 0, `encoding` and `content_hash` are `None`, `outline` and `search_hints` are empty, and a `warning` key explains the detection and why `content_hash` was not computed.
+For binary files the response returns early: `line_count` is 0, `encoding` and `content_hash` are `None`, `outline` and `search_hints` are empty, and a `warning` key explains the detection and why `content_hash` was not computed. Passing `changed_lines` on a binary file raises a tool error.
 
 When `changed_lines` is provided, each outline item gains a `changes` field: `"added"`, `"modified"`, `"removed"`, or `null`.
 
@@ -128,7 +130,7 @@ def search_content(
 - `absolute_file_path`: Absolute path to the file (required)
 - `pattern`: Search pattern - exact text, fuzzy match, or regex (required)
 - `max_results`: Maximum number of results to return, 1-500 (default: 20)
-- `context_lines`: Number of context lines before/after match (default: 2)
+- `context_lines`: Number of context lines before/after match, 0-50 (default: 2)
 - `fuzzy`: Enable fuzzy matching (default: `null` = auto: on for text search, off for regex)
 - `regex`: Enable Python regex pattern matching (default: False)
 - `case_sensitive`: Case-sensitive matching for exact and regex modes (default: False). In fuzzy mode, exact matches honor this setting too; fuzzy similarity scoring is inherently case-sensitive, so case differences lower the score.
@@ -147,6 +149,7 @@ Match and context lines are capped at 500 characters each; truncated lines carry
 - `pattern`: The search pattern used
 - `fuzzy_enabled`, `regex_enabled`, `case_sensitive`, `inverted`: Search options used (effective values after auto-resolution)
 - `warnings`: Array of warnings (if any, e.g. explicit `fuzzy=true` ignored under regex)
+- `encoding_warning` (when present): Warning when fallback decoding was used
 - `estimated_tokens`: Estimated tokens of the returned payload (the results list is budget-fitted)
 
 **Returns (count_only Mode):** Dictionary with:
@@ -290,6 +293,7 @@ def read_enclosing(
 - `mode`: `"enclosing"` when a definition or Markdown section was found, `"context_window"` for the fallback
 - `enclosing_symbol`: Human-readable label of the enclosing definition or ATX heading (e.g. `"def process_data()"`, `"class UserModel"`, `"## Setup"`), or `null` in fallback mode
 - `content_hash`: Full 64-character lowercase SHA-256 hex digest of raw file bytes on disk
+- `encoding_warning` (when present): Warning when fallback decoding was used
 - `truncated` + `next_offset` (when present): The returned text hit the response token budget and was cut short; `next_offset` is the line to resume from
 - `estimated_tokens`: Estimated tokens of the returned payload (the content window is budget-fitted)
 
@@ -487,7 +491,7 @@ def list_directory(
 **Parameters:**
 - `absolute_dir_path`: Absolute path to the directory to list (required)
 - `max_depth`: How many levels deep to recurse (default: 1 = direct children only)
-- `max_entries`: Maximum total entries to return (default: server config, 200)
+- `max_entries`: Maximum total entries to return, 1-1000 (default: server config, 200)
 - `include_hidden`: Include entries starting with `.` (default: False)
 - `respect_gitignore`: Honor nested `.gitignore`/`.ignore` files when filtering (default: server default from `LARGEFILE_RESPECT_GITIGNORE`, true)
 
@@ -496,8 +500,9 @@ def list_directory(
 - `entries`: List of entry objects (see below)
 - `total_files`: Number of files found
 - `total_dirs`: Number of directories found
-- `truncated`: True if `max_entries` cap was reached before listing all entries
-- `truncated_at`: Path of the entry where truncation occurred (if `truncated`)
+- `truncated`: True if `max_entries` or the response token budget was reached before listing all entries
+- `truncated_at`: Path or entry name where truncation occurred (if `truncated`)
+- `estimated_tokens`: Estimated tokens of the returned payload (the entries list is budget-fitted)
 
 **Entry Object:**
 - `name`: Relative name from the listing root (e.g. `"src/utils.py"` at depth 2)
@@ -547,8 +552,8 @@ def search_directory(
 - `absolute_dir_path`: Absolute path to the directory to search (required)
 - `pattern`: Search pattern: exact text, fuzzy match, or regex (required)
 - `include_pattern`: fnmatch glob matched against file names (default: `"*"`). Examples: `"*.py"`, `"*.md"`, `"*.ts"`
-- `max_results`: Total match cap across all files (default: `LARGEFILE_MAX_DIR_SEARCH_RESULTS = 100`)
-- `context_lines`: Lines of context before/after each match (default: 2)
+- `max_results`: Total match cap across all files, 1-500 (default: `LARGEFILE_MAX_DIR_SEARCH_RESULTS = 100`)
+- `context_lines`: Lines of context before/after each match, 0-50 (default: 2)
 - `fuzzy`: Enable fuzzy matching (expensive on large trees; narrow with `include_pattern` first; default: `null` = False). Explicit `fuzzy=True` alongside `regex=True` is ignored and the response carries a `warnings` entry
 - `regex`: Enable Python regex matching (default: False)
 - `case_sensitive`: Case-sensitive matching (default: False)
@@ -630,7 +635,7 @@ def find_files(
 - `pattern`: fnmatch glob matched against file names (required). Examples: `"*.log"`, `"config*.py"`
 - `fuzzy`: Enable fuzzy name matching for typo'd file names (default: `null` = False). With `fuzzy=True`, names close to a literal pattern also match (`"confg.py"` finds `"config.py"`)
 - `max_depth`: How many levels deep to recurse (default: unbounded, hard-capped by `LARGEFILE_MAX_DIR_SEARCH_FILES`)
-- `max_results`: Maximum files returned (default: `LARGEFILE_MAX_DIR_SEARCH_RESULTS = 100`)
+- `max_results`: Maximum files returned, 1-500 (default: `LARGEFILE_MAX_DIR_SEARCH_RESULTS = 100`)
 - `include_hidden`: Include dot-files and dot-directories (default: False)
 - `respect_gitignore`: Honor nested `.gitignore`/`.ignore` files when filtering (default: server default from `LARGEFILE_RESPECT_GITIGNORE`, true)
 

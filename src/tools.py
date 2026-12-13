@@ -437,6 +437,9 @@ def search_content(
     - List of search results with line numbers, matches, and context
     - Or count object if count_only=True
     """
+    if context_lines < 0 or context_lines > 50:
+        raise ToolError(f"Invalid context_lines {context_lines}: must be 0-50")
+
     canonical_path = normalize_path(absolute_file_path)
 
     warnings: list[str] = []
@@ -673,7 +676,7 @@ def read_content(
                 "content": fitted,
                 "start_line": sem_start,
                 "end_line": sem_end,
-                "lines_returned": sem_end - sem_start + 1,
+                "lines_returned": max(0, sem_end - sem_start + 1),
                 "total_lines": total_lines,
                 "mode": "semantic",
                 "content_hash": content_hash,
@@ -712,7 +715,7 @@ def read_content(
         # resuming from end_line + 1 does not skip the omitted lines
         end_line = start_line + lines_returned - 1
     else:
-        lines_returned = end_line - start_line + 1
+        lines_returned = max(0, end_line - start_line + 1)
 
     result = {
         "content": content,
@@ -725,7 +728,7 @@ def read_content(
         "truncated": budget_truncated or end_line < total_lines,
         **match_info,
     }
-    if budget_truncated and next_offset is not None:
+    if budget_truncated and next_offset is not None and next_offset <= total_lines:
         result["next_offset"] = next_offset
     if encoding_warning:
         result["encoding_warning"] = encoding_warning
@@ -770,7 +773,7 @@ def read_enclosing(
     if context_lines < 1:
         raise ToolError("context_lines must be >= 1.")
 
-    lines, _encoding, _encoding_warning, content_hash = read_file_lines_with_hash(
+    lines, _encoding, encoding_warning, content_hash = read_file_lines_with_hash(
         canonical_path
     )
     content = "".join(lines)
@@ -793,6 +796,8 @@ def read_enclosing(
             "enclosing_symbol": symbol_label,
             "content_hash": content_hash,
         }
+        if encoding_warning:
+            response["encoding_warning"] = encoding_warning
         _apply_budget_to_window(response)
         return response
 
@@ -813,6 +818,8 @@ def read_enclosing(
         "enclosing_symbol": None,
         "content_hash": content_hash,
     }
+    if encoding_warning:
+        response["encoding_warning"] = encoding_warning
     _apply_budget_to_window(response)
     return response
 
@@ -893,6 +900,10 @@ def edit_content(
     # Convert dict changes to Change objects
     change_objects: list[Change] = []
     for i, c in enumerate(changes):
+        if not isinstance(c, dict):
+            raise ToolError(
+                f"Change at index {i} must be an object with 'search' and 'replace' string fields."
+            )
         if "search" not in c:
             raise ToolError(
                 f"Change at index {i} missing required 'search' field. Each change needs 'search' and 'replace'."
@@ -901,11 +912,20 @@ def edit_content(
             raise ToolError(
                 f"Change at index {i} missing required 'replace' field. Each change needs 'search' and 'replace'."
             )
+        if not isinstance(c["search"], str) or not isinstance(c["replace"], str):
+            raise ToolError(
+                f"Change at index {i} 'search' and 'replace' fields must be strings."
+            )
+        change_fuzzy = c.get("fuzzy")
+        if change_fuzzy is not None and not isinstance(change_fuzzy, bool):
+            raise ToolError(
+                f"Change at index {i} 'fuzzy' field must be a boolean or null."
+            )
         change_objects.append(
             Change(
                 search=c["search"],
                 replace=c["replace"],
-                fuzzy=c.get("fuzzy"),
+                fuzzy=change_fuzzy,
             )
         )
 
@@ -1066,10 +1086,6 @@ def _collect_entries(
     for entry in raw:
         if counter.truncated:
             break
-        if counter.total >= max_entries:
-            counter.truncated = True
-            counter.truncated_at = entry.path
-            break
         if not include_hidden and entry.name.startswith("."):
             continue
         is_dir = entry.is_dir(follow_symlinks=False)
@@ -1077,10 +1093,14 @@ def _collect_entries(
             continue
         if gitignore is not None and gitignore.is_ignored(dir_path, entry.name, is_dir):
             continue
+        if counter.total >= max_entries:
+            counter.truncated = True
+            counter.truncated_at = entry.path
+            break
 
         counter.total += 1
 
-        if entry.is_dir(follow_symlinks=False):
+        if is_dir:
             counter.dirs += 1
             try:
                 child_count = sum(
@@ -1090,8 +1110,14 @@ def _collect_entries(
                     and not (
                         c.is_dir(follow_symlinks=False) and c.name in ignored_patterns
                     )
+                    and (
+                        gitignore is None
+                        or not gitignore.is_ignored(
+                            entry.path, c.name, c.is_dir(follow_symlinks=False)
+                        )
+                    )
                 )
-            except PermissionError:
+            except OSError:
                 child_count = 0
             entries.append(
                 DirectoryEntry(
@@ -1163,8 +1189,8 @@ def list_directory(
     """
     if max_depth < 1:
         raise FileAccessError(f"Invalid max_depth {max_depth}: must be >= 1")
-    if max_entries is not None and max_entries < 1:
-        raise FileAccessError(f"Invalid max_entries {max_entries}: must be >= 1")
+    if max_entries is not None and (max_entries < 1 or max_entries > 1000):
+        raise FileAccessError(f"Invalid max_entries {max_entries}: must be 1-1000")
 
     dir_path = normalize_path(absolute_dir_path)
 
@@ -1191,31 +1217,61 @@ def list_directory(
         gitignore=gitignore,
     )
 
+    entry_dicts: list[dict] = []
+    kept_files = 0
+    kept_dirs = 0
+    truncated = counter.truncated
+    truncated_at = counter.truncated_at
+    total_tokens = 0
+    for e in entries:
+        item = {
+            "name": e.name,
+            "type": e.type,
+            "size_bytes": e.size_bytes,
+            "child_count": e.child_count,
+        }
+        item_tokens = _payload_size_tokens(item) + 2
+        if entry_dicts and total_tokens + item_tokens > config.max_output_tokens:
+            truncated = True
+            truncated_at = e.name
+            break
+        entry_dicts.append(item)
+        total_tokens += item_tokens
+        if e.type == "dir":
+            kept_dirs += 1
+        else:
+            kept_files += 1
+
     listing = DirectoryListing(
         path=dir_path,
-        entries=entries,
-        total_files=counter.files,
-        total_dirs=counter.dirs,
-        truncated=counter.truncated,
-        truncated_at=counter.truncated_at,
+        entries=entries[: len(entry_dicts)],
+        total_files=kept_files,
+        total_dirs=kept_dirs,
+        truncated=truncated,
+        truncated_at=truncated_at,
     )
 
-    return {
+    response = {
         "path": listing.path,
-        "entries": [
-            {
-                "name": e.name,
-                "type": e.type,
-                "size_bytes": e.size_bytes,
-                "child_count": e.child_count,
-            }
-            for e in listing.entries
-        ],
+        "entries": entry_dicts,
         "total_files": listing.total_files,
         "total_dirs": listing.total_dirs,
         "truncated": listing.truncated,
         "truncated_at": listing.truncated_at,
     }
+    response["estimated_tokens"] = _payload_size_tokens(response)
+    return response
+
+
+def _check_dir_readable(dir_path: str) -> None:
+    """Verify the root directory itself can be listed before os.walk."""
+    try:
+        with os.scandir(dir_path):
+            pass
+    except PermissionError as exc:
+        raise FileAccessError(f"Permission denied: {dir_path}") from exc
+    except OSError as exc:
+        raise FileAccessError(f"Cannot read directory {dir_path}: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -1305,10 +1361,14 @@ def search_directory(
     Returns:
         Dict with results list grouped by file, match totals, and truncation status.
     """
+    if context_lines < 0 or context_lines > 50:
+        raise ToolError(f"Invalid context_lines {context_lines}: must be 0-50")
+
     dir_path = normalize_path(absolute_dir_path)
 
     if not os.path.isdir(dir_path):
         raise FileAccessError(f"Not a directory or does not exist: {dir_path}")
+    _check_dir_readable(dir_path)
 
     warnings: list[str] = []
 
@@ -1362,6 +1422,10 @@ def search_directory(
             truncated = True
             truncated_at = os.path.relpath(abs_path, dir_path).replace("\\", "/")
             break
+
+        is_bin, _ = is_binary_file(abs_path)
+        if is_bin:
+            continue
 
         try:
             matches = search_file(
@@ -1512,6 +1576,7 @@ def find_files(
 
     if not os.path.isdir(dir_path):
         raise FileAccessError(f"Not a directory or does not exist: {dir_path}")
+    _check_dir_readable(dir_path)
 
     if fuzzy is None:
         fuzzy = False

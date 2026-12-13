@@ -2,11 +2,11 @@
 
 import logging
 import sys
-from typing import Annotated, Any
+from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from . import tools
 from .config import config
@@ -33,6 +33,12 @@ INSTRUCTIONS = (
 )
 
 mcp = FastMCP("largefile", instructions=INSTRUCTIONS)
+
+
+class ChangeInput(BaseModel):
+    search: str
+    replace: str
+    fuzzy: bool | None = None
 
 
 @mcp.tool(
@@ -92,7 +98,10 @@ def search_content(
         int, Field(description="Maximum results to return (1-500)", ge=1, le=500)
     ] = 20,
     context_lines: Annotated[
-        int, Field(description="Lines of context before/after each match")
+        int,
+        Field(
+            description="Lines of context before/after each match (0-50)", ge=0, le=50
+        ),
     ] = 2,
     fuzzy: Annotated[
         bool | None,
@@ -256,7 +265,7 @@ def edit_content(
         str, Field(description="Absolute path to target file")
     ],
     changes: Annotated[
-        list[dict[str, Any]],
+        list[ChangeInput],
         Field(
             description="Array of {search, replace, fuzzy?} objects. Applied in order."
         ),
@@ -289,7 +298,7 @@ def edit_content(
     """
     return tools.edit_content(  # type: ignore[no-any-return]
         absolute_file_path,
-        changes=changes,
+        changes=[c.model_dump() for c in changes],
         fuzzy=fuzzy,
         preview=False if preview is None else preview,
     )
@@ -339,8 +348,9 @@ def list_directory(
     max_entries: Annotated[
         int | None,
         Field(
-            description="Maximum total entries to return. Defaults to server config (200).",
+            description="Maximum total entries to return (1-1000). Defaults to server config (200).",
             ge=1,
+            le=1000,
         ),
     ] = None,
     include_hidden: Annotated[
@@ -395,7 +405,11 @@ def search_directory(
     ] = None,
     context_lines: Annotated[
         int,
-        Field(description="Lines of context before/after each match (default: 2)."),
+        Field(
+            description="Lines of context before/after each match (0-50, default: 2).",
+            ge=0,
+            le=50,
+        ),
     ] = 2,
     fuzzy: Annotated[
         bool | None,

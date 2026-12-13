@@ -64,7 +64,7 @@ class GitignoreFilter:
         for name in IGNORE_FILE_NAMES:
             path = os.path.join(abs_dir, name)
             try:
-                with open(path, encoding="utf-8", errors="replace") as fh:
+                with open(path, encoding="utf-8-sig", errors="replace") as fh:
                     spec = GitIgnoreSpec.from_lines(fh)
             except (OSError, ValueError):
                 continue  # missing or unreadable ignore file contributes nothing
