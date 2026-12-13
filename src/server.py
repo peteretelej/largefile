@@ -60,14 +60,16 @@ def get_overview(
     """Get file structure, size, and semantic outline for large files (code, logs, data).
 
     Use FIRST when working with any file over 1000 lines or when you need to
-    understand file structure. Returns: line count, byte size, binary detection,
+    understand file structure. Returns: line count, byte size, SHA-256
+    content_hash of raw bytes (null for binary files), binary detection,
     long line stats, section headings, and suggested search patterns. For code
     files, uses Tree-sitter to extract functions, classes, and structure;
-    Markdown files get ATX headings. The response includes outline_status:
-    "ok" (semantic outline produced), "unsupported_language" (no parser/
-    extractor for the extension), or "parse_failed" (semantic parse failed;
-    a plain-text fallback outline is returned). Does NOT return file
-    content - use read_content or search_content for that.
+    Markdown files get ATX headings with full section end_line bounds. The
+    response includes outline_status: "ok" (semantic outline produced),
+    "unsupported_language" (no parser/extractor for the extension), or
+    "parse_failed" (semantic parse failed; a plain-text fallback outline is
+    returned). Does NOT return file content - use read_content or
+    search_content for that.
     """
     return tools.get_overview(absolute_file_path, changed_lines=changed_lines)  # type: ignore[no-any-return]
 
@@ -185,9 +187,10 @@ def read_content(
     Use after search_content locates content, or directly with tail/head modes
     for logs. Modes: 'lines' (read by offset/limit), 'semantic' (complete
     functions/classes via Tree-sitter), 'tail' (last N lines - ideal for logs),
-    'head' (first N lines). Does NOT search - use search_content first to find
-    line numbers, then read_content to examine. For files over 500MB, tail/head
-    modes are most efficient.
+    'head' (first N lines). Includes content_hash (64-char SHA-256 of raw file
+    bytes) so callers can verify cached line ranges match disk. Does NOT search
+    - use search_content first to find line numbers, then read_content to
+    examine. For files over 500MB, tail/head modes are most efficient.
     """
     return tools.read_content(  # type: ignore[no-any-return]
         absolute_file_path,
@@ -226,13 +229,15 @@ def read_enclosing(
         ),
     ] = 40,
 ) -> dict:
-    """Find the enclosing function or class for a specific line number.
+    """Find the enclosing function, class, or Markdown section for a specific line number.
 
     Given a file and line number, returns the complete enclosing definition
-    (function, method, class, struct, etc.) containing that line. Use depth=2
-    to get the parent definition (e.g., the class containing a method).
-    Falls back to a centered context window for unsupported languages or
-    top-level code.
+    (function, method, class, struct, etc.) or ATX Markdown heading section
+    containing that line, along with content_hash (64-char SHA-256 of raw file
+    bytes). Use depth=2 to get the parent definition or parent heading (e.g.,
+    the class containing a method, or h2 containing h3). Falls back to a
+    centered context window for unsupported languages, top-level code, or
+    Markdown preamble before the first heading.
     """
     return tools.read_enclosing(  # type: ignore[no-any-return]
         absolute_file_path,

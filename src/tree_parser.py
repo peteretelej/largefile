@@ -503,17 +503,32 @@ def _closes_fence(line: str, fence_char: str, open_len: int) -> bool:
     )
 
 
-def generate_markdown_outline(file_path: str, content: str) -> list[OutlineItem]:
-    """Build an outline from ATX headings (``#`` to ``######``) with line numbers.
+def _split_markdown_lines(content: str) -> list[str]:
+    """Split Markdown lines strictly on ``\\n`` (matching ``file_access._split_lines``)."""
+    if not content:
+        return []
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    if normalized.endswith("\n"):
+        lines.pop()
+    return lines
+
+
+def _extract_markdown_sections(
+    lines: list[str],
+) -> list[tuple[int, str, int, int]]:
+    """Extract ATX heading sections as ``(level, title, start_line, end_line)``.
 
     Lines inside fenced code blocks (``` or ~~~) are skipped so commented-out
     or example ``#`` text is not mistaken for headings. Only a same-character,
     info-string-free fence line at least as long as the opener closes a block.
+    Each heading's section runs through the line before the next heading of
+    equal or higher level, or EOF if none follows.
     """
-    outline_items: list[OutlineItem] = []
+    headings: list[tuple[int, str, int]] = []
     open_fence: str | None = None
     open_len = 0
-    for line_number, line in enumerate(content.splitlines(), 1):
+    for line_number, line in enumerate(lines, 1):
         if open_fence:
             if _closes_fence(line, open_fence, open_len):
                 open_fence = None
@@ -529,17 +544,58 @@ def generate_markdown_outline(file_path: str, content: str) -> list[OutlineItem]
             continue
         level = len(match.group(1))
         title = match.group(2).strip()
-        outline_items.append(
-            OutlineItem(
-                name=title or f"h{level}",
-                type=f"h{level}",
-                line_number=line_number,
-                end_line=line_number,
-                children=[],
-                line_count=1,
-            )
+        headings.append((level, title, line_number))
+
+    total_lines = len(lines)
+    end_lines = [total_lines] * len(headings)
+    stack: list[int] = []
+    for idx, (level, _title, line_number) in enumerate(headings):
+        while stack and headings[stack[-1]][0] >= level:
+            end_lines[stack.pop()] = line_number - 1
+        stack.append(idx)
+
+    return [
+        (level, title, start_line, end_line)
+        for (level, title, start_line), end_line in zip(
+            headings, end_lines, strict=True
         )
-    return outline_items
+    ]
+
+
+def generate_markdown_outline(file_path: str, content: str) -> list[OutlineItem]:
+    """Build an outline from ATX headings (``#`` to ``######``) with section bounds."""
+    lines = _split_markdown_lines(content)
+    return [
+        OutlineItem(
+            name=title or f"h{level}",
+            type=f"h{level}",
+            line_number=start_line,
+            end_line=end_line,
+            children=[],
+            line_count=end_line - start_line + 1,
+        )
+        for level, title, start_line, end_line in _extract_markdown_sections(lines)
+    ]
+
+
+def _find_enclosing_markdown_section(
+    content: str,
+    target_line: int,
+    depth: int,
+) -> tuple[str, int, int, str] | None:
+    """Find the enclosing ATX heading section for a 1-indexed line in Markdown."""
+    lines = _split_markdown_lines(content)
+    enclosing = [
+        section
+        for section in _extract_markdown_sections(lines)
+        if section[2] <= target_line <= section[3]
+    ]
+    if not enclosing:
+        return None
+    level, title, start_line, end_line = enclosing[-min(depth, len(enclosing))]
+    content_text = "\n".join(lines[start_line - 1 : end_line])
+    label = f"{'#' * level} {title}" if title else "#" * level
+    return (content_text, start_line, end_line, label)
 
 
 def generate_outline(file_path: str, content: str) -> tuple[list[OutlineItem], str]:
@@ -1706,6 +1762,9 @@ def find_enclosing_definition(
         1-indexed, or ``None`` if no enclosing definition is found.
     """
     try:
+        if Path(file_path).suffix.lower() in MARKDOWN_EXTENSIONS:
+            return _find_enclosing_markdown_section(content, target_line, depth)
+
         tree = parse_file_content(file_path, content)
         if tree is None:
             return None

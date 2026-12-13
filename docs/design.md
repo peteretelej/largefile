@@ -197,7 +197,7 @@ def read_enclosing(
 ) -> dict
 ```
 
-Walks the Tree-sitter AST upward from a line to return the complete enclosing function/class (with `enclosing_symbol` label). Falls back to a centered context window for unsupported languages or top-level code.
+Walks the Tree-sitter AST upward from a line to return the complete enclosing function/class (with `enclosing_symbol` label), or walks ATX heading sections for Markdown files (`.md`/`.markdown`). Falls back to a centered context window for unsupported languages, top-level code, or Markdown preamble before the first heading.
 
 **5. Edit Tool** - Search/replace with batch support:
 
@@ -290,6 +290,7 @@ class FileOverview:
     outline: list[OutlineItem]  # Flat, sorted by line number
     search_hints: list[str]  # Common patterns for exploration
     changed_symbols: int = 0  # Count of symbols overlapping changed lines
+    content_hash: str | None = None  # Full SHA-256 hex of raw bytes; None for binary
 
 
 @dataclass

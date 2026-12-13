@@ -50,7 +50,7 @@ uv tool install diffchunk
 | `get_overview`     | File structure and semantic outline before diving in   |
 | `search_content`   | Finding patterns, counting occurrences, regex matching |
 | `read_content`     | Reading specific sections; tail/head modes for logs    |
-| `read_enclosing`   | Full function/class containing a given line            |
+| `read_enclosing`   | Full function, class, or Markdown section for a line   |
 | `edit_content`     | Safe search/replace with automatic backups             |
 | `revert_edit`      | Recovering from bad edits                              |
 | `list_directory`   | Browse directory trees with recursive depth control    |

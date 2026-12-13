@@ -63,6 +63,7 @@ class FileOverview:
     outline: list["OutlineItem"]
     search_hints: list[str]
     changed_symbols: int = 0
+    content_hash: str | None = None  # Full SHA-256 hex of raw bytes; None for binary
 
 
 @dataclass

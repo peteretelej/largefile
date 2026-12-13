@@ -349,13 +349,22 @@ class TestMarkdownOutline:
         ]
         assert [i["type"] for i in outline] == ["h1", "h2", "h3"]
 
-    def test_markdown_read_enclosing_falls_back_gracefully(self, tmp_path: Path):
+    def test_markdown_read_enclosing_returns_section_and_preamble_falls_back(
+        self, tmp_path: Path
+    ):
         from src.tools import read_enclosing
 
         path = tmp_path / "guide.md"
-        path.write_text("# Title\n\nbody line\n")
-        result = read_enclosing(str(path), line=3)
-        assert result["mode"] == "context_window"
+        path.write_text("preamble line\n\n# Title\n\nbody line\n")
+        preamble = read_enclosing(str(path), line=1)
+        assert preamble["mode"] == "context_window"
+        assert preamble["enclosing_symbol"] is None
+
+        section = read_enclosing(str(path), line=5)
+        assert section["mode"] == "enclosing"
+        assert section["enclosing_symbol"] == "# Title"
+        assert section["start_line"] == 3
+        assert section["end_line"] == 5
 
 
 class TestOutlineStatus:
