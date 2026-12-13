@@ -3,6 +3,71 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
+## 1.1.0 (2026-12-14)
+
+### Features
+
+- Content hashes on text reads: `get_overview`, `read_content` (all modes), and
+  `read_enclosing` now return `content_hash` (full 64-character lowercase
+  SHA-256 hex digest of raw on-disk bytes) so callers can verify cached line
+  ranges against disk. Binary `get_overview` responses return
+  `content_hash: null` and explain why in `warning`.
+- Markdown section bounds and enclosing reads: `get_overview` sets `end_line`
+  on ATX Markdown heading sections through the line before the next equal or
+  higher heading (or EOF), enabling `changed_lines` diff marking on Markdown
+  files; `read_enclosing` now supports `.md` and `.markdown` files with
+  heading-level `depth` walking.
+- TSX grammar support: `.tsx` files now parse with `tree-sitter-typescript`'s
+  TSX grammar instead of the plain TypeScript grammar, fixing JSX component
+  outlines, diff marking, and `read_enclosing`.
+
+### Reliability and correctness fixes
+
+- Multi-line edits and CRLF fidelity: LF-separated search/replace snippets adapt
+  cleanly to CRLF files, and multi-line fuzzy edits match sliding N-line windows
+  instead of single lines so trailing lines are never duplicated or mixed with
+  bare LF.
+- Symlink and backup safety: atomic writes and restores resolve symlinks before
+  `os.replace` so symlinks stay intact; `revert_edit` defers backup pruning
+  until after restore succeeds so reverting to the oldest backup (or with
+  `LARGEFILE_MAX_BACKUPS=1`) never deletes it first; backup lookups escape glob
+  metacharacters (such as `[id].tsx`) and normalize Windows path casing; failed
+  writes to read-only targets on Windows clean up temporary files without
+  masking errors.
+- Preview parity and input validation: `edit_content(..., preview=True)` now
+  returns `success: false` when any change fails (matching apply semantics),
+  rejects non-string `search`/`replace` and non-boolean `fuzzy` fields, and
+  honors `LARGEFILE_SIMILAR_MATCH_LIMIT`.
+- Search, read, and directory fixes: inverted fuzzy search excludes lines
+  literally containing the pattern; `search_directory` skips binary files;
+  `search_directory` and `find_files` raise errors on unreadable root
+  directories; `list_directory` filters hidden/ignored entries before applying
+  `max_entries`, excludes gitignored children from `child_count`, enforces
+  `max_entries <= 1000`, and applies `LARGEFILE_MAX_OUTPUT_TOKENS` with
+  `estimated_tokens`; `context_lines` is bounded to `0-50` on search tools;
+  past-EOF reads no longer return negative `lines_returned` or out-of-range
+  `next_offset`; `read_enclosing` surfaces `encoding_warning`; BOM-prefixed
+  `.gitignore`/`.ignore` files honor their first rule.
+- Encoding, binary detection, and parser fixes: short ASCII magic prefixes
+  (`BM`, `MZ`, `ID3`, `RIFF`, `BZh`) require binary header validation so plain
+  text is not misclassified as binary; `head`/`tail` reads no longer emit false
+  fallback warnings on BOM-prefixed UTF-16/32 files; empty or truncated files
+  fall back cleanly on mmap reads; C/C++/C# declarations immediately following
+  preprocessor directives keep enclosing context; C++ reference/parenthesized
+  declarators, Kotlin property names, CommonMark inline backtick spans, and
+  form-feed/Unicode line splits are handled accurately.
+- Configuration hardening: invalid or out-of-range numeric environment variables
+  fall back to defaults or clamp to safe bounds instead of crashing startup;
+  removed unused `LARGEFILE_CONTEXT_LINES`.
+
+### Python support and tooling
+
+- Dropped end-of-life Python 3.10 (`requires-python = ">=3.11"`) and added CI
+  and classifier support for Python 3.13 and 3.14.
+- Removed unused `click` and `pytest-asyncio` dependencies, refreshed
+  `uv.lock`, moved GitHub Actions workflows to Node 24 runtimes, and added
+  `server.json` version validation to the release workflow.
+
 ## 1.0.0 (2026-11-29)
 
 ### Fidelity fixes
