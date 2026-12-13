@@ -480,7 +480,7 @@ def outline_supported(file_path: str) -> bool:
 # ATX headings: up to three leading spaces; a closing hash sequence must be
 # preceded by whitespace, so "# C#" keeps its title "C#" while "# Title #"
 # strips the label
-_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)(?:(?<=\s)#+)?\s*$")
+_ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:\s+(.*?)(?:(?<=\s)#+)?)?\s*$")
 
 
 # Fence lines: up to three leading spaces (a 4+-space-indented fence line is
@@ -543,7 +543,7 @@ def _extract_markdown_sections(
         if not match:
             continue
         level = len(match.group(1))
-        title = match.group(2).strip()
+        title = (match.group(2) or "").strip()
         headings.append((level, title, line_number))
 
     total_lines = len(lines)
@@ -593,7 +593,10 @@ def _find_enclosing_markdown_section(
     if not enclosing:
         return None
     level, title, start_line, end_line = enclosing[-min(depth, len(enclosing))]
-    content_text = "\n".join(lines[start_line - 1 : end_line])
+    section_lines = lines[start_line - 1 : end_line]
+    content_text = "\n".join(section_lines)
+    if section_lines and section_lines[-1] == "":
+        content_text += "\n"
     label = f"{'#' * level} {title}" if title else "#" * level
     return (content_text, start_line, end_line, label)
 

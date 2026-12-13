@@ -203,3 +203,42 @@ class TestMarkdownReadEnclosing:
         result = read_enclosing(str(path), line=2)
         assert result["mode"] == "enclosing"
         assert result["enclosing_symbol"] == "##"
+
+    def test_bare_atx_heading_at_eol_ends_previous_section(self, tmp_path):
+        from src.tools import read_enclosing
+
+        path = tmp_path / "bare.md"
+        path.write_text("# A\nbody\n#\nother\n#hashtag\n")
+        items = generate_markdown_outline(str(path), path.read_text())
+        assert [(i.name, i.type, i.line_number, i.end_line) for i in items] == [
+            ("A", "h1", 1, 2),
+            ("h1", "h1", 3, 5),
+        ]
+
+        result = read_enclosing(str(path), line=4)
+        assert result["mode"] == "enclosing"
+        assert result["enclosing_symbol"] == "#"
+        assert (result["start_line"], result["end_line"]) == (3, 5)
+
+    def test_trailing_blank_lines_preserved_in_reconstructed_section(self, tmp_path):
+        from src.file_access import _split_lines
+        from src.tools import read_enclosing
+
+        path = tmp_path / "spaced.md"
+        path.write_text("# A\nbody\n\n# B\n")
+        result = read_enclosing(str(path), line=3)
+        assert result["mode"] == "enclosing"
+        assert (result["start_line"], result["end_line"]) == (1, 3)
+        assert result["lines_returned"] == 3
+        assert result["content"] == "# A\nbody\n\n"
+        assert len(_split_lines(result["content"])) == 3
+
+        two_blanks = tmp_path / "two_blanks.md"
+        two_blanks.write_text("# A\nbody\n\n\n# B\n")
+        r2 = read_enclosing(str(two_blanks), line=4)
+        assert (r2["start_line"], r2["end_line"], r2["lines_returned"]) == (1, 4, 4)
+        assert r2["content"] == "# A\nbody\n\n\n"
+        assert len(_split_lines(r2["content"])) == 4
+
+    def test_empty_markdown_outline_is_empty(self):
+        assert generate_markdown_outline("empty.md", "") == []
