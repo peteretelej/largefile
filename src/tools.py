@@ -39,6 +39,7 @@ from .file_access import (
     list_backups,
     normalize_path,
     read_file_lines,
+    read_file_lines_with_hash,
     read_file_lines_with_info,
     read_head,
     read_tail,
@@ -202,8 +203,9 @@ def get_overview(
       Available from diffchunk list_chunks file_details output.
 
     Returns:
-    - FileOverview with line count, file size, detected encoding, binary detection,
-      long line statistics, and search hints
+    - FileOverview with line count, file size, detected encoding, SHA-256
+      content_hash (null for binary), binary detection, long line statistics,
+      and search hints
     - When changed_lines is provided, each outline item includes a "changes" field
       ("added", "modified", "removed", or null) and the response includes
       "changed_symbols" count
@@ -238,6 +240,7 @@ def get_overview(
             "line_count": overview.line_count,
             "file_size": overview.file_size,
             "encoding": overview.encoding,
+            "content_hash": None,
             "is_binary": overview.is_binary,
             "binary_hint": overview.binary_hint,
             "long_lines": {
@@ -249,11 +252,14 @@ def get_overview(
             "outline": [],
             "outline_status": "unsupported_language",
             "search_hints": [],
-            "warning": "Binary file detected. Text operations may not work correctly.",
+            "warning": (
+                "Binary file detected. Text operations may not work correctly; "
+                "content_hash is not computed for binary files."
+            ),
         }
 
-    lines, detected_encoding, encoding_warning = read_file_lines_with_info(
-        canonical_path
+    lines, detected_encoding, encoding_warning, content_hash = (
+        read_file_lines_with_hash(canonical_path)
     )
     content = "".join(lines)
 
@@ -331,6 +337,7 @@ def get_overview(
         binary_hint=None,
         outline=outline,
         search_hints=search_hints,
+        content_hash=content_hash,
     )
 
     changed_fields: dict = {}
@@ -358,6 +365,7 @@ def get_overview(
         "line_count": overview.line_count,
         "file_size": overview.file_size,
         "encoding": overview.encoding,
+        "content_hash": overview.content_hash,
         "is_binary": overview.is_binary,
         "binary_hint": overview.binary_hint,
         "long_lines": {
@@ -621,7 +629,9 @@ def read_content(
             result["warnings"] = warnings
         return result
 
-    lines, _encoding, encoding_warning = read_file_lines_with_info(canonical_path)
+    lines, _encoding, encoding_warning, content_hash = read_file_lines_with_hash(
+        canonical_path
+    )
     file_content = "".join(lines)
     total_lines = len(lines)
 
@@ -665,6 +675,7 @@ def read_content(
                 "lines_returned": sem_end - sem_start + 1,
                 "total_lines": total_lines,
                 "mode": "semantic",
+                "content_hash": content_hash,
                 **match_info,
             }
             if budget_truncated:
@@ -709,6 +720,7 @@ def read_content(
         "lines_returned": lines_returned,
         "total_lines": total_lines,
         "mode": mode,
+        "content_hash": content_hash,
         "truncated": budget_truncated or end_line < total_lines,
         **match_info,
     }
@@ -729,13 +741,14 @@ def read_enclosing(
     depth: int = 1,
     context_lines: int = 40,
 ) -> dict:
-    """Find the enclosing function or class for a specific line number.
+    """Find the enclosing function, class, or Markdown section for a specific line number.
 
     Given a file and line number, returns the complete enclosing definition
-    (function, method, class, struct, etc.) containing that line. Use depth=2
-    to get the parent definition (e.g., the class containing a method).
-    Falls back to a centered context window for unsupported languages or
-    top-level code.
+    (function, method, class, struct, etc.) or ATX Markdown heading section
+    containing that line. Use depth=2 to get the parent definition or parent
+    heading (e.g., the class containing a method, or h2 containing h3).
+    Falls back to a centered context window for unsupported languages,
+    top-level code, or Markdown preamble before the first heading.
 
     Parameters:
     - absolute_file_path: Absolute path to the file
@@ -756,7 +769,9 @@ def read_enclosing(
     if context_lines < 1:
         raise ToolError("context_lines must be >= 1.")
 
-    lines = read_file_lines(canonical_path)
+    lines, _encoding, _encoding_warning, content_hash = read_file_lines_with_hash(
+        canonical_path
+    )
     content = "".join(lines)
     total_lines = len(lines)
 
@@ -775,6 +790,7 @@ def read_enclosing(
             "total_lines": total_lines,
             "mode": "enclosing",
             "enclosing_symbol": symbol_label,
+            "content_hash": content_hash,
         }
         _apply_budget_to_window(response)
         return response
@@ -794,6 +810,7 @@ def read_enclosing(
         "total_lines": total_lines,
         "mode": "context_window",
         "enclosing_symbol": None,
+        "content_hash": content_hash,
     }
     _apply_budget_to_window(response)
     return response

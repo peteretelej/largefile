@@ -1,5 +1,6 @@
 import functools
 import hashlib
+import io
 import logging
 import mmap
 import os
@@ -10,7 +11,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
-from typing import IO, TypeVar
+from typing import IO, Any, TypeVar
 
 from .config import config
 from .data_models import BackupInfo
@@ -490,25 +491,58 @@ def _warning_if_fallback(
 _T = TypeVar("_T")
 
 
+class _HashingStream(io.RawIOBase):
+    """Raw binary stream wrapper that computes SHA-256 as bytes are read."""
+
+    def __init__(self, raw: io.RawIOBase) -> None:
+        self._raw = raw
+        self.hasher = hashlib.sha256()
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: Any) -> int | None:
+        n = self._raw.readinto(b)
+        if n:
+            self.hasher.update(memoryview(b)[:n])
+        return n
+
+    def close(self) -> None:
+        self._raw.close()
+        super().close()
+
+
 def _read_text_with_fallback(
     canonical_path: str,
     read_with: Callable[[IO[str]], _T],
     display_path: str,
-) -> tuple[_T, str | None]:
+) -> tuple[_T, str | None, str]:
     """Run a streaming text read under the encoding fallback chain.
 
     ``read_with`` may fail partway through with UnicodeDecodeError; the file
     is reopened with the next candidate until one succeeds. This keeps
-    memory-bounded reads (tail/head) out of whole-file decoding.
+    memory-bounded reads (tail/head) out of whole-file decoding while hashing
+    raw file bytes in the same single pass.
     """
     candidates = _decoding_candidates(_read_bytes_sample(canonical_path))
     first_failure: str | None = None
     last_error: UnicodeDecodeError | None = None
     for index, (encoding, errors) in enumerate(candidates):
         try:
-            with open(canonical_path, encoding=encoding, errors=errors) as f:
-                result = read_with(f)
-            return result, _warning_if_fallback(candidates, index, first_failure)
+            with open(canonical_path, "rb", buffering=0) as raw:
+                hashing_stream = _HashingStream(raw)
+                with io.TextIOWrapper(
+                    io.BufferedReader(hashing_stream),
+                    encoding=encoding,
+                    errors=errors,
+                ) as f:
+                    result = read_with(f)
+                content_hash = hashing_stream.hasher.hexdigest()
+            return (
+                result,
+                _warning_if_fallback(candidates, index, first_failure),
+                content_hash,
+            )
         except UnicodeDecodeError as e:
             last_error = e
             if first_failure is None:
@@ -518,57 +552,24 @@ def _read_text_with_fallback(
     ) from last_error
 
 
-def read_file_content_with_info(
-    file_path: str, *, raw: bool = False
-) -> tuple[str, str, str | None]:
-    """Read file content returning (content, encoding_used, encoding_warning).
-
-    With raw=True the content keeps the file's original line endings
-    (no universal-newline folding); the edit round-trip relies on this
-    so an edit never rewrites a file's CRLF/LF style.
-    """
-    canonical_path = normalize_path(file_path)
-    file_info = get_file_info(canonical_path)
-    strategy = file_info["strategy"]
-    fold_newlines = not raw
-
-    if strategy == "memory":
-        return _read_file_memory(canonical_path, fold_newlines)
-    elif strategy == "mmap":
-        return _read_file_mmap(canonical_path, fold_newlines)
-    else:  # streaming
-        return _read_file_streaming(canonical_path, fold_newlines)
-
-
-def read_file_content(file_path: str, *, raw: bool = False) -> str:
-    """Read file content using auto-detected encoding and optimal strategy."""
-    content, _, _ = read_file_content_with_info(file_path, raw=raw)
-    return content
-
-
-def _read_file_memory(
-    file_path: str, fold_newlines: bool = True
-) -> tuple[str, str, str | None]:
-    """Read file content into memory (for small files)."""
+def _read_bytes_memory(file_path: str) -> bytes:
+    """Read raw file bytes into memory (for small files)."""
     try:
         with open(file_path, "rb") as f:
-            data = f.read()
+            return f.read()
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
         raise FileAccessError(
             f"Cannot read file {file_path}: {e} - verify the path "
             f"(list_directory) or use get_overview"
         ) from e
-    return _decode_bytes(data, _decoding_candidates(data), fold_newlines)
 
 
-def _read_file_mmap(
-    file_path: str, fold_newlines: bool = True
-) -> tuple[str, str, str | None]:
-    """Read file content using memory mapping (for medium files)."""
+def _read_bytes_mmap(file_path: str) -> bytes:
+    """Read raw file bytes using memory mapping (for medium files)."""
     try:
         with open(file_path, "rb") as f:
             with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-                data = mm.read()
+                return mm.read()
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
         raise FileAccessError(
             f"Cannot read file {file_path}: {e} - verify the path "
@@ -576,14 +577,11 @@ def _read_file_mmap(
         ) from e
     except OSError:
         # Fall back to regular reading if mmap fails
-        return _read_file_memory(file_path, fold_newlines)
-    return _decode_bytes(data, _decoding_candidates(data), fold_newlines)
+        return _read_bytes_memory(file_path)
 
 
-def _read_file_streaming(
-    file_path: str, fold_newlines: bool = True
-) -> tuple[str, str, str | None]:
-    """Read file content in chunks (for very large files)."""
+def _read_bytes_streaming(file_path: str) -> bytes:
+    """Read raw file bytes in chunks (for very large files)."""
     try:
         chunks = []
         with open(file_path, "rb") as f:
@@ -597,8 +595,68 @@ def _read_file_streaming(
             f"Cannot read file {file_path}: {e} - verify the path "
             f"(list_directory) or use get_overview"
         ) from e
-    data = b"".join(chunks)
+    return b"".join(chunks)
+
+
+def _read_file_bytes(file_path: str) -> bytes:
+    """Read raw file bytes using the size-appropriate strategy."""
+    canonical_path = normalize_path(file_path)
+    strategy = get_file_info(canonical_path)["strategy"]
+    if strategy == "memory":
+        return _read_bytes_memory(canonical_path)
+    if strategy == "mmap":
+        return _read_bytes_mmap(canonical_path)
+    return _read_bytes_streaming(canonical_path)
+
+
+def read_file_content_with_hash(
+    file_path: str, *, raw: bool = False
+) -> tuple[str, str, str | None, str]:
+    """Read file content returning (content, encoding_used, encoding_warning, content_hash).
+
+    ``content_hash`` is the full 64-character lowercase SHA-256 hex digest of
+    the exact raw bytes snapshot read from disk before decoding.
+    """
+    data = _read_file_bytes(file_path)
+    content, encoding, warning = _decode_bytes(
+        data, _decoding_candidates(data), not raw
+    )
+    return content, encoding, warning, hashlib.sha256(data).hexdigest()
+
+
+def read_file_content_with_info(
+    file_path: str, *, raw: bool = False
+) -> tuple[str, str, str | None]:
+    """Read file content returning (content, encoding_used, encoding_warning).
+
+    With raw=True the content keeps the file's original line endings
+    (no universal-newline folding); the edit round-trip relies on this
+    so an edit never rewrites a file's CRLF/LF style.
+    """
+    data = _read_file_bytes(file_path)
+    return _decode_bytes(data, _decoding_candidates(data), not raw)
+
+
+def read_file_content(file_path: str, *, raw: bool = False) -> str:
+    """Read file content using auto-detected encoding and optimal strategy."""
+    content, _, _ = read_file_content_with_info(file_path, raw=raw)
+    return content
+
+
+def _read_file_streaming(
+    file_path: str, fold_newlines: bool = True
+) -> tuple[str, str, str | None]:
+    """Read file content in chunks (for very large files)."""
+    data = _read_bytes_streaming(file_path)
     return _decode_bytes(data, _decoding_candidates(data), fold_newlines)
+
+
+def read_file_lines_with_hash(
+    file_path: str,
+) -> tuple[list[str], str, str | None, str]:
+    """Read file lines returning (lines, encoding_used, encoding_warning, content_hash)."""
+    content, encoding, warning, content_hash = read_file_content_with_hash(file_path)
+    return _split_lines(content), encoding, warning, content_hash
 
 
 def read_file_lines_with_info(file_path: str) -> tuple[list[str], str, str | None]:
@@ -662,13 +720,16 @@ def read_tail(file_path: str, num_lines: int) -> dict:
         }
 
     try:
-        result, warning = _read_text_with_fallback(canonical_path, read_with, file_path)
+        result, warning, content_hash = _read_text_with_fallback(
+            canonical_path, read_with, file_path
+        )
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
         raise FileAccessError(
             f"Cannot read file {file_path}: {e} - verify the path "
             f"(list_directory) or use get_overview"
         ) from e
 
+    result["content_hash"] = content_hash
     result.update(_encoding_warning_field(warning))
     return result
 
@@ -727,13 +788,16 @@ def read_head(file_path: str, num_lines: int) -> dict:
         }
 
     try:
-        result, warning = _read_text_with_fallback(canonical_path, read_with, file_path)
+        result, warning, content_hash = _read_text_with_fallback(
+            canonical_path, read_with, file_path
+        )
     except (FileNotFoundError, PermissionError, IsADirectoryError) as e:
         raise FileAccessError(
             f"Cannot read file {file_path}: {e} - verify the path "
             f"(list_directory) or use get_overview"
         ) from e
 
+    result["content_hash"] = content_hash
     result.update(_encoding_warning_field(warning))
     return result
 

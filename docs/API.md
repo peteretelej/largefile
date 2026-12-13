@@ -11,7 +11,7 @@ The Largefile MCP Server provides 9 tools for working with large text files:
 | **get_overview** | File structure analysis with Tree-sitter semantic outline |
 | **search_content** | Pattern search with fuzzy, regex, and invert matching |
 | **read_content** | Targeted reading by offset, pattern, tail, or head mode |
-| **read_enclosing** | Complete enclosing function/class for a given line |
+| **read_enclosing** | Complete enclosing function, class, or Markdown section for a given line |
 | **edit_content** | Batch search/replace editing with automatic backups |
 | **revert_edit** | Recover from bad edits via backup restoration |
 | **list_directory** | List directory contents with recursive depth and filtering |
@@ -42,10 +42,11 @@ def get_overview(
 - `line_count`: Total lines in file
 - `file_size`: File size in bytes
 - `encoding`: Auto-detected file encoding (or `None` for binary)
+- `content_hash`: Full 64-character lowercase SHA-256 hex digest of raw file bytes on disk (or `None` for binary files)
 - `is_binary`: `True` if file appears to be binary
 - `binary_hint`: Hint about binary type (e.g., "image", "compressed") or `None`
 - `long_lines`: Object with detailed long line statistics
-- `outline`: Flat list of definitions via Tree-sitter (if supported), sorted by line number
+- `outline`: Flat list of definitions via Tree-sitter (or ATX heading sections for Markdown, with `end_line` running through the line before the next equal/higher heading or EOF), sorted by line number
 - `outline_status`: `"ok"` (a semantic outline was produced - Tree-sitter parse and extraction, or the Markdown heading extractor), `"parse_failed"` (the semantic parse failed, e.g. the file has syntax errors, and a plain-text fallback outline was returned), or `"unsupported_language"` (no parser or heading extractor for this file type)
 - `search_hints`: Suggested search patterns for exploration
 - `warning` (binary files only): Message noting that text operations may not work correctly
@@ -53,7 +54,7 @@ def get_overview(
 - `truncated` + `outline_truncated` (when present): The outline list hit the response token budget and was cut short; `outline` reflects only the items returned
 - `estimated_tokens`: Estimated tokens of the returned payload (the outline is budget-fitted)
 
-For binary files the response returns early: `line_count` is 0, `encoding` is `None`, `outline` and `search_hints` are empty, and a `warning` key explains the detection.
+For binary files the response returns early: `line_count` is 0, `encoding` and `content_hash` are `None`, `outline` and `search_hints` are empty, and a `warning` key explains the detection and why `content_hash` was not computed.
 
 When `changed_lines` is provided, each outline item gains a `changes` field: `"added"`, `"modified"`, `"removed"`, or `null`.
 
@@ -229,6 +230,7 @@ def read_content(
 - `lines_returned`: Number of lines returned
 - `total_lines`: Total lines in file
 - `mode`: The mode used
+- `content_hash`: Full 64-character lowercase SHA-256 hex digest of raw file bytes on disk (present across all modes so callers can verify cached line ranges still match disk)
 - `truncated`: True if more content exists beyond limit (lines mode), or if the response hit the token budget
 - `next_offset`: Line to resume from when a token budget truncated the response (all modes)
 - `estimated_tokens`: Estimated tokens of the returned payload (the content window is budget-fitted)
@@ -260,7 +262,7 @@ content = read_content("/path/to/file.py", pattern="def process_data", mode="sem
 
 ### read_enclosing
 
-Find the complete enclosing function or class for a specific line number.
+Find the complete enclosing function, class, or Markdown section for a specific line number.
 
 **Signature:**
 ```python
@@ -275,18 +277,19 @@ def read_enclosing(
 **Parameters:**
 - `absolute_file_path`: Absolute path to the file (required)
 - `line`: Line number to find the enclosing definition for, 1-indexed (required)
-- `depth`: Nesting depth - 1 = innermost definition, 2 = parent (e.g., the class containing a method). If depth exceeds the available nesting, the outermost definition found is returned (default: 1)
+- `depth`: Nesting depth - 1 = innermost definition/section, 2 = parent (e.g., the class containing a method, or `h2` containing `h3`). If depth exceeds the available nesting, the outermost definition/section found is returned (default: 1)
 - `context_lines`: Lines of context for the fallback window when no enclosing definition exists (default: 40)
 
-**Behavior:** Uses Tree-sitter to walk up the AST from the target line to the nearest enclosing definition (function, method, class, struct, interface, etc.). Supported languages are Python, JavaScript/JSX, TypeScript/TSX, Rust, Go, Java, C#, PowerShell, Bash, C/C++, Ruby, PHP, and Kotlin; for unsupported languages or top-level code with no enclosing definition, the tool falls back to a centered context window of `context_lines` lines (shifted backward when clipped at end of file).
+**Behavior:** Uses Tree-sitter to walk up the AST from the target line to the nearest enclosing definition (function, method, class, struct, interface, etc.) for supported code languages (Python, JavaScript/JSX, TypeScript/TSX, Rust, Go, Java, C#, PowerShell, Bash, C/C++, Ruby, PHP, and Kotlin), and walks ATX heading sections for Markdown (`.md`, `.markdown`). For unsupported languages, top-level code, or Markdown preamble before the first heading, the tool falls back to a centered context window of `context_lines` lines (shifted backward when clipped at end of file).
 
 **Returns:** Dictionary with:
 - `content`: The enclosing definition's complete text (or the fallback context window)
 - `start_line`, `end_line`: Line range of returned content
 - `lines_returned`: Number of lines returned
 - `total_lines`: Total lines in file
-- `mode`: `"enclosing"` when a definition was found, `"context_window"` for the fallback
-- `enclosing_symbol`: Human-readable label of the enclosing definition (e.g. `"def process_data()"`, `"class UserModel"`), or `null` in fallback mode
+- `mode`: `"enclosing"` when a definition or Markdown section was found, `"context_window"` for the fallback
+- `enclosing_symbol`: Human-readable label of the enclosing definition or ATX heading (e.g. `"def process_data()"`, `"class UserModel"`, `"## Setup"`), or `null` in fallback mode
+- `content_hash`: Full 64-character lowercase SHA-256 hex digest of raw file bytes on disk
 - `truncated` + `next_offset` (when present): The returned text hit the response token budget and was cut short; `next_offset` is the line to resume from
 - `estimated_tokens`: Estimated tokens of the returned payload (the content window is budget-fitted)
 
@@ -674,6 +677,7 @@ print(
     "line_count": 1500,
     "file_size": 45000,
     "encoding": "utf-8",
+    "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "is_binary": False,
     "binary_hint": None,
     "long_lines": {
@@ -688,7 +692,7 @@ print(
 }
 ```
 
-Binary files return `encoding: null`, `is_binary: true` with a `binary_hint`, an empty `outline`, and a `warning` key.
+Binary files return `encoding: null`, `content_hash: null`, `is_binary: true` with a `binary_hint`, an empty `outline`, and a `warning` key.
 
 ### SearchResult
 ```python
