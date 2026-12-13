@@ -3,7 +3,7 @@ name = "largefile"
 version = "1.0.0"
 description = "MCP server for AI assistants to navigate, search, and edit large codebases, logs, and data files with semantic code analysis"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = {text = "MIT"}
 keywords = ["mcp", "large-files", "tree-sitter", "code-navigation", "semantic-analysis", "log-analysis", "llm", "ai-tools"]
 authors = [
@@ -19,14 +19,14 @@ classifiers = [
     "Topic :: Text Processing",
     "Typing :: Typed",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Operating System :: OS Independent",
 ]
 dependencies = [
     "chardet>=5.0.0",
-    "click>=8.2.1",
     "mcp>=1.7.0,<2.0.0",
     "pathspec>=1.1",
     "rapidfuzz>=3.0.0",
@@ -68,7 +68,6 @@ dev = [
     "mcp[cli]",
     "mypy>=1.16.1",
     "pytest>=8.4.1",
-    "pytest-asyncio>=1.0.0",
     "pytest-cov>=6.2.1",
     "ruff>=0.12.2",
 ]
@@ -89,7 +88,7 @@ addopts = [
 ]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
@@ -104,7 +103,7 @@ warn_unreachable = true
 strict_equality = true
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 line-length = 88
 exclude = [
     "tests/test_data",

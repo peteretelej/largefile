@@ -6,7 +6,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test-release:
@@ -14,16 +14,16 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
 
     - name: Install uv
-      uses: astral-sh/setup-uv@v6
+      uses: astral-sh/setup-uv@v10.4.2
       with:
         enable-cache: true
         cache-dependency-glob: "uv.lock"
 
     - name: Set up Python 3.11
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: "3.11"
 
@@ -48,13 +48,15 @@ jobs:
   build:
     runs-on: ubuntu-latest
     needs: test-release
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
 
     - name: Install uv
-      uses: astral-sh/setup-uv@v6
+      uses: astral-sh/setup-uv@v10.4.2
       with:
         enable-cache: true
         cache-dependency-glob: "uv.lock"
@@ -62,35 +64,45 @@ jobs:
     - name: Set up Python
       run: uv python install 3.11
 
-    - name: Validate tag matches pyproject.toml version
+    - name: Validate tag matches pyproject.toml and server.json versions
+      env:
+        TAG_VERSION: ${{ github.ref_name }}
       run: |
-        TAG_VERSION=${GITHUB_REF#refs/tags/v}
-        PYPROJECT_VERSION=$(grep '^version = ' pyproject.toml | sed 's/version = "\(.*\)"/\1/')
+        uv run --no-project --python 3.11 python -c '
+        import json, os, sys, tomllib
+        from pathlib import Path
 
-        if [ "$TAG_VERSION" != "$PYPROJECT_VERSION" ]; then
-          echo "Error: Tag version ($TAG_VERSION) does not match pyproject.toml version ($PYPROJECT_VERSION)"
-          exit 1
-        fi
+        tag = os.environ["TAG_VERSION"].removeprefix("v")
+        pyproject_ver = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        server = json.loads(Path("server.json").read_text(encoding="utf-8"))
+        server_ver = server["version"]
+        pkg_ver = server["packages"][0]["version"]
 
-        echo "Version validation passed: $TAG_VERSION"
-
-    - name: Install dependencies
-      run: uv sync --dev
-
-    - name: Run tests
-      run: uv run pytest
+        mismatches = [
+            f"{name}={val}"
+            for name, val in (
+                ("pyproject.toml", pyproject_ver),
+                ("server.json:version", server_ver),
+                ("server.json:packages[0].version", pkg_ver),
+            )
+            if val != tag
+        ]
+        if mismatches:
+            sys.exit(f"Version mismatch against tag {tag}: " + ", ".join(mismatches))
+        print(f"Version validation passed: {tag}")
+        '
 
     - name: Build package
       run: uv build
 
     - name: Upload build artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: dist
         path: dist/
 
     - name: Create GitHub Release
-      uses: softprops/action-gh-release@v2
+      uses: softprops/action-gh-release@v3
       with:
         files: dist/*
         generate_release_notes: true
@@ -124,14 +136,14 @@ jobs:
 
     - name: Download build artifacts
       if: steps.pypi_check.outputs.exists == 'false'
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v8
       with:
         name: dist
         path: dist/
 
     - name: Install uv
       if: steps.pypi_check.outputs.exists == 'false'
-      uses: astral-sh/setup-uv@v6
+      uses: astral-sh/setup-uv@v10.4.2
 
     - name: Publish to PyPI
       if: steps.pypi_check.outputs.exists == 'false'
