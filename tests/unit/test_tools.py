@@ -282,7 +282,7 @@ class TestEditContentValidation:
                 preview=True,
             )
 
-            assert result["success"] is True  # At least one succeeded
+            assert result["success"] is False  # All-or-nothing matches preview=False
             assert result["changes_applied"] == 2
             assert result["changes_failed"] == 1
             assert len(result["results"]) == 3
@@ -312,7 +312,9 @@ class TestEditContentValidation:
                 preview=True,
             )
 
-            assert result["success"] is True
+            assert (
+                result["success"] is False
+            )  # Change 0 failed, so batch would not apply
             assert result["results"][0]["success"] is False  # Exact match failed
             assert result["results"][1]["success"] is True
         finally:

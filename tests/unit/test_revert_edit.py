@@ -227,3 +227,72 @@ class TestRevertAtomicRestore:
                     assert Path(temp_path).read_text() == "original content"
 
         Path(temp_path).unlink(missing_ok=True)
+
+    def test_revert_oldest_backup_at_max_backups_limit(self, tmp_path):
+        """Reverting to the oldest backup does not prune it before restoring."""
+        target = tmp_path / "doc.txt"
+        backup_dir = tmp_path / "backups"
+        target.write_text("v1", encoding="utf-8")
+
+        with patch("src.file_access.config") as mock_config:
+            mock_config.backup_dir = str(backup_dir)
+            mock_config.max_backups = 2
+            mock_config.memory_threshold = 50 * 1024 * 1024
+
+            b1 = create_backup(str(target))
+            target.write_text("v2", encoding="utf-8")
+            create_backup(str(target))
+            target.write_text("v3", encoding="utf-8")
+
+            with patch("src.tools.config", mock_config):
+                result = revert_edit(str(target), backup_id=b1.id)
+
+            assert result["success"] is True
+            assert target.read_text(encoding="utf-8") == "v1"
+            assert len(list_backups(str(target))) == 2
+
+    def test_revert_with_max_backups_one(self, tmp_path):
+        """Reverting the sole backup with max_backups=1 restores before pruning."""
+        target = tmp_path / "single.txt"
+        backup_dir = tmp_path / "backups"
+        target.write_text("good", encoding="utf-8")
+
+        with patch("src.file_access.config") as mock_config:
+            mock_config.backup_dir = str(backup_dir)
+            mock_config.max_backups = 1
+            mock_config.memory_threshold = 50 * 1024 * 1024
+
+            create_backup(str(target))
+            target.write_text("bad", encoding="utf-8")
+
+            with patch("src.tools.config", mock_config):
+                result = revert_edit(str(target))
+
+            assert result["success"] is True
+            assert target.read_text(encoding="utf-8") == "good"
+            assert len(list_backups(str(target))) == 1
+
+    def test_revert_readonly_target_cleans_up_temp_file(self, tmp_path):
+        """Failed write to a read-only target raises FileAccessError/ToolError and leaks no .tmp."""
+        target = tmp_path / "locked.txt"
+        backup_dir = tmp_path / "backups"
+        target.write_text("v1", encoding="utf-8")
+
+        with patch("src.file_access.config") as mock_config:
+            mock_config.backup_dir = str(backup_dir)
+            mock_config.max_backups = 5
+            mock_config.memory_threshold = 50 * 1024 * 1024
+
+            b1 = create_backup(str(target))
+            target.write_text("v2", encoding="utf-8")
+            target.chmod(0o444)
+            try:
+                with patch(
+                    "src.file_access.os.replace", side_effect=PermissionError("denied")
+                ):
+                    with pytest.raises(FileAccessError):
+                        atomic_copy_file(b1.path, str(target))
+                leaked = list(tmp_path.glob("*.tmp"))
+                assert leaked == []
+            finally:
+                target.chmod(0o666)

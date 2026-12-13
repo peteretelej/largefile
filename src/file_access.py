@@ -1,4 +1,5 @@
 import functools
+import glob
 import hashlib
 import io
 import logging
@@ -836,12 +837,15 @@ def write_file_content(
     is written back in its own encoding.
     """
     canonical_path = normalize_path(file_path)
-    parent_dir = os.path.dirname(canonical_path) or "."
+    # Resolve symlinks so os.replace updates the target file instead of
+    # replacing the symlink entry itself with a detached regular file.
+    resolved_path = os.path.realpath(canonical_path)
+    parent_dir = os.path.dirname(resolved_path) or "."
 
     if encoding is None:
         # Detect encoding from existing file, or default to utf-8 for new files
-        if os.path.exists(canonical_path):
-            encoding = detect_file_encoding(canonical_path)
+        if os.path.exists(resolved_path):
+            encoding = detect_file_encoding(resolved_path)
         else:
             encoding = "utf-8"
 
@@ -851,7 +855,7 @@ def write_file_content(
         # temp file mid-write
         fd, temp_path = tempfile.mkstemp(
             dir=parent_dir,
-            prefix=f"{os.path.basename(canonical_path)}.",
+            prefix=f"{os.path.basename(resolved_path)}.",
             suffix=".tmp",
         )
         # newline="" writes the content's line endings untranslated
@@ -859,11 +863,11 @@ def write_file_content(
             f.write(content)
 
         # mkstemp creates the temp file 0600; keep the target's existing mode
-        if os.path.exists(canonical_path):
-            os.chmod(temp_path, os.stat(canonical_path).st_mode & 0o777)
+        if os.path.exists(resolved_path):
+            os.chmod(temp_path, os.stat(resolved_path).st_mode & 0o777)
 
         # os.replace is atomic and replaces an existing target on all platforms
-        os.replace(temp_path, canonical_path)
+        os.replace(temp_path, resolved_path)
         temp_path = None
     except PermissionError as e:
         raise FileAccessError(
@@ -873,7 +877,11 @@ def write_file_content(
         raise FileAccessError(f"Failed to write {file_path}: {e}") from e
     finally:
         if temp_path is not None and os.path.exists(temp_path):
-            os.unlink(temp_path)
+            try:
+                os.chmod(temp_path, 0o600)
+                os.unlink(temp_path)
+            except OSError:
+                pass
 
 
 def atomic_copy_file(source_path: str, target_path: str) -> None:
@@ -883,22 +891,23 @@ def atomic_copy_file(source_path: str, target_path: str) -> None:
     backed-up content exactly as stored.
     """
     canonical_target = normalize_path(target_path)
-    parent_dir = os.path.dirname(canonical_target) or "."
+    resolved_target = os.path.realpath(canonical_target)
+    parent_dir = os.path.dirname(resolved_target) or "."
 
     temp_path: str | None = None
     try:
         fd, temp_path = tempfile.mkstemp(
             dir=parent_dir,
-            prefix=f"{os.path.basename(canonical_target)}.",
+            prefix=f"{os.path.basename(resolved_target)}.",
             suffix=".tmp",
         )
         with os.fdopen(fd, "wb") as dst, open(source_path, "rb") as src:
             shutil.copyfileobj(src, dst)
 
-        if os.path.exists(canonical_target):
-            os.chmod(temp_path, os.stat(canonical_target).st_mode & 0o777)
+        if os.path.exists(resolved_target):
+            os.chmod(temp_path, os.stat(resolved_target).st_mode & 0o777)
 
-        os.replace(temp_path, canonical_target)
+        os.replace(temp_path, resolved_target)
         temp_path = None
     except Exception as e:
         raise FileAccessError(
@@ -906,7 +915,15 @@ def atomic_copy_file(source_path: str, target_path: str) -> None:
         ) from e
     finally:
         if temp_path is not None and os.path.exists(temp_path):
-            os.unlink(temp_path)
+            try:
+                os.chmod(temp_path, 0o600)
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+
+def _backup_path_hash(canonical_path: str) -> str:
+    return hashlib.md5(os.path.normcase(canonical_path).encode()).hexdigest()[:8]
 
 
 def get_backup_pattern(file_path: str) -> str:
@@ -917,9 +934,9 @@ def get_backup_pattern(file_path: str) -> str:
     don't collide in the backup directory.
     """
     canonical_path = normalize_path(file_path)
-    path_hash = hashlib.md5(canonical_path.encode()).hexdigest()[:8]
+    path_hash = _backup_path_hash(canonical_path)
     basename = Path(canonical_path).name
-    return f"{basename}.{path_hash}.*"
+    return f"{glob.escape(basename)}.{path_hash}.*"
 
 
 _last_backup_timestamp_ns = 0
@@ -958,7 +975,7 @@ def get_backup_filename(file_path: str) -> str:
     timestamp is epoch nanoseconds for subsecond uniqueness.
     """
     canonical_path = normalize_path(file_path)
-    path_hash = hashlib.md5(canonical_path.encode()).hexdigest()[:8]
+    path_hash = _backup_path_hash(canonical_path)
     basename = Path(canonical_path).name
     timestamp = _next_backup_timestamp()
     return f"{basename}.{path_hash}.{timestamp}"
@@ -1035,7 +1052,7 @@ def cleanup_old_backups(file_path: str, max_backups: int | None = None) -> int:
     return deleted
 
 
-def create_backup(file_path: str) -> BackupInfo:
+def create_backup(file_path: str, *, cleanup: bool = True) -> BackupInfo:
     """Create backup with new naming convention and auto-cleanup.
 
     Backup naming: {basename}.{path_hash}.{timestamp}
@@ -1069,8 +1086,8 @@ def create_backup(file_path: str) -> BackupInfo:
     try:
         atomic_copy_file(canonical_path, str(backup_path))
 
-        # Cleanup old backups
-        cleanup_old_backups(canonical_path)
+        if cleanup:
+            cleanup_old_backups(canonical_path)
 
         timestamp_str = backup_name.rsplit(".", 1)[1]
         return BackupInfo(

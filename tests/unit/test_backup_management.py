@@ -3,16 +3,21 @@
 Tests for backup naming, listing, and cleanup functionality.
 """
 
+import os
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from src.file_access import (
+    atomic_copy_file,
     cleanup_old_backups,
     create_backup,
     get_backup_filename,
     get_backup_pattern,
     list_backups,
+    write_file_content,
 )
 
 
@@ -327,3 +332,63 @@ class TestBackupEdgeCases:
 
         Path(temp_path).unlink()
         Path(other_path).unlink()
+
+
+class TestSpecialFilenameAndSymlinkSafety:
+    """Regressions for glob-metacharacter filenames, Windows case hashing, and symlinks."""
+
+    def test_bracket_filename_backups_list_and_cleanup(self, tmp_path):
+        """Files named like Next.js dynamic routes ([id].tsx) list and prune backups."""
+        target = tmp_path / "[id].tsx"
+        backup_dir = tmp_path / "backups"
+        target.write_text("export default 1\n", encoding="utf-8")
+
+        with patch("src.file_access.config") as mock_config:
+            mock_config.backup_dir = str(backup_dir)
+            mock_config.max_backups = 2
+            mock_config.memory_threshold = 50 * 1024 * 1024
+
+            create_backup(str(target))
+            target.write_text("export default 2\n", encoding="utf-8")
+            create_backup(str(target))
+            target.write_text("export default 3\n", encoding="utf-8")
+            create_backup(str(target))
+
+            backups = list_backups(str(target))
+            assert len(backups) == 2
+
+    def test_backup_hash_uses_normcase_on_case_insensitive_paths(self):
+        """Paths differing only by case hash identically when os.path.normcase folds case."""
+        if os.path.normcase("A") == "A":
+            pytest.skip("Platform filesystem paths are case-sensitive")
+
+        p_lower = r"d:\project\file.py"
+        p_upper = r"D:\Project\FILE.PY"
+        assert (
+            get_backup_pattern(p_lower).split(".")[-2]
+            == get_backup_pattern(p_upper).split(".")[-2]
+        )
+        assert (
+            get_backup_filename(p_lower).split(".")[-2]
+            == get_backup_filename(p_upper).split(".")[-2]
+        )
+
+    def test_write_and_atomic_copy_preserve_symlink(self, tmp_path):
+        """Atomic write and atomic copy update the symlink target without replacing the link."""
+        real_target = tmp_path / "real.txt"
+        real_target.write_text("original\n", encoding="utf-8")
+        link = tmp_path / "link.txt"
+        try:
+            link.symlink_to(real_target)
+        except OSError:
+            pytest.skip("Symlink creation requires elevated privileges on this host")
+
+        write_file_content(str(link), "updated\n", encoding="utf-8")
+        assert link.is_symlink()
+        assert real_target.read_text(encoding="utf-8") == "updated\n"
+
+        src_copy = tmp_path / "backup.txt"
+        src_copy.write_text("restored\n", encoding="utf-8")
+        atomic_copy_file(str(src_copy), str(link))
+        assert link.is_symlink()
+        assert real_target.read_text(encoding="utf-8") == "restored\n"

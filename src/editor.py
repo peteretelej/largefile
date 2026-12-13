@@ -73,6 +73,19 @@ def validate_search_replace_params(search_text: str, replace_text: str) -> None:
         raise EditError("Replace text too long (max 10000 characters)")
 
 
+def _detect_line_ending(content: str) -> str:
+    """Return the dominant line ending in content (CRLF or LF)."""
+    crlf = content.count("\r\n")
+    lf = content.count("\n") - crlf
+    return "\r\n" if crlf > 0 and crlf >= lf else "\n"
+
+
+def _adapt_eol(text: str, eol: str) -> str:
+    if eol == "\r\n" and "\n" in text and "\r\n" not in text:
+        return text.replace("\n", "\r\n")
+    return text
+
+
 def find_match_with_position(
     content: str, search_text: str, fuzzy: bool = True
 ) -> tuple[int, int, int, str, float] | None:
@@ -90,31 +103,46 @@ def find_match_with_position(
     if not fuzzy:
         return None
 
-    # Try fuzzy matching - find the best matching line
     try:
         from rapidfuzz import fuzz
     except ImportError:
         return None
 
     lines = content.splitlines(keepends=True)
+    has_trailing_nl = search_text.endswith(("\n", "\r"))
+    search_lines = search_text.splitlines()
+    window = max(1, len(search_lines))
+    if len(lines) < window:
+        return None
+
+    normalized_query = (
+        search_text if has_trailing_nl else search_text.rstrip("\r\n")
+    ).replace("\r\n", "\n")
+
     best_similarity = 0.0
     best_line_idx = -1
-    best_line_content = ""
+    best_span_len = 0
 
-    for i, line in enumerate(lines):
-        similarity = fuzz.ratio(search_text, line.rstrip("\n\r")) / 100.0
+    for i in range(len(lines) - window + 1):
+        if has_trailing_nl:
+            block_span = "".join(lines[i : i + window])
+        else:
+            block_span = "".join(lines[i : i + window - 1]) + lines[
+                i + window - 1
+            ].rstrip("\r\n")
+        similarity = (
+            fuzz.ratio(normalized_query, block_span.replace("\r\n", "\n")) / 100.0
+        )
         if similarity >= config.fuzzy_threshold and similarity > best_similarity:
             best_similarity = similarity
             best_line_idx = i
-            best_line_content = line
+            best_span_len = len(block_span)
 
     if best_line_idx < 0:
         return None
 
-    # Calculate positions. Exclude the line terminator from the span so the
-    # replacement cannot consume the newline separating this line from the next.
     start = sum(len(lines[j]) for j in range(best_line_idx))
-    end = start + len(best_line_content.rstrip("\r\n"))
+    end = start + best_span_len
     line_number = best_line_idx + 1
 
     return start, end, line_number, "fuzzy", best_similarity
@@ -133,6 +161,8 @@ def apply_batch_edits(
         tuple[int, int, int, str, int, str, float]
     ] = []  # (index, start, end, replacement, line_num, match_type, similarity)
 
+    eol = _detect_line_ending(content)
+
     # Phase 1: Validate and locate all matches
     for i, change in enumerate(changes):
         try:
@@ -141,12 +171,17 @@ def apply_batch_edits(
             results.append(ChangeResult(index=i, success=False, error=str(e)))
             continue
 
+        search_text = change.search
+        if eol == "\r\n" and search_text not in content:
+            search_text = _adapt_eol(search_text, eol)
+        replace_text = _adapt_eol(change.replace, eol)
+
         use_fuzzy = change.fuzzy if change.fuzzy is not None else default_fuzzy
-        match = find_match_with_position(content, change.search, use_fuzzy)
+        match = find_match_with_position(content, search_text, use_fuzzy)
 
         if match is None:
             # Find similar patterns for error message
-            similar = find_similar_patterns(content, change.search, limit=3)
+            similar = find_similar_patterns(content, change.search)
             results.append(
                 ChangeResult(
                     index=i,
@@ -159,7 +194,7 @@ def apply_batch_edits(
 
         start, end, line_num, match_type, similarity = match
         pending_edits.append(
-            (i, start, end, change.replace, line_num, match_type, similarity)
+            (i, start, end, replace_text, line_num, match_type, similarity)
         )
         results.append(
             ChangeResult(
@@ -270,7 +305,7 @@ def batch_edit_content(
         )
 
     result = EditResult(
-        success=changes_applied > 0,
+        success=changes_applied > 0 and changes_failed == 0,
         preview=preview_text,
         changes_made=changes_applied,
         line_number=0,  # Not applicable for batch

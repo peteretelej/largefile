@@ -32,6 +32,7 @@ from .exceptions import EditError, FileAccessError, SearchError, TreeSitterError
 from .file_access import (
     _split_lines,
     atomic_copy_file,
+    cleanup_old_backups,
     create_backup,
     get_file_info,
     get_long_line_stats,
@@ -984,13 +985,16 @@ def revert_edit(
     assert target_backup is not None
 
     try:
-        # Save current state before revert
-        current_backup = create_backup(file_path)
+        # Save current state before revert, deferring pruning until after
+        # restore so reverting to the oldest backup cannot evict it first.
+        current_backup = create_backup(file_path, cleanup=False)
 
         # Perform revert atomically (byte-exact temp+rename, no re-encoding)
         atomic_copy_file(target_backup.path, file_path)
     except (PermissionError, OSError) as e:
         raise ToolError(f"Failed to revert file: {e}") from e
+
+    cleanup_old_backups(file_path)
 
     # Get updated backup list
     updated_backups = list_backups(file_path)

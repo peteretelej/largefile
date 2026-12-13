@@ -399,3 +399,85 @@ class TestEncodingByteOrderPreservation:
     def test_utf32_le_bom_and_byte_order_preserved(self, tmp_path):
         """A UTF-32LE BOM'd file stays LE after an edit."""
         self._assert_round_trip(tmp_path, b"\xff\xfe\x00\x00", "utf-32-le")
+
+
+class TestBatch1SafetyFixes:
+    """Regressions for CRLF multi-line edits, similar_match_limit, and preview parity."""
+
+    def test_crlf_multiline_lf_search_matches_exact_and_preserves_crlf(self):
+        """LF-separated multi-line search/replace matches CRLF files cleanly."""
+        content = "def greet():\r\n    return 'hi'\r\n\r\nend = 1\r\n"
+        changes = [
+            Change(
+                search="def greet():\n    return 'hi'",
+                replace="def greet(name):\n    return f'hi {name}'",
+            )
+        ]
+
+        modified, results = apply_batch_edits(content, changes, default_fuzzy=False)
+
+        assert results[0].success is True
+        assert results[0].match_type == "exact"
+        assert (
+            modified == "def greet(name):\r\n    return f'hi {name}'\r\n\r\nend = 1\r\n"
+        )
+
+    def test_crlf_multiline_fuzzy_does_not_duplicate_second_line(self):
+        """Multi-line fuzzy match replaces the full N-line window without duplicating lines."""
+        content = "very_long_identifier_name_here = 1\r\nb = 2\r\nc = 3\r\n"
+        changes = [
+            Change(
+                search="very_long_identifier_name_here = 1\nb = 9",
+                replace="very_long_identifier_name_here = 10\nb = 20",
+            )
+        ]
+
+        modified, results = apply_batch_edits(content, changes, default_fuzzy=True)
+
+        assert results[0].success is True
+        assert results[0].match_type == "fuzzy"
+        assert modified == "very_long_identifier_name_here = 10\r\nb = 20\r\nc = 3\r\n"
+
+    def test_single_line_replace_with_newlines_preserves_crlf(self):
+        """Inserting new lines via LF replace on a CRLF file emits CRLF."""
+        content = "alpha\r\nbeta\r\n"
+        changes = [Change(search="alpha", replace="alpha_1\nalpha_2")]
+
+        modified, results = apply_batch_edits(content, changes, default_fuzzy=False)
+
+        assert results[0].success is True
+        assert modified == "alpha_1\r\nalpha_2\r\nbeta\r\n"
+
+    def test_similar_match_limit_config_is_honored(self):
+        """Failed edits use config.similar_match_limit instead of a hardcoded 3."""
+        content = "\n".join(f"def process_item_{i}():" for i in range(6)) + "\n"
+        changes = [Change(search="def process_item_x():", replace="def ok():")]
+
+        with patch("src.search_engine.config.similar_match_limit", 5):
+            _, results = apply_batch_edits(content, changes, default_fuzzy=False)
+
+        assert results[0].success is False
+        assert results[0].similar_matches is not None
+        assert len(results[0].similar_matches) == 5
+
+    def test_preview_partial_failure_reports_success_false(self, tmp_path):
+        """preview=True mirrors preview=False all-or-nothing success semantics."""
+        path = tmp_path / "sample.py"
+        path.write_text("a = 1\nb = 2\n", encoding="utf-8")
+
+        result = batch_edit_content(
+            str(path),
+            changes=[
+                Change(search="a = 1", replace="a = 10"),
+                Change(search="MISSING", replace="x"),
+            ],
+            fuzzy=False,
+            preview=True,
+        )
+
+        assert result.success is False
+        assert result.changes_applied == 1
+        assert result.changes_failed == 1
+        assert len(result.results) == 2
+        assert result.results[0].success is True
+        assert result.results[1].success is False

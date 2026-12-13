@@ -1,7 +1,51 @@
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+def _env_int(
+    name: str,
+    default: int,
+    *,
+    minimum: int | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    env = os.environ if environ is None else environ
+    raw = env.get(name)
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(minimum, value) if minimum is not None else value
+
+
+def _env_float(
+    name: str,
+    default: float,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> float:
+    env = os.environ if environ is None else environ
+    raw = env.get(name)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    if not math.isfinite(value):
+        return default
+    if minimum is not None:
+        value = max(minimum, value)
+    if maximum is not None:
+        value = min(maximum, value)
+    return value
 
 
 def _resolve_max_output_tokens(environ: Mapping[str, str] | None = None) -> int:
@@ -13,7 +57,7 @@ def _resolve_max_output_tokens(environ: Mapping[str, str] | None = None) -> int:
     """
     env = os.environ if environ is None else environ
     try:
-        return int(env["LARGEFILE_MAX_OUTPUT_TOKENS"])
+        return max(1, int(env["LARGEFILE_MAX_OUTPUT_TOKENS"]))
     except (KeyError, ValueError):
         pass
     try:
@@ -37,41 +81,44 @@ def _resolve_respect_gitignore(environ: Mapping[str, str] | None = None) -> bool
 class Config:
     """Environment-based configuration with sensible defaults."""
 
-    memory_threshold_mb: int = int(os.getenv("LARGEFILE_MEMORY_THRESHOLD_MB", "50"))
-    mmap_threshold_mb: int = int(os.getenv("LARGEFILE_MMAP_THRESHOLD_MB", "500"))
-    max_line_length: int = int(os.getenv("LARGEFILE_MAX_LINE_LENGTH", "1000"))
-    truncate_length: int = int(os.getenv("LARGEFILE_TRUNCATE_LENGTH", "500"))
+    memory_threshold_mb: int = _env_int("LARGEFILE_MEMORY_THRESHOLD_MB", 50, minimum=0)
+    mmap_threshold_mb: int = _env_int("LARGEFILE_MMAP_THRESHOLD_MB", 500, minimum=0)
+    max_line_length: int = _env_int("LARGEFILE_MAX_LINE_LENGTH", 1000, minimum=1)
+    truncate_length: int = _env_int("LARGEFILE_TRUNCATE_LENGTH", 500, minimum=1)
 
-    fuzzy_threshold: float = float(os.getenv("LARGEFILE_FUZZY_THRESHOLD", "0.8"))
-    context_lines: int = int(os.getenv("LARGEFILE_CONTEXT_LINES", "2"))
-
-    similar_match_limit: int = int(os.getenv("LARGEFILE_SIMILAR_MATCH_LIMIT", "3"))
-    similar_match_threshold: float = float(
-        os.getenv("LARGEFILE_SIMILAR_MATCH_THRESHOLD", "0.6")
+    fuzzy_threshold: float = _env_float(
+        "LARGEFILE_FUZZY_THRESHOLD", 0.8, minimum=0.0, maximum=1.0
     )
 
-    streaming_chunk_size: int = int(os.getenv("LARGEFILE_STREAMING_CHUNK_SIZE", "8192"))
+    similar_match_limit: int = _env_int("LARGEFILE_SIMILAR_MATCH_LIMIT", 3, minimum=0)
+    similar_match_threshold: float = _env_float(
+        "LARGEFILE_SIMILAR_MATCH_THRESHOLD", 0.6, minimum=0.0, maximum=1.0
+    )
+
+    streaming_chunk_size: int = _env_int(
+        "LARGEFILE_STREAMING_CHUNK_SIZE", 8192, minimum=1
+    )
     backup_dir: str = os.getenv(
         "LARGEFILE_BACKUP_DIR", str(Path.home() / ".largefile" / "backups")
     )
-    max_backups: int = int(os.getenv("LARGEFILE_MAX_BACKUPS", "10"))
-    max_batch_changes: int = int(os.getenv("LARGEFILE_MAX_BATCH_CHANGES", "50"))
+    max_backups: int = _env_int("LARGEFILE_MAX_BACKUPS", 10, minimum=1)
+    max_batch_changes: int = _env_int("LARGEFILE_MAX_BATCH_CHANGES", 50, minimum=1)
 
     log_level: str = os.getenv("LARGEFILE_LOG_LEVEL", "WARNING").upper()
 
     enable_tree_sitter: bool = (
         os.getenv("LARGEFILE_ENABLE_TREE_SITTER", "true").lower() == "true"
     )
-    search_timeout: int = max(1, int(os.getenv("LARGEFILE_SEARCH_TIMEOUT", "5")))
+    search_timeout: int = _env_int("LARGEFILE_SEARCH_TIMEOUT", 5, minimum=1)
 
     max_output_tokens: int = _resolve_max_output_tokens()
 
-    max_dir_entries: int = int(os.getenv("LARGEFILE_MAX_DIR_ENTRIES", "200"))
-    max_dir_search_results: int = int(
-        os.getenv("LARGEFILE_MAX_DIR_SEARCH_RESULTS", "100")
+    max_dir_entries: int = _env_int("LARGEFILE_MAX_DIR_ENTRIES", 200, minimum=1)
+    max_dir_search_results: int = _env_int(
+        "LARGEFILE_MAX_DIR_SEARCH_RESULTS", 100, minimum=1
     )
-    max_dir_search_files: int = int(
-        os.getenv("LARGEFILE_MAX_DIR_SEARCH_FILES", "10000")
+    max_dir_search_files: int = _env_int(
+        "LARGEFILE_MAX_DIR_SEARCH_FILES", 10000, minimum=1
     )
     ignored_dir_patterns: list[str] = field(
         default_factory=lambda: [
