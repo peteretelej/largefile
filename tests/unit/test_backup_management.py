@@ -26,8 +26,8 @@ class TestBackupNaming:
 
     def test_backup_naming_unique_per_path(self):
         """Same filename in different paths get different hashes."""
-        path1 = "/home/user/project1/config.py"
-        path2 = "/home/user/project2/config.py"
+        path1 = os.path.abspath("/home/user/project1/config.py")
+        path2 = os.path.abspath("/home/user/project2/config.py")
 
         pattern1 = get_backup_pattern(path1)
         pattern2 = get_backup_pattern(path2)
@@ -41,7 +41,7 @@ class TestBackupNaming:
 
     def test_backup_filename_format(self):
         """Backup filename follows {name}.{hash}.{nanosecond timestamp} format."""
-        path = "/home/user/myfile.py"
+        path = os.path.abspath("/home/user/myfile.py")
         filename = get_backup_filename(path)
 
         parts = filename.split(".")
@@ -54,7 +54,7 @@ class TestBackupNaming:
 
     def test_backup_filename_unique_same_second(self):
         """Frozen clock still yields distinct, strictly increasing timestamps."""
-        path = "/home/user/myfile.py"
+        path = os.path.abspath("/home/user/myfile.py")
         with patch(
             "src.file_access.time.time_ns", return_value=1_700_000_000_123_456_789
         ):
@@ -66,7 +66,7 @@ class TestBackupNaming:
 
     def test_backup_pattern_format(self):
         """Backup pattern follows {name}.{hash}.* format."""
-        path = "/home/user/myfile.py"
+        path = os.path.abspath("/home/user/myfile.py")
         pattern = get_backup_pattern(path)
 
         assert pattern.startswith("myfile.py.")
@@ -112,7 +112,7 @@ class TestListBackups:
             with patch("src.file_access.config") as mock_config:
                 mock_config.backup_dir = backup_dir
 
-                backups = list_backups("/nonexistent/file.txt")
+                backups = list_backups(os.path.abspath("/nonexistent/file.txt"))
                 assert backups == []
 
     def test_list_backups_returns_backup_info(self):
@@ -301,7 +301,7 @@ class TestBackupEdgeCases:
                 mock_config.backup_dir = backup_dir
 
                 # Should return empty list, not crash
-                backups = list_backups("/some/path/file.txt")
+                backups = list_backups(os.path.abspath("/some/path/file.txt"))
                 assert backups == []
 
     def test_list_backups_filters_by_file_path(self):

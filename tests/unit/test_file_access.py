@@ -76,7 +76,7 @@ class TestFileAccess:
 
         # Test non-existent file
         try:
-            get_file_info("/nonexistent/file.txt")
+            get_file_info(str(Path("/nonexistent/file.txt").resolve()))
             raise AssertionError("Should have raised FileAccessError")
         except FileAccessError as e:
             assert "Cannot access file" in str(e)
@@ -105,7 +105,7 @@ class TestFileAccess:
 
         # Test reading non-existent file
         try:
-            read_file_content("/nonexistent/file.txt")
+            read_file_content(str(Path("/nonexistent/file.txt").resolve()))
             raise AssertionError("Should have raised FileAccessError")
         except FileAccessError as e:
             assert "Cannot access file" in str(e)
@@ -658,7 +658,9 @@ class TestFileReadErrors:
         Parametrized over the four reader callables; the tail/head readers
         get a nonexistent path, the full-content readers a directory.
         """
-        path = "/nonexistent/file.txt" if takes_limit else str(tmp_path)
+        path = (
+            str(tmp_path / "nonexistent" / "file.txt") if takes_limit else str(tmp_path)
+        )
 
         with pytest.raises(FileAccessError) as exc_info:
             if takes_limit:

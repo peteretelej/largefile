@@ -239,7 +239,7 @@ class TestSearchFileValidation:
     def test_search_file_unreadable_raises_file_access_error(self):
         """Unreadable / nonexistent file raises FileAccessError, not SearchError."""
         with pytest.raises(FileAccessError) as exc_info:
-            search_file("/nonexistent/path/file.txt", "pattern")
+            search_file(str(Path("/nonexistent/path/file.txt").resolve()), "pattern")
         assert "Cannot access" in str(exc_info.value)
         assert "verify the path" in str(exc_info.value)
 

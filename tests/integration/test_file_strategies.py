@@ -200,7 +200,7 @@ class TestFileAccessStrategies:
     def test_strategy_error_handling(self):
         """Test error handling across different strategies."""
         # Test with non-existent file across strategies
-        nonexistent = "/nonexistent/file.txt"
+        nonexistent = str(Path("/nonexistent/file.txt").resolve())
 
         # Test each strategy with non-existent file
         for memory_mb, mmap_mb in [("50", "500"), ("1", "500"), ("1", "2")]:

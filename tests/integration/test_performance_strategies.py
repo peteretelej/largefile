@@ -177,7 +177,7 @@ class TestPerformanceStrategies:
         """Test error handling for file access operations."""
         # Test with non-existent file
         try:
-            get_file_info("/nonexistent/file.txt")
+            get_file_info(str(Path("/nonexistent/file.txt").resolve()))
             raise AssertionError("Should have raised FileAccessError")
         except Exception as e:
             assert "Cannot access file" in str(e)

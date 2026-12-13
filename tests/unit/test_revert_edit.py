@@ -146,7 +146,7 @@ class TestRevertErrors:
 
                 with patch("src.tools.config", mock_config):
                     with pytest.raises(ToolError, match="does not exist"):
-                        revert_edit("/nonexistent/path/file.txt")
+                        revert_edit(str(Path("/nonexistent/path/file.txt").resolve()))
 
 
 class TestRevertAfterSameSecondEdits:
