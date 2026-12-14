@@ -16,7 +16,7 @@ Navigate, search, and edit large codebases, logs, and data files that exceed AI 
 
 ## Quick Start
 
-**Prerequisite:** Install [uv](https://docs.astral.sh/uv/getting-started/installation/) for the `uvx` command.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then add `largefile` to your MCP client config:
 
 ```json
 {
@@ -29,18 +29,28 @@ Navigate, search, and edit large codebases, logs, and data files that exceed AI 
 }
 ```
 
-Alternative: install with pip and run the server directly (`largefile` package, `largefile-mcp` command):
+### Faster Startup
+
+`uvx` has a slow cold start, especially on Windows. Install `largefile` once so your MCP client runs `largefile-mcp` directly instead of going through `uvx`:
 
 ```bash
+# Install with uv (adds largefile-mcp to PATH)
+uv tool install largefile
+
+# Or install with pip
 pip install largefile
-largefile-mcp
 ```
 
-Windows tip: `uvx` has a slow cold start there. Prefer installing the tools once instead:
+Then update your MCP client config to call `largefile-mcp` directly:
 
-```bash
-uv tool install largefile
-uv tool install diffchunk
+```json
+{
+  "mcpServers": {
+    "largefile": {
+      "command": "largefile-mcp"
+    }
+  }
+}
 ```
 
 ## Tools
