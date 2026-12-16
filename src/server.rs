@@ -11,7 +11,7 @@ use rmcp::{
 };
 use tokio::sync::Semaphore;
 
-use crate::{config::Config, read, reply::Budget, search, walk};
+use crate::{config::Config, navigation, read, reply::Budget, search, walk};
 
 pub struct Server {
     config: Arc<Config>,
@@ -80,17 +80,35 @@ fn dispatch(
     config: &Config,
 ) -> Result<CallToolResponse, ErrorData> {
     match request.name.as_ref() {
-        "read_content" => {
+        "read_content" | "get_overview" | "read_enclosing" => {
             if let Err(reason) = work.check() {
                 return budget.text(true, "", |_| reason.into());
             }
-            let query = arguments(request)?;
-            match read::run(query, work, budget.bytes) {
+            let render = |result: Result<read::Page, String>| match result {
                 Ok(page) => budget.text(false, &page.text, |n| page.header(n)),
                 Err(reason) => {
                     let scope = if reason == read::NO_MATCH { "complete" } else { "incomplete" };
                     budget.text(true, "", |_| format!("scope={scope} slice=incomplete {reason}"))
                 }
+            };
+            let query = match request.name.as_ref() {
+                "get_overview" => navigation::Query::Overview(arguments(request)?),
+                "read_enclosing" => navigation::Query::Enclosing(arguments(request)?),
+                _ => {
+                    let query: read::Query = arguments(request)?;
+                    if !query.semantic() {
+                        return render(read::run(query, work, budget.bytes));
+                    }
+                    navigation::Query::Semantic(query)
+                }
+            };
+            match navigation::run(&query, work, config) {
+                Ok(navigation::Output::Binary(status)) => budget.text(false, "", |_| status.clone()),
+                Ok(navigation::Output::Text(page)) => render(Ok(*page)),
+                Err(reason) if matches!(query, navigation::Query::Overview(_)) => {
+                    Err(ErrorData::invalid_params(reason, None))
+                }
+                Err(reason) => render(Err(reason)),
             }
         }
         "search" => {
@@ -140,16 +158,58 @@ impl ServerHandler for Server {
                 "absolute_file_path": {"type": "string"},
                 "offset": {"type": "integer", "minimum": 1, "default": 1},
                 "limit": {"type": "integer", "minimum": 1, "default": 100},
-                "mode": {"type": "string", "enum": ["lines", "head", "tail"], "default": "lines"},
-                "pattern": {"type": "string", "minLength": 1, "description": "Case-sensitive literal in lines mode. Overrides offset and includes up to five preceding lines."},
+                "mode": {"type": "string", "enum": ["lines", "head", "tail", "semantic"], "default": "lines"},
+                "pattern": {"type": "string", "minLength": 1, "description": "Case-sensitive literal. Overrides offset. Lines mode includes up to five preceding lines. Semantic mode targets the matching line."},
                 "fast": {"type": "boolean", "default": false, "description": "Head or tail only. Skip full hash and line totals. Distant changes may go undetected."},
                 "continuation": {"type": "string", "description": "Repeat the same arguments with the returned continuation to resume clipped text."}
             }
         }));
         let tool = Tool::new("read_content",
-            "Read text directly by one-based line range, head or tail. Verified by default with raw SHA-256. Returned text uses LF endings.",
+            "Read text directly by one-based line range, head or tail. Semantic mode reads a definition or Markdown section at offset with a context fallback, ignoring limit. Verified by default with raw SHA-256. Returned text uses LF endings.",
             schema).with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false));
         let mut tools = vec![tool];
+        let overview = object(serde_json::json!({
+            "type":"object","required":["absolute_file_path"],"additionalProperties":false,
+            "properties":{
+                "absolute_file_path":{"type":"string"},
+                "changed_lines":{"type":"array","description":"Inclusive [start,end] or [start,end,type] ranges. Defaults to modified.","items":{
+                    "type":"array","minItems":2,"maxItems":3,
+                    "prefixItems":[{"type":"integer","minimum":1},{"type":"integer","minimum":1},{"type":"string","enum":["added","modified","removed"]}]
+                }},
+                "continuation":{"type":"string","description":"Repeat the same arguments to resume a clipped outline."}
+            }
+        }));
+        let enclosing = object(serde_json::json!({
+            "type":"object","required":["absolute_file_path","line"],"additionalProperties":false,
+            "properties":{
+                "absolute_file_path":{"type":"string"},
+                "line":{"type":"integer","minimum":1},
+                "depth":{"type":"integer","minimum":1,"default":1},
+                "context_lines":{"type":"integer","minimum":1,"default":40},
+                "continuation":{"type":"string","description":"Repeat the same arguments to resume clipped text."}
+            }
+        }));
+        for (name, description, schema) in [
+            (
+                "get_overview",
+                "Inspect size, encoding, raw text hash, long lines and search hints. Outline rows show one-based inclusive range, type, change and name. Syntax work is limited to 2 MiB decoded text and 50,000 symbols.",
+                overview,
+            ),
+            (
+                "read_enclosing",
+                "Read the innermost code definition or Markdown section at a line. Increase depth to select a parent. Falls back to a centered context window. Span is the full requested range.",
+                enclosing,
+            ),
+        ] {
+            tools.push(
+                Tool::new(name, description, schema).with_annotations(
+                    ToolAnnotations::new()
+                        .read_only(true)
+                        .destructive(false)
+                        .open_world(false),
+                ),
+            );
+        }
         let search = serde_json::json!({
             "paths":{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},
             "pattern":{"type":"string","minLength":1,"maxLength":8192},

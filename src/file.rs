@@ -193,9 +193,6 @@ impl Source {
         };
         let mut sample = vec![0; end.min(8192) as usize];
         source.read_at(0, &mut sample)?;
-        if binary(&sample) {
-            return Err(BINARY.into());
-        }
         source.sample = sample;
         Ok(source)
     }
@@ -233,6 +230,9 @@ impl Source {
 
     pub fn codecs(&self) -> Result<Vec<Codec>, String> {
         let bytes = &self.sample;
+        if binary(bytes) {
+            return Err(BINARY.into());
+        }
         let signature = match bytes.as_slice() {
             [0xff, 0xfe, 0, 0, ..] => Some(Codec::Utf32Le),
             [0, 0, 0xfe, 0xff, ..] => Some(Codec::Utf32Be),

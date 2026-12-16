@@ -1,5 +1,6 @@
 mod config;
 mod file;
+mod navigation;
 mod read;
 mod reply;
 mod search;

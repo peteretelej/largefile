@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -408,7 +409,7 @@ def test_ranges_and_validation(native_binary, tmp_path):
             assert "regular file" in await read_error(process, tmp_path)
             for invalid in [
                 {"fast": True},
-                {"mode": "semantic"},
+                {"mode": "semantic", "fast": True},
                 {"offset": 0},
                 {"limit": -1},
                 {"fast": None},
@@ -480,7 +481,12 @@ async def invoke(process, name, *, limit=8000, **args):
     text = result["content"][0]["text"]
     assert not result.get("isError"), text
     header, _, content = text.partition("\n")
-    return dict(item.split("=", 1) for item in header.split()), content
+    fields = (
+        shlex.split(header)
+        if name in ("get_overview", "read_enclosing", "read_content")
+        else header.split()
+    )
+    return dict(item.split("=", 1) for item in fields), content
 
 
 async def invalid(process, **args):
@@ -913,5 +919,328 @@ def test_search_filename_order_and_threshold(native_binary, tmp_path):
             status, _ = await invoke(p, "find_files", **args)
             assert status["order"] == "traversal" and status["scope"] == "incomplete"
             assert status["observed_matches"] == "1" and "total_matches" not in status
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "file,label,first,last",
+    [
+        ("python/nested_class.py", "def process()", 12, 17),
+        ("javascript/nested_arrow.js", "def on()", 10, 15),
+        ("typescript/vscode-extension.ts", "function wrap()", 45, 56),
+        ("rust/serde-derive.rs", "fn precondition()", 71, 74),
+        ("go/docker-daemon.go", "ID()", 158, 160),
+        ("java/spring-application.java", "getApplicationName()", 72, 72),
+        ("csharp/inventory-service.cs", "Value()", 33, 36),
+        ("powershell/deploy-pipeline.ps1", "function Resolve-Target", 5, 8),
+        ("bash/backup-runner.sh", "rotate_backups()", 10, 13),
+        ("c/geometry.c", "distance_squared()", 15, 19),
+        ("cpp/greeter.cpp", "greet()", 10, 12),
+        ("ruby/task-runner.rb", "def self.merge", 15, 20),
+        ("php/order-repository.php", "add()", 24, 27),
+        ("kotlin/shape-utils.kt", "fun describe()", 17, 19),
+        ("render.JSX", "function Render()", 2, 4),
+        ("render.TSX", "function Render()", 2, 4),
+    ],
+)
+def test_navigation_grammars(native_binary, tmp_path, file, label, first, last):
+    path = ROOT / "tests/test_data" / file
+    if file.startswith("render."):
+        path = tmp_path / file
+        param = "n: number" if file.endswith("TSX") else "n"
+        path.write_bytes(
+            f"// 文\r\nfunction Render({param}) {{\r  return <div>{{n}}</div>;\n}}".encode()
+        )
+    expected = "".join(
+        path.read_text(encoding="utf-8").splitlines(True)[first - 1 : last]
+    )
+    args = {"absolute_file_path": str(path)}
+    target = (first + last) // 2
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            header, rows = await invoke(p, "get_overview", **args)
+            assert header["outline_status"] == "ok"
+            rows = rows.removeprefix("delivery=clipped\n")
+            while "continuation" in header:
+                header, rest = await invoke(
+                    p, "get_overview", **args, continuation=header["continuation"]
+                )
+                rows += rest.removeprefix("delivery=clipped\n")
+            assert any(
+                r.startswith(f"{first}-{last} ") and label in r
+                for r in rows.splitlines()
+            )
+            for name, options in [
+                ("read_enclosing", {"line": target}),
+                ("read_content", {"mode": "semantic", "offset": target}),
+            ]:
+                status, body = await invoke(p, name, **args, **options)
+                assert status["enclosing_symbol"] == label
+                assert (
+                    status["content_hash"]
+                    == hashlib.sha256(path.read_bytes()).hexdigest()
+                )
+                assert status["span"] == f"{first}-{last}"
+                assert body == expected
+
+    asyncio.run(run())
+
+
+def test_navigation_markdown_and_changes(native_binary, tmp_path):
+    path = tmp_path / "文.MARKDOWN"
+    lines = [
+        "intro",
+        "# C#",
+        "##",
+        "````",
+        "# hidden",
+        "```",
+        "# hidden",
+        "````",
+        "",
+        "## B ##",
+        "~~~",
+        "# hidden",
+        "~~~~",
+        "",
+        "# C",
+    ]
+    path.write_bytes(("\r\n".join(lines) + "\n").encode("utf-16"))
+    args = {"absolute_file_path": str(path)}
+
+    async def run():
+        async with server(
+            native_binary, tmp_path, LARGEFILE_ENABLE_TREE_SITTER="false"
+        ) as p:
+            status, body = await invoke(
+                p,
+                "get_overview",
+                **args,
+                changed_lines=[
+                    [5, 8, "added"],
+                    [3, 4, "added"],
+                    [8, 9, "added"],
+                    [11, 11, "removed"],
+                    [15, 15],
+                ],
+            )
+            assert status["changed_symbols"] == "4"
+            assert body.splitlines() == [
+                "2-14 h1 modified C#",
+                "3-9 h2 added h2",
+                "10-14 h2 removed B",
+                "15-15 h1 modified C",
+            ]
+            for depth, span, label in [
+                (1, "3-9", "##"),
+                (2, "2-14", "# C#"),
+                (30, "2-14", "# C#"),
+            ]:
+                status, body = await invoke(
+                    p, "read_enclosing", **args, line=5, depth=depth
+                )
+                assert status["span"] == span
+                assert status["enclosing_symbol"] == label
+                assert body.endswith("\n\n")
+            status, body = await invoke(
+                p, "read_enclosing", **args, line=1, context_lines=2
+            )
+            assert status["fallback"] == "preamble" and body == "intro\n# C#\n"
+            status, body = await invoke(
+                p, "read_content", **args, mode="semantic", pattern="## B"
+            )
+            assert status["span"] == "10-14" and body.startswith("## B")
+            for bad in [
+                [0, 1],
+                [3, 2],
+                [1, 2, "unknown"],
+                [1, 2, None],
+                [1],
+                [True, 2],
+                [2, 3, "added", 1],
+            ]:
+                p.stdin.write(call(4, "get_overview", **args, changed_lines=[bad]))
+                assert (await receive(p))[0]["error"]["code"] == -32602
+
+    asyncio.run(run())
+
+
+def test_navigation_fallbacks(native_binary, tmp_path):
+    async def run():
+        async with server(native_binary, tmp_path, LARGEFILE_MAX_LINE_LENGTH="3") as p:
+            for suffix, text, reason in [
+                ("py", "def bad(:\n    pass\n", "syntax_error"),
+                ("other", "NOTE a\nb\nc\nd\n", "unsupported_language"),
+                ("rs", "// " + "a" * (2**21) + "\nlast", "size_limit"),
+            ]:
+                path = tmp_path / f"source.{suffix}"
+                path.write_bytes(text.encode())
+                args = {"absolute_file_path": str(path)}
+                status, body = await invoke(p, "get_overview", **args)
+                assert status["outline_status"] == (
+                    "unsupported_language" if suffix == "other" else "parse_failed"
+                )
+                assert status["fallback"] == reason and int(status["long_lines"]) > 0
+                if suffix == "py":
+                    assert "def bad" in body
+                status, body = await invoke(
+                    p, "read_enclosing", **args, line=2, context_lines=1
+                )
+                assert (
+                    status["fallback"] == reason and status["mode"] == "context_window"
+                )
+                assert body == text.splitlines(True)[1]
+            path.write_bytes(b"GIF89a")
+            status, body = await invoke(p, "get_overview", **args)
+            assert (
+                status["is_binary"] == "true"
+                and "content_hash" not in status
+                and not body
+            )
+            path.write_bytes(b"fn ok() {}\n")
+            status, body = await invoke(p, "read_enclosing", **args, line=1)
+            assert status["enclosing_symbol"] == "fn ok()"
+        async with server(
+            native_binary, tmp_path, LARGEFILE_ENABLE_TREE_SITTER="false"
+        ) as p:
+            status, body = await invoke(p, "get_overview", **args)
+            assert status["fallback"] == "disabled" and "fn ok" in body
+            status, body = await invoke(p, "read_content", **args, mode="semantic")
+            assert status["fallback"] == "disabled" and body == "fn ok() {}\n"
+
+    asyncio.run(run())
+
+
+def test_navigation_nesting_and_names(native_binary, tmp_path):
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            path = tmp_path / "deep.js"
+            text = (
+                "const f = () => {\nreturn " + "(" * 4000 + "x" + ")" * 4000 + ";\n};\n"
+            )
+            path.write_bytes(text.encode())
+            args = {"absolute_file_path": str(path)}
+            status, _ = await invoke(p, "get_overview", **args)
+            assert status["outline_status"] == "ok"
+            status, body = await invoke(p, "read_enclosing", **args, line=2)
+            assert status["enclosing_symbol"] == "const f()"
+            if "continuation" in status:
+                tail, rest = await invoke(
+                    p,
+                    "read_enclosing",
+                    **args,
+                    line=2,
+                    continuation=status["continuation"],
+                )
+                assert "continuation" not in tail
+                body = body.removeprefix("delivery=clipped\n") + rest
+            assert body == text
+            path = tmp_path / "api.H"
+            path.write_bytes(
+                b"typedef int Count;\nconst char *title(void);\nvoid (*callback)(void);\nstruct Foo *f(void) {\n    return 0;\n}\n"
+            )
+            args = {"absolute_file_path": str(path)}
+            status, rows = await invoke(p, "get_overview", **args)
+            assert status["outline_status"] == "ok"
+            assert "typedef Count" in rows and "title()" in rows and "f()" in rows
+            assert "callback" not in rows and "struct Foo" not in rows
+            status, body = await invoke(
+                p, "read_enclosing", **args, line=2, context_lines=1
+            )
+            assert (
+                status["fallback"] == "top_level"
+                and body == "const char *title(void);\n"
+            )
+            for invalid in [
+                {"line": 0},
+                {"line": 7},
+                {"line": 1, "depth": 0},
+                {"line": 1, "context_lines": 0},
+            ]:
+                p.stdin.write(call(4, "read_enclosing", **args, **invalid))
+                reply, _ = await receive(p)
+                assert "error" in reply or reply["result"]["isError"]
+            assert await read_error(p, path, mode={"semantic": None})
+            assert "not found" in await read_error(
+                p, path, mode="semantic", pattern="missing"
+            )
+            path = tmp_path / "member.kts"
+            path.write_bytes(
+                b"interface Shape {\n val width: Int\n fun area(): Int {\n val local = 0\n return local\n }\n}\n"
+            )
+            args = {"absolute_file_path": str(path)}
+            _, rows = await invoke(p, "get_overview", **args)
+            assert (
+                "interface Shape" in rows
+                and "property width" in rows
+                and "local" not in rows
+            )
+            status, _ = await invoke(p, "read_enclosing", **args, line=4)
+            assert status["enclosing_symbol"] == "fun area()"
+            status, _ = await invoke(p, "read_enclosing", **args, line=4, depth=2)
+            assert status["enclosing_symbol"] == "interface Shape"
+
+    asyncio.run(run())
+
+
+def test_navigation_recovery(native_binary, tmp_path):
+    path = tmp_path / "m.py"
+    text = "class Outer:\n" + "".join(
+        f"    def f{i}(self):\n        return '文🙂'\n" for i in range(70)
+    )
+    text += "    def huge(self):\n        return '" + "🙂" * 500 + "'\n"
+    args = {"absolute_file_path": str(path)}
+    path.write_bytes(text.encode())
+
+    async def run():
+        async with server(
+            native_binary, tmp_path, LARGEFILE_MAX_OUTPUT_BYTES="940"
+        ) as p:
+            p.stdin.write(message("tools/list", {}, 3))
+            tools = (await receive(p))[0]["result"]["tools"]
+            schemas = {t["name"]: t["inputSchema"]["properties"] for t in tools}
+            assert "semantic" in schemas["read_content"]["mode"]["enum"]
+            for name, query, change in [
+                ("get_overview", {}, {"changed_lines": [[1, 1]]}),
+                ("read_enclosing", {"line": 3, "depth": 2}, {"depth": 1}),
+                ("read_content", {"mode": "semantic", "offset": 143}, {"offset": 5}),
+            ]:
+                assert "continuation" in schemas[name]
+                request = args | query
+                result = ""
+                for _ in range(50):
+                    status, body = await invoke(p, name, limit=940, **request)
+                    if "continuation" not in status:
+                        result += body
+                        break
+                    assert status["slice"] == "incomplete" and body.startswith(
+                        "delivery=clipped\n"
+                    )
+                    result += body.removeprefix("delivery=clipped\n")
+                    request["continuation"] = status["continuation"]
+                assert "continuation" in request and status["slice"] == "complete"
+                if name == "get_overview":
+                    assert len(result.splitlines()) == 72
+                    assert all(f"def f{i}()" in result for i in range(70))
+                elif name == "read_enclosing":
+                    assert (
+                        result == text and status["enclosing_symbol"] == "class Outer"
+                    )
+                else:
+                    assert result == text[text.index("    def huge") :]
+                for alters in [
+                    change,
+                    {"continuation": request["continuation"] + "x"},
+                    {},
+                ]:
+                    if not alters:
+                        path.write_bytes(text.replace("Outer", "Other").encode())
+                    p.stdin.write(call(4, name, **(request | alters)))
+                    reply, _ = await receive(p)
+                    error = str(reply.get("error") or reply["result"]["content"])
+                    assert "continuation" in error and "fast=false" not in error
+                path.write_bytes(text.encode())
 
     asyncio.run(run())

@@ -15,6 +15,8 @@ pub struct Config {
     pub ignored_dirs: Vec<String>,
     pub fuzzy_threshold: f32,
     pub snippet_chars: usize,
+    pub enable_tree_sitter: bool,
+    pub max_line_length: usize,
 }
 
 impl Config {
@@ -42,6 +44,9 @@ impl Config {
             .unwrap_or(DEFAULT_TIMEOUT);
         Self {
             output_bytes,
+            enable_tree_sitter: get("LARGEFILE_ENABLE_TREE_SITTER")
+                .is_none_or(|s| s.eq_ignore_ascii_case("true")),
+            max_line_length: number("LARGEFILE_MAX_LINE_LENGTH").unwrap_or(1000),
             search_timeout,
             max_files: number("LARGEFILE_MAX_DIR_SEARCH_FILES").unwrap_or(10_000),
             max_results: number("LARGEFILE_MAX_DIR_SEARCH_RESULTS")

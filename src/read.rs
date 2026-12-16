@@ -10,32 +10,71 @@ use crate::{
 };
 
 const STALE: &str = "Invalid or stale continuation. Restart without continuation and set fast=false for a verified read";
+const BAD_CURSOR: &str = "Invalid or stale continuation. Restart without continuation";
 pub const NO_MATCH: &str = "Literal pattern not found. Check spelling and case";
 
 #[derive(Default, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", try_from = "String")]
 enum Mode {
     #[default]
     Lines,
     Head,
     Tail,
+    Semantic,
+}
+
+impl TryFrom<String> for Mode {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "lines" => Ok(Self::Lines),
+            "head" => Ok(Self::Head),
+            "tail" => Ok(Self::Tail),
+            "semantic" => Ok(Self::Semantic),
+            _ => Err("Use lines, head, tail or semantic mode"),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Query {
-    absolute_file_path: String,
+    pub absolute_file_path: String,
     #[serde(default = "first")]
-    offset: u64,
+    pub offset: u64,
     #[serde(default = "default_limit")]
     limit: u64,
     #[serde(default)]
     mode: Mode,
-    pattern: Option<String>,
+    pub pattern: Option<String>,
     #[serde(default)]
     fast: bool,
     #[serde(skip_serializing)]
-    continuation: Option<String>,
+    pub continuation: Option<String>,
+}
+
+impl Query {
+    pub fn semantic(&self) -> bool {
+        self.mode == Mode::Semantic
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.offset == 0 || self.limit == 0 {
+            return Err("Use a positive one-based offset and limit".into());
+        }
+        if self.fast && !matches!(self.mode, Mode::Head | Mode::Tail) {
+            return Err("Use fast only with head or tail".into());
+        }
+        if let Some(pattern) = &self.pattern
+            && (!matches!(self.mode, Mode::Lines | Mode::Semantic)
+                || pattern.is_empty()
+                || pattern.contains(['\r', '\n']))
+        {
+            return Err("Use a nonempty single-line pattern in lines or semantic mode".into());
+        }
+        Ok(())
+    }
 }
 
 fn first() -> u64 {
@@ -259,7 +298,7 @@ fn locate(
     Ok((first, hit, scan))
 }
 
-struct Slice {
+pub struct Slice {
     skip: u64,
     binding: Sha256,
     first_line: u64,
@@ -268,7 +307,7 @@ struct Slice {
 }
 
 impl Slice {
-    fn append(&mut self, line: u64, text: &str) -> Result<(), String> {
+    pub fn append(&mut self, line: u64, text: &str) -> Result<(), String> {
         if self.text.len() > self.budget {
             return Ok(());
         }
@@ -280,7 +319,7 @@ impl Slice {
         if skip == text.len() {
             return Ok(());
         }
-        let rest = text.get(skip..).ok_or(STALE)?;
+        let rest = text.get(skip..).ok_or(BAD_CURSOR)?;
         if self.text.is_empty() {
             self.first_line = line;
         }
@@ -295,29 +334,62 @@ impl Slice {
     }
 }
 
-pub fn run(query: Query, work: &Work<'_>, bytes: usize) -> Result<Page, String> {
-    if query.offset == 0 || query.limit == 0 {
-        return Err("Use a positive one-based offset and limit".into());
-    }
-    if query.fast && query.mode == Mode::Lines {
-        return Err("Use fast only with head or tail".into());
-    }
-    if let Some(pattern) = &query.pattern
-        && (query.mode != Mode::Lines || pattern.is_empty() || pattern.contains(['\r', '\n']))
-    {
-        return Err("Use a nonempty single-line pattern in lines mode".into());
-    }
-    let cursor: Option<Cursor> = query
-        .continuation
-        .as_ref()
+fn cursor(token: Option<&str>) -> Result<Option<Cursor>, String> {
+    Ok(token
         .map(|token| {
             if token.len() > 160 {
-                return Err(STALE);
+                return Err(BAD_CURSOR);
             }
-            let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| STALE)?;
-            serde_json::from_slice(&bytes).map_err(|_| STALE)
+            let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| BAD_CURSOR)?;
+            serde_json::from_slice(&bytes).map_err(|_| BAD_CURSOR)
         })
-        .transpose()?;
+        .transpose()?)
+}
+
+pub fn verified_page(
+    identity: impl Serialize,
+    status: String,
+    scan: Scan,
+    continuation: Option<&str>,
+    budget: usize,
+    fill: impl FnOnce(&mut Slice, &Scan) -> Result<Option<u64>, String>,
+) -> Result<Page, String> {
+    let cursor = cursor(continuation)?;
+    let position = cursor.as_ref().map_or(0, |c| c.1);
+    let mut slice = Slice {
+        skip: position,
+        binding: Sha256::new()
+            .chain_update(serde_json::to_vec(&(identity, &status)).map_err(|_| BAD_CURSOR)?),
+        first_line: 1,
+        text: String::new(),
+        budget,
+    };
+    let total = fill(&mut slice, &scan)?;
+    let page = Page {
+        text: slice.text,
+        binding: slice.binding,
+        line_range: total.map(|n| (slice.first_line, n)),
+        position,
+        end: scan.until,
+        scan,
+        status,
+    };
+    if let Some(Cursor(end, _, until, tag)) = cursor
+        && (position == 0
+            || slice.skip != 0
+            || page.text.is_empty()
+            || end != page.end
+            || until != page.end
+            || page.tag(0, &page.scan) != tag)
+    {
+        return Err(BAD_CURSOR.into());
+    }
+    Ok(page)
+}
+
+pub fn run(query: Query, work: &Work<'_>, bytes: usize) -> Result<Page, String> {
+    query.validate()?;
+    let cursor = cursor(query.continuation.as_deref())?;
     let end = cursor.as_ref().map(|c| c.0);
     let mut source = Source::open(
         Path::new(&query.absolute_file_path),
