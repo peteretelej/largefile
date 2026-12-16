@@ -139,6 +139,20 @@ def test_discovery_and_concurrent_calls(native_binary, tmp_path, search_inputs):
             by_id = {reply["id"]: reply for reply in replies}
             tools = by_id[1]["result"]["tools"]
             assert all("outputSchema" not in tool for tool in tools)
+            assert {t["name"] for t in tools} == {
+                "read_content",
+                "read_enclosing",
+                "get_overview",
+                "list_directory",
+                "search",
+                "find_files",
+                "edit_content",
+                "revert_edit",
+            }
+            for tool in tools:
+                write = tool["name"] in ("edit_content", "revert_edit")
+                assert tool["annotations"]["readOnlyHint"] is not write
+                assert tool["annotations"]["destructiveHint"] is write
             read = next(t for t in tools if t["name"] == "read_content")
             assert read["annotations"]["readOnlyHint"]
             assert not read["inputSchema"]["additionalProperties"]
@@ -487,6 +501,244 @@ async def invoke(process, name, *, limit=8000, **args):
         else header.split()
     )
     return dict(item.split("=", 1) for item in fields), content
+
+
+async def rejected(process, name, **args):
+    process.stdin.write(call(11, name, **args))
+    reply, _ = await receive(process)
+    assert reply["id"] == 11
+    if "error" in reply:
+        assert reply["error"]["code"] == -32602
+        return reply["error"]["message"]
+    assert reply["result"]["isError"]
+    return reply["result"]["content"][0]["text"]
+
+
+def test_edit_exact_batch(native_binary, tmp_path):
+    path = tmp_path / "file"
+    original = b"value = 123456789\r\nababa\none\rtwo\r\nend"
+    path.write_bytes(original)
+    args = {"absolute_file_path": str(path)}
+    first = {"search": "value = 123456789", "replace": "one"}
+    second = {"search": "one\ntwo\nend", "replace": "new\nline\nend"}
+    changes = [second, first]
+    digest = hashlib.sha256(original).hexdigest()
+    backups = tmp_path / "backups"
+
+    async def run():
+        async with server(
+            native_binary, tmp_path, LARGEFILE_MAX_BATCH_CHANGES="2"
+        ) as p:
+            preview, diff = await invoke(
+                p, "edit_content", **args, changes=changes, preview=True
+            )
+            assert preview["committed"] == "false" and preview["content_hash"] == digest
+            assert "-value = 123456789" in diff and "+new" in diff
+            for options in [
+                {"changes": changes, "fuzzy": False},
+                {"changes": [first | {"fuzzy": False}]},
+                {"changes": [first | {"search": ""}]},
+                {"changes": [first | {"replace": None}]},
+                {"changes": [["ababa", "other"]]},
+                {"changes": []},
+                {"changes": changes + [first | {"search": "ababa"}]},
+                {"changes": [first], "expected_hash": "0" * 64},
+                {"changes": [first, first]},
+                {"changes": [first, first | {"search": "789"}]},
+                {"changes": [first, first | {"search": "missing"}]},
+                {"changes": [first | {"search": "aba"}]},
+            ]:
+                assert await rejected(p, "edit_content", **args, **options)
+                assert path.read_bytes() == original
+            near = await rejected(
+                p,
+                "edit_content",
+                **args,
+                changes=[first | {"search": "value = 123456788"}],
+            )
+            assert "123456789" in near
+            assert path.read_bytes() == original and not backups.exists()
+            result, _ = await invoke(
+                p, "edit_content", **args, changes=changes, expected_hash=digest
+            )
+            assert result["committed"] == "true"
+            assert path.read_bytes() == b"one\r\nababa\nnew\rline\r\nend"
+            assert (
+                result["content_hash"] == hashlib.sha256(path.read_bytes()).hexdigest()
+            )
+            assert (backups / result["backup_id"]).read_bytes() == original
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("encoding", "signature"),
+    [
+        ("utf-8", b"\xef\xbb\xbf"),
+        ("utf-16-le", b"\xff\xfe"),
+        ("utf-16-be", b"\xfe\xff"),
+        ("utf-32-le", b"\xff\xfe\0\0"),
+        ("utf-32-be", b"\0\0\xfe\xff"),
+        ("utf-7", b"+/v8-"),
+    ],
+)
+def test_edit_fidelity_and_undo(native_binary, tmp_path, encoding, signature):
+    path = tmp_path / "  文.txt"
+    original = signature + "🙂\r\nhello\rBye\n".encode(encoding)
+    edited = original.replace("hello".encode(encoding), "你好".encode(encoding))
+    path.write_bytes(original)
+    path.chmod(0o750)
+    mode = path.stat().st_mode
+    link = tmp_path / "alias"
+    link.symlink_to(path)
+    args = {"absolute_file_path": str(link)}
+    backups = tmp_path / "backups"
+
+    async def run():
+        settings = {"LARGEFILE_MAX_BACKUPS": "1"}
+        async with server(native_binary, tmp_path, **settings) as p:
+            result, _ = await invoke(
+                p,
+                "edit_content",
+                **args,
+                changes=[{"search": "hello", "replace": "你好"}],
+            )
+            assert path.read_bytes() == edited and link.is_symlink()
+            assert (backups / result["backup_id"]).read_bytes() == original
+        async with server(native_binary, tmp_path, **settings) as p:
+            for data in [original, edited, original]:
+                result, _ = await invoke(p, "revert_edit", **args)
+                assert path.read_bytes() == data and link.is_symlink()
+                assert path.stat().st_mode == mode
+                assert list(backups.iterdir()) == [backups / result["backup_id"]]
+                assert (backups / result["backup_id"]).read_bytes() != data
+
+    asyncio.run(run())
+
+
+def test_edit_legacy_and_hostile_ids(native_binary, tmp_path):
+    path = tmp_path / "[id].txt"
+    path.write_bytes(b"current")
+    args = {"absolute_file_path": str(path)}
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    key = hashlib.md5(
+        os.path.normcase(str(path)).encode(), usedforsecurity=False
+    ).hexdigest()[:8]
+    prefix = f"{path.name}.{key}."
+    second = "1630000000"
+    nano = "1730000000000000000"
+    (backups / (prefix + second)).write_bytes(b"first")
+    (backups / (prefix + nano)).write_bytes(b"second")
+    foreign = tmp_path / "different"
+    foreign.write_bytes(b"danger")
+    (backups / (prefix + "1840000000")).symlink_to(foreign)
+    (backups / (prefix + "1840000001")).hardlink_to(foreign)
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            for hostile in [
+                "1840000000",
+                "1840000001",
+                "../different",
+                str(foreign),
+                "",
+                "123.tmp",
+                prefix + nano,
+            ]:
+                await rejected(p, "revert_edit", **args, backup_id=hostile)
+                assert path.read_bytes() == b"current"
+            result, _ = await invoke(p, "revert_edit", **args)
+            assert path.read_bytes() == b"second"
+            await invoke(p, "revert_edit", **args, backup_id=second)
+            assert path.read_bytes() == b"first"
+            backup = backups / result["backup_id"]
+            backup.write_bytes(b"altered")
+            await rejected(p, "revert_edit", **args, backup_id=result["backup_id"])
+            backup.unlink()
+            backup.symlink_to(foreign)
+            await rejected(p, "revert_edit", **args, backup_id=result["backup_id"])
+            assert path.read_bytes() == b"first"
+
+    asyncio.run(run())
+
+
+def test_edit_clipping_and_failure(native_binary, tmp_path):
+    path = tmp_path / "file"
+    backups = tmp_path / "backups"
+    args = {
+        "absolute_file_path": str(path),
+        "changes": [{"search": "before", "replace": "🙂" * 1000}],
+    }
+
+    async def run():
+        async with server(
+            native_binary, tmp_path, LARGEFILE_MAX_OUTPUT_BYTES="500"
+        ) as p:
+            for raw in (b"before\x00data", b"before\xff", b"\xff\xfebefore!"):
+                path.write_bytes(raw)
+                await rejected(p, "edit_content", **args)
+                assert path.read_bytes() == raw
+            assert not backups.exists()
+            path.write_bytes(b"before")
+            backups.write_bytes(b"blocked")
+            await rejected(p, "edit_content", **args)
+            assert path.read_bytes() == b"before" and backups.read_bytes() == b"blocked"
+            backups.unlink()
+            status, diff = await invoke(p, "edit_content", limit=500, **args)
+            assert "delivery=clipped" in diff and status["committed"] == "true"
+            assert (backups / status["backup_id"]).read_bytes() == b"before"
+            assert path.read_bytes() == "🙂".encode() * 1000
+        async with server(
+            native_binary, tmp_path, LARGEFILE_MAX_OUTPUT_BYTES="160"
+        ) as p:
+            await rejected(p, "revert_edit", absolute_file_path=str(path))
+            assert path.read_bytes() == "🙂".encode() * 1000
+            assert list(backups.iterdir()) == [backups / status["backup_id"]]
+
+    asyncio.run(run())
+
+
+def test_edit_concurrent_preconditions(native_binary, tmp_path):
+    path = tmp_path / "file"
+    path.write_bytes(b"before")
+    alias = tmp_path / "link"
+    alias.symlink_to(path)
+    digest = hashlib.sha256(b"before").hexdigest()
+    backups = tmp_path / "backups"
+
+    async def run():
+        async with server(native_binary, tmp_path, LARGEFILE_MAX_BACKUPS="1") as p:
+            p.stdin.write(
+                b"".join(
+                    call(
+                        i,
+                        "edit_content",
+                        absolute_file_path=str(target),
+                        expected_hash=digest,
+                        changes=[{"search": "before", "replace": f"before{i}"}],
+                    )
+                    for i, target in enumerate([path, alias], start=1)
+                )
+            )
+            results = [(await receive(p))[0]["result"] for _ in range(2)]
+            assert sum(bool(r.get("isError")) for r in results) == 1
+            assert path.read_bytes() in (b"before1", b"before2")
+            (previous,) = backups.iterdir()
+            assert previous.read_bytes() == b"before"
+            if os.name == "nt":
+                with previous.open("rb"):
+                    warning = await rejected(
+                        p, "revert_edit", absolute_file_path=str(path)
+                    )
+                assert "committed=true" in warning and "retention=incomplete" in warning
+                saved = warning.split("backup_id=")[1].split()[0]
+                assert (backups / saved).read_bytes() in (b"before1", b"before2")
+                assert path.read_bytes() == b"before"
+            else:
+                assert previous.stat().st_mode & 0o077 == 0
+
+    asyncio.run(run())
 
 
 async def invalid(process, **args):

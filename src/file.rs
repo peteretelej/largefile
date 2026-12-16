@@ -35,7 +35,7 @@ pub fn absolute(path: &Path) -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-fn identity(file: &File) -> io::Result<[u64; 3]> {
+pub fn identity(file: &File) -> io::Result<[u64; 3]> {
     use std::{ffi::c_void, os::windows::io::AsRawHandle};
 
     #[link(name = "kernel32")]
@@ -67,13 +67,17 @@ fn identity(file: &File) -> io::Result<[u64; 3]> {
 }
 
 #[cfg(unix)]
-fn identity(file: &File) -> io::Result<[u64; 3]> {
+pub fn identity(file: &File) -> io::Result<[u64; 3]> {
     use std::os::unix::fs::MetadataExt;
     let info = file.metadata()?;
     Ok([info.dev(), info.ino(), 0])
 }
 
 pub fn regular(path: &Path, follow: bool) -> io::Result<File> {
+    open_regular(path, follow, false)
+}
+
+pub fn open_regular(path: &Path, follow: bool, writable: bool) -> io::Result<File> {
     #[cfg(windows)]
     if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
         && matches!(
@@ -94,7 +98,7 @@ pub fn regular(path: &Path, follow: bool) -> io::Result<File> {
         return Err(io::Error::other("Choose a regular file"));
     }
     let mut options = File::options();
-    options.read(true);
+    options.read(true).write(writable);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -142,7 +146,7 @@ fn verification_rejects_a_link_back_to_the_discovered_file() {
 pub struct Source {
     path: PathBuf,
     follow: bool,
-    file: File,
+    pub file: File,
     pub id: [u64; 3],
     size: u64,
     modified: SystemTime,
@@ -229,11 +233,14 @@ impl Source {
     }
 
     pub fn codecs(&self) -> Result<Vec<Codec>, String> {
-        let bytes = &self.sample;
+        Self::detect(&self.sample, self.end)
+    }
+
+    pub fn detect(bytes: &[u8], end: u64) -> Result<Vec<Codec>, String> {
         if binary(bytes) {
             return Err(BINARY.into());
         }
-        let signature = match bytes.as_slice() {
+        let signature = match bytes {
             [0xff, 0xfe, 0, 0, ..] => Some(Codec::Utf32Le),
             [0, 0, 0xfe, 0xff, ..] => Some(Codec::Utf32Be),
             [0xfe, 0xff, ..] => Some(Codec::Text(UTF_16BE, 2)),
@@ -269,7 +276,7 @@ impl Source {
             && std::str::from_utf8(bytes).is_err_and(|e| e.error_len().is_some())
         {
             let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
-            detector.feed(bytes, bytes.len() as u64 == self.end);
+            detector.feed(bytes, bytes.len() as u64 == end);
             let encoding = detector.guess(None, Utf8Detection::Deny);
             if encoding != WINDOWS_1252 {
                 choices.push(Codec::Text(encoding, 0));
@@ -372,7 +379,7 @@ pub struct Scan {
     pub until: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Codec {
     Text(&'static Encoding, usize),
     Utf32Le,
@@ -394,7 +401,7 @@ impl Codec {
         matches!(self, Self::Text(enc, 0) if enc != UTF_8)
     }
 
-    fn bom(self) -> usize {
+    pub fn bom(self) -> usize {
         match self {
             Self::Text(_, bytes) => bytes,
             Self::Utf32Le | Self::Utf32Be => 4,

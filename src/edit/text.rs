@@ -1,0 +1,279 @@
+use std::{borrow::Cow, fmt::Write, ops::Range};
+
+use encodify::utf7::MAIL;
+use encoding_rs::{UTF_8, UTF_16LE};
+use similar::TextDiff;
+
+use super::Change;
+use crate::{
+    file::{BLOCK, Codec, INVALID, Source},
+    server::Work,
+};
+
+fn fold(text: &str) -> Cow<'_, str> {
+    if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn endings(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let next = &rest[rest.find(['\r', '\n'])?..];
+        let (eol, tail) = next.split_at(if next.starts_with("\r\n") { 2 } else { 1 });
+        rest = tail;
+        Some(eol)
+    })
+}
+
+// A folded LF consumes one or two bytes of the original decoded text.
+fn original_len(text: &str, folded_len: usize) -> usize {
+    let mut len = folded_len;
+    for (at, _) in text.match_indices("\r\n") {
+        if at >= len {
+            break;
+        }
+        len += 1;
+    }
+    len
+}
+
+fn locate(text: &str, needle: &str, index: usize, work: &Work<'_>) -> Result<usize, String> {
+    let boundary = |mut at: usize| {
+        while !text.is_char_boundary(at) {
+            at += 1;
+        }
+        at
+    };
+    let mut found = None;
+    let mut start = 0;
+    while start < text.len() {
+        work.check()?;
+        let end = boundary((start + BLOCK.max(needle.len())).min(text.len()));
+        let limit = boundary((end + needle.len()).min(text.len()));
+        if let Some(pos) = text[start..limit].find(needle) {
+            let at = start + pos;
+            if let Some(first) = found {
+                return Err(format!(
+                    "Change {index} matches at UTF-8 offsets {first} and {at} in the LF view. Include more context"
+                ));
+            }
+            found = Some(at);
+            start = boundary(at + 1);
+        } else {
+            start = end;
+        }
+    }
+    found.ok_or_else(|| {
+        let prefix = needle.split(['\n', '=']).next().unwrap_or("").trim();
+        let at = text.find(prefix).unwrap_or(0);
+        let sample: String = text[at..].chars().take(160).collect();
+        format!(
+            "Change {index} has no exact match. Read the original near UTF-8 offset {at}: {sample:?}"
+        )
+    })
+}
+
+struct Span {
+    range: Range<usize>,
+    replacement: String,
+}
+
+fn locate_changes(text: &str, changes: Vec<Change>, work: &Work<'_>) -> Result<Vec<Span>, String> {
+    let view = fold(text);
+    let mut matches = Vec::new();
+    for (i, change) in changes.into_iter().enumerate() {
+        let needle = fold(&change.search);
+        let at = locate(&view, &needle, i + 1, work)?;
+        matches.push((at, needle.len(), change.replace));
+    }
+    matches.sort_unstable_by_key(|m| m.0);
+    let mut spans = Vec::new();
+    let (mut raw, mut folded) = (0, 0);
+    for (at, len, replacement) in matches {
+        work.check()?;
+        if at < folded {
+            return Err(format!(
+                "Changes overlap near UTF-8 offset {at}. Combine the changes"
+            ));
+        }
+        let start = raw + original_len(&text[raw..], at - folded);
+        let end = start + original_len(&text[start..], len);
+        let mut old = endings(&text[start..end]);
+        let mut eol = endings(&text[end..])
+            .next()
+            .or_else(|| endings(&text[..start]).last())
+            .unwrap_or("\n");
+        let mut adapted = String::new();
+        for (i, part) in fold(&replacement).split('\n').enumerate() {
+            if i > 0 {
+                eol = old.next().unwrap_or(eol);
+                adapted.push_str(eol);
+            }
+            adapted.push_str(part);
+        }
+        spans.push(Span {
+            range: start..end,
+            replacement: adapted,
+        });
+        raw = end;
+        folded = at + len;
+    }
+    Ok(spans)
+}
+
+fn diff(text: &str, spans: &[Span], work: &Work<'_>) -> Result<String, String> {
+    let mut out = String::new();
+    let (mut line, mut pos) = (1, 0);
+    for span in spans {
+        work.check()?;
+        line += endings(&text[pos..span.range.start]).count();
+        pos = span.range.start;
+        let before = fold(&text[span.range.clone()]);
+        let after = fold(&span.replacement);
+        let _ = writeln!(out, "@@ line {line} @@");
+        if before.len() + after.len() > 16384 {
+            for (tag, part) in [('-', before), ('+', after)] {
+                for line in part.lines() {
+                    let _ = writeln!(out, "{tag}{line}");
+                }
+            }
+        } else {
+            let delta = TextDiff::configure()
+                .deadline(work.deadline)
+                .diff_lines(before.as_ref(), after.as_ref());
+            for change in delta.iter_all_changes() {
+                let _ = write!(out, "{}{change}", change.tag());
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn replace(text: &str, spans: &[Span]) -> String {
+    let mut result = String::new();
+    let mut start = 0;
+    for span in spans {
+        result.push_str(&text[start..span.range.start]);
+        result.push_str(&span.replacement);
+        start = span.range.end;
+    }
+    result.push_str(&text[start..]);
+    result
+}
+
+// UTF-7 permits multiple representations of a shift. Copy untouched runs
+// verbatim and verify the joins with the strict decoder.
+fn utf7(
+    source: &mut Source,
+    text: &str,
+    spans: &[Span],
+    changed: &str,
+    work: &Work<'_>,
+) -> Result<Vec<u8>, String> {
+    let raw = super::read_bytes(source, work)?;
+    let input = std::str::from_utf8(&raw).map_err(|_| INVALID)?;
+    let runs = regex::Regex::new(r"\+[a-zA-Z0-9+/]+-?|\+-|[^+]+").map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    let mut pos = 0;
+    let mut pending = spans.iter().peekable();
+    let mut skip = 0;
+    for token in runs.find_iter(input) {
+        work.check()?;
+        let bytes = token.as_str();
+        let decoded = MAIL.decode(bytes.as_bytes()).map_err(|_| INVALID)?;
+        let body = if token.start() == 0 {
+            decoded.strip_prefix('\u{feff}').ok_or(INVALID)?
+        } else {
+            &decoded
+        };
+        let end = pos + body.len();
+        if text.get(pos..end) != Some(body) {
+            return Err(INVALID.into());
+        }
+        if skip <= pos && pending.peek().is_none_or(|s| s.range.start >= end) {
+            out.push_str(bytes);
+        } else {
+            if token.start() == 0 {
+                out.push_str("+/v8-");
+            }
+            let mut start = pos.max(skip);
+            while let Some(span) = pending.next_if(|s| s.range.start < end) {
+                MAIL.encode_append(&text[start..span.range.start], &mut out);
+                MAIL.encode_append(&span.replacement, &mut out);
+                start = span.range.end;
+                skip = start;
+            }
+            if start < end {
+                MAIL.encode_append(&text[start..end], &mut out);
+            }
+        }
+        pos = end;
+    }
+    let decoded = MAIL.decode(out.as_bytes()).map_err(|_| INVALID)?;
+    if decoded.strip_prefix('\u{feff}') != Some(changed) {
+        return Err("Cannot preserve UTF-7 shift boundaries".into());
+    }
+    Ok(out.into_bytes())
+}
+
+pub fn apply(
+    source: &mut Source,
+    changes: Vec<Change>,
+    work: &Work<'_>,
+) -> Result<(String, Vec<u8>, String), String> {
+    let codec = source.codecs()?[0];
+    if codec.ambiguous() {
+        return Err("Ambiguous encoding is read-only".into());
+    }
+    let mut text = String::new();
+    let scan = source.stream(work, codec, 0, |chunk| {
+        if chunk.contains('\0') {
+            return Err("NUL data is read-only".into());
+        }
+        text.try_reserve(chunk.len())
+            .map_err(|_| "Insufficient memory for edit")?;
+        text.push_str(chunk);
+        Ok(true)
+    })?;
+    let spans = locate_changes(&text, changes, work)?;
+    let preview = diff(&text, &spans, work)?;
+    let changed = replace(&text, &spans);
+    work.check()?;
+    let mut out = source.sample[..codec.bom()].to_vec();
+    match codec {
+        Codec::Text(enc, 0) if enc == UTF_8 => out = changed.into_bytes(),
+        Codec::Text(enc, _) if enc == UTF_8 => out.extend_from_slice(changed.as_bytes()),
+        Codec::Text(enc, _) => {
+            for (i, unit) in changed.encode_utf16().enumerate() {
+                if i.is_multiple_of(BLOCK) {
+                    work.check()?;
+                }
+                out.extend(if enc == UTF_16LE {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+        }
+        Codec::Utf32Le | Codec::Utf32Be => {
+            for (i, ch) in changed.chars().enumerate() {
+                if i.is_multiple_of(BLOCK) {
+                    work.check()?;
+                }
+                out.extend(if codec == Codec::Utf32Le {
+                    (ch as u32).to_le_bytes()
+                } else {
+                    (ch as u32).to_be_bytes()
+                });
+            }
+        }
+        Codec::Utf7 => out = utf7(source, &text, &spans, &changed, work)?,
+    }
+    if Source::detect(&out[..8192.min(out.len())], out.len() as u64)?[0] != codec {
+        return Err("Edit would change the encoding signature".into());
+    }
+    Ok((scan.hash, out, preview))
+}

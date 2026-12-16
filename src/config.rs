@@ -1,5 +1,6 @@
 use std::{
     env,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -17,6 +18,9 @@ pub struct Config {
     pub snippet_chars: usize,
     pub enable_tree_sitter: bool,
     pub max_line_length: usize,
+    pub backup_dir: Option<PathBuf>,
+    pub max_backups: usize,
+    pub max_batch_changes: usize,
 }
 
 impl Config {
@@ -44,6 +48,11 @@ impl Config {
             .unwrap_or(DEFAULT_TIMEOUT);
         Self {
             output_bytes,
+            backup_dir: env::var_os("LARGEFILE_BACKUP_DIR")
+                .map(PathBuf::from)
+                .or_else(|| env::home_dir().map(|home| home.join(".largefile/backups"))),
+            max_backups: number("LARGEFILE_MAX_BACKUPS").unwrap_or(10),
+            max_batch_changes: number("LARGEFILE_MAX_BATCH_CHANGES").unwrap_or(50),
             enable_tree_sitter: get("LARGEFILE_ENABLE_TREE_SITTER")
                 .is_none_or(|s| s.eq_ignore_ascii_case("true")),
             max_line_length: number("LARGEFILE_MAX_LINE_LENGTH").unwrap_or(1000),

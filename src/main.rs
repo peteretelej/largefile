@@ -1,4 +1,5 @@
 mod config;
+mod edit;
 mod file;
 mod navigation;
 mod read;

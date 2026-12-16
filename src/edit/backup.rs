@@ -1,0 +1,270 @@
+use md5::Md5;
+use sha2::Digest;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use super::{digest, hex, read_bytes};
+use crate::{file::Source, server::Work};
+
+pub struct Backup {
+    id: String,
+    path: PathBuf,
+    time: u128,
+    identity: [u64; 3],
+    hash: Option<String>,
+}
+
+fn legacy(path: &Path) -> Option<String> {
+    let base = path.file_name()?.to_str()?;
+    let name = path.to_str()?;
+    #[cfg(windows)]
+    let name = name.replace('/', "\\").to_lowercase();
+    let key = hex(&Md5::digest(name.as_bytes())[..4]);
+    Some(format!("{base}.{key}"))
+}
+
+#[cfg(unix)]
+fn normalized(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for item in path.components() {
+        if item == Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(item);
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn normalized(path: &Path) -> PathBuf {
+    let Some(name) = path.to_str() else {
+        return path.to_owned();
+    };
+    if let Some(unc) = name.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    PathBuf::from(name.strip_prefix(r"\\?\").unwrap_or(name))
+}
+
+fn stamp(id: &str) -> Option<u128> {
+    if id.len() > 20 || id.starts_with('0') || !id.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let n = id.parse::<u64>().ok()? as u128;
+    Some(if n <= 1_000_000_000_000 {
+        n * 1_000_000_000
+    } else {
+        n
+    })
+}
+
+fn open(path: &Path) -> Result<Source, String> {
+    let source = Source::discovered(path)?;
+    if !super::single_link(&source.file).map_err(|e| e.to_string())? {
+        return Err("Refusing linked backup".into());
+    }
+    Ok(source)
+}
+
+pub struct Store {
+    dir: PathBuf,
+    prefix: String,
+    entries: Vec<Backup>,
+}
+
+fn direct_dir(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    meta.is_dir() && !meta.is_symlink()
+}
+
+impl Store {
+    pub fn inspect(
+        root: &Path,
+        supplied: &Path,
+        target: &Path,
+        work: &Work<'_>,
+    ) -> Result<Self, String> {
+        if root.as_os_str().is_empty() {
+            return Err("Set LARGEFILE_BACKUP_DIR to a directory".into());
+        }
+        let absolute = std::path::absolute(root).map_err(|e| e.to_string())?;
+        let dir = match fs::symlink_metadata(&absolute) {
+            Ok(meta) if direct_dir(&meta) => absolute.canonicalize().map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => absolute,
+            _ => return Err("Backup directory unavailable or linked".into()),
+        };
+        let prefix = format!("lf2.{}.", digest(target.as_os_str().as_encoded_bytes()));
+        let mut store = Self {
+            dir,
+            prefix,
+            entries: vec![],
+        };
+        let contents = match store.dir.read_dir() {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(store),
+            Err(e) => return Err(format!("Cannot list backups. {e}")),
+        };
+        let absolute = std::path::absolute(supplied).map_err(|e| e.to_string())?;
+        let keys = [
+            legacy(&normalized(&absolute)),
+            legacy(&normalized(target)),
+            legacy(&absolute),
+        ];
+        for entry in contents {
+            work.check()?;
+            let entry = entry.map_err(|e| e.to_string())?;
+            let filename = entry.file_name();
+            let Some(name) = filename.to_str() else {
+                continue;
+            };
+            let (id, time, hash) = if let Some(id) = name.strip_prefix(&store.prefix) {
+                let Some((n, sum)) = id.split_once('.') else {
+                    continue;
+                };
+                let Some(time) = stamp(n) else { continue };
+                if sum.len() != 64
+                    || !sum
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+                {
+                    continue;
+                }
+                (name, time, Some(sum.to_owned()))
+            } else {
+                let Some((base, id)) = name.rsplit_once('.') else {
+                    continue;
+                };
+                if !keys.iter().flatten().any(|key| {
+                    base == key || cfg!(windows) && base.to_lowercase() == key.to_lowercase()
+                }) {
+                    continue;
+                }
+                let Some(time) = stamp(id) else { continue };
+                (id, time, None)
+            };
+            let path = entry.path();
+            let Ok(source) = open(&path) else { continue };
+            store.entries.push(Backup {
+                id: id.to_owned(),
+                path,
+                time,
+                identity: source.id,
+                hash,
+            });
+        }
+        store
+            .entries
+            .sort_unstable_by_key(|b| std::cmp::Reverse(b.time));
+        Ok(store)
+    }
+
+    pub fn next(&self, before: &str) -> Result<String, String> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let time = now.max(self.entries.first().map_or(0, |b| b.time + 1));
+        if time > u64::MAX as u128 {
+            return Err("Backup timestamp out of range".into());
+        }
+        Ok(format!("{}{time}.{before}", self.prefix))
+    }
+
+    pub fn create(&self) -> Result<PathBuf, String> {
+        let builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
+            builder.mode(0o700);
+            builder
+        };
+        let mut missing = Vec::new();
+        for dir in self.dir.ancestors() {
+            if dir.try_exists().map_err(|e| e.to_string())? {
+                break;
+            }
+            missing.push(dir);
+        }
+        for dir in missing.into_iter().rev() {
+            builder
+                .create(dir)
+                .map_err(|e| format!("Cannot create backup directory. {e}"))?;
+            sync(dir.parent().ok_or("Missing backup parent")?)
+                .map_err(|e| format!("Cannot sync backup parent. {e}"))?;
+        }
+        if !direct_dir(&self.dir.symlink_metadata().map_err(|e| e.to_string())?) {
+            return Err("Refusing linked backup directory".into());
+        }
+        self.dir.canonicalize().map_err(|e| e.to_string())
+    }
+
+    pub fn select(&self, id: Option<&str>, work: &Work<'_>) -> Result<Vec<u8>, String> {
+        let mut choices = self
+            .entries
+            .iter()
+            .filter(|b| id.is_none_or(|id| id == b.id));
+        let Some(backup) = choices.next() else {
+            let ids = self
+                .entries
+                .iter()
+                .take(5)
+                .map(|b| b.id.as_str())
+                .collect::<Vec<_>>();
+            return Err(format!(
+                "No matching backup. Available IDs: {}",
+                ids.join(", ")
+            ));
+        };
+        if choices
+            .next()
+            .is_some_and(|other| id.is_some() || other.time == backup.time)
+        {
+            return Err("Ambiguous backup selection. Check backup IDs".into());
+        }
+        let mut source = open(&backup.path)?;
+        if source.id != backup.identity {
+            return Err("Backup was replaced".into());
+        }
+        let bytes = read_bytes(&mut source, work)?;
+        if backup
+            .hash
+            .as_ref()
+            .is_some_and(|hash| digest(&bytes) != *hash)
+        {
+            return Err("Backup content hash mismatch".into());
+        }
+        source.verify(false)?;
+        Ok(bytes)
+    }
+
+    pub fn prune(&self, keep: usize, work: &Work<'_>) -> Result<(), String> {
+        for backup in self.entries.iter().skip(keep - 1) {
+            work.check()?;
+            if open(&backup.path)?.id != backup.identity {
+                return Err("Backup was replaced".into());
+            }
+            fs::remove_file(&backup.path).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+pub fn sync(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(windows)]
+    let _ = dir;
+    Ok(())
+}

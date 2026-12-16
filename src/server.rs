@@ -11,7 +11,7 @@ use rmcp::{
 };
 use tokio::sync::Semaphore;
 
-use crate::{config::Config, navigation, read, reply::Budget, search, walk};
+use crate::{config::Config, edit, navigation, read, reply::Budget, search, walk};
 
 pub struct Server {
     config: Arc<Config>,
@@ -73,6 +73,66 @@ fn arguments<T: serde::de::DeserializeOwned>(
     })
 }
 
+fn mutate(
+    request: CallToolRequestParams,
+    work: &Work<'_>,
+    budget: &Budget,
+    config: &Config,
+) -> Result<CallToolResponse, ErrorData> {
+    let query = if request.name == "edit_content" {
+        if let Some(serde_json::Value::Array(changes)) =
+            request.arguments.as_ref().and_then(|a| a.get("changes"))
+            && (changes.is_empty()
+                || changes.len() > config.max_batch_changes
+                || changes.iter().any(|c| !c.is_object()))
+        {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "Provide 1 to {} search and replace objects",
+                    config.max_batch_changes
+                ),
+                None,
+            ));
+        }
+        edit::Query::Edit(arguments(request)?)
+    } else {
+        edit::Query::Revert(arguments(request)?)
+    };
+    let Ok(_guard) = edit::MUTATION.lock() else {
+        return Err(ErrorData::internal_error(
+            "Mutation worker stopped. Verify state before retrying.",
+            None,
+        ));
+    };
+    let plan = match edit::prepare(query, config, work) {
+        Ok(plan) => plan,
+        Err(reason) => return budget.text(true, &reason, |_| "committed=false".into()),
+    };
+    if plan.preview {
+        return budget.text(false, &plan.diff, |_| {
+            format!(
+                "committed=false preview=true content_hash={} proposed_hash={}",
+                plan.before, plan.after
+            )
+        });
+    }
+    let status = format!(
+        "committed=true backup_id={} content_hash={}",
+        plan.id, plan.after
+    );
+    let success = budget.text(false, &plan.diff, |_| status.clone())?;
+    let sync = budget.text(true, "", |_| {
+        format!("{status} sync=failed retention=skipped")
+    })?;
+    let cleanup = budget.text(true, "", |_| format!("{status} retention=incomplete"))?;
+    match plan.commit(config, work) {
+        Ok(edit::Committed::Complete) => Ok(success),
+        Ok(edit::Committed::RetentionIncomplete) => Ok(cleanup),
+        Ok(edit::Committed::SyncFailed) => Ok(sync),
+        Err(reason) => budget.text(true, &reason, |_| "committed=false".into()),
+    }
+}
+
 fn dispatch(
     request: CallToolRequestParams,
     work: &Work<'_>,
@@ -80,6 +140,7 @@ fn dispatch(
     config: &Config,
 ) -> Result<CallToolResponse, ErrorData> {
     match request.name.as_ref() {
+        "edit_content" | "revert_edit" => mutate(request, work, budget, config),
         "read_content" | "get_overview" | "read_enclosing" => {
             if let Err(reason) = work.check() {
                 return budget.text(true, "", |_| reason.into());
@@ -267,6 +328,42 @@ impl ServerHandler for Server {
                     ToolAnnotations::new()
                         .read_only(true)
                         .destructive(false)
+                        .open_world(false),
+                ),
+            );
+        }
+        let edit = object(serde_json::json!({
+            "type":"object", "required":["absolute_file_path","changes"], "additionalProperties":false,
+            "properties":{
+                "absolute_file_path":{"type":"string"},
+                "changes":{"type":"array","minItems":1,"maxItems":self.config.max_batch_changes,
+                    "items":{"type":"object","additionalProperties":false,"required":["search","replace"],
+                        "properties":{"search":{"type":"string","minLength":1},"replace":{"type":"string"}}}},
+                "preview":{"type":"boolean","default":false},
+                "expected_hash":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Raw SHA-256 from a verified read or preview."}
+            }
+        }));
+        let revert = object(serde_json::json!({
+            "type":"object","required":["absolute_file_path"],"additionalProperties":false,
+            "properties":{"absolute_file_path":{"type":"string"},"backup_id":{"type":"string","minLength":1}}
+        }));
+        for (name, description, schema) in [
+            (
+                "edit_content",
+                "Apply a batch to one file, or preview without writing. Each literal must match exactly once in the original with no overlaps. LF adapts to local endings. Returns a diff and, on commit, an undo ID. After interrupted delivery check the file hash before any further edit.",
+                edit,
+            ),
+            (
+                "revert_edit",
+                "Restore exact bytes by backup_id or from the latest backup. Saves the current file as a new backup_id for undo. After interrupted delivery verify file state before proceeding.",
+                revert,
+            ),
+        ] {
+            tools.push(
+                Tool::new(name, description, schema).with_annotations(
+                    ToolAnnotations::new()
+                        .read_only(false)
+                        .destructive(true)
                         .open_world(false),
                 ),
             );
