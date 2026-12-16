@@ -507,6 +507,8 @@ def test_search_schema_and_validation(native_binary, tmp_path):
             args["mode"] = "regex"
             for changes in [
                 {"mode": "auto"},
+                {"mode": {"regex": None}},
+                {"mode": {"literal": None}},
                 {"paths": []},
                 {"paths": [str(tmp_path), "a"]},
                 {"paths": [""]},
@@ -676,6 +678,86 @@ def test_search_scope_and_discovery(native_binary, tmp_path):
             )
             assert status["binary"] == status["absent"] == status["excluded"] == "1"
             assert status["scope"] == "incomplete"
+
+    asyncio.run(run())
+
+
+def test_search_filename_glob_characters(native_binary, tmp_path):
+    for name in ("é.txt", "a.txt", "éa.txt"):
+        (tmp_path / name).write_bytes(b"hit")
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            for pattern, names in [
+                ("?.txt", ["é.txt", "a.txt"]),
+                ("??.txt", ["éa.txt"]),
+                ("[éa].txt", ["é.txt", "a.txt"]),
+                ("é?.txt", ["éa.txt"]),
+            ]:
+                found = await invoke(
+                    p, "find_files", absolute_dir_path=str(tmp_path), pattern=pattern
+                )
+                matches = await invoke(
+                    p,
+                    "search",
+                    paths=[str(tmp_path)],
+                    pattern="hit",
+                    mode="literal",
+                    include_pattern=pattern,
+                )
+                for status, body in (found, matches):
+                    assert status["total_matches"] == str(len(names))
+                    assert all(name in body for name in names)
+
+    asyncio.run(run())
+
+
+def test_search_project_under_hidden_parent(native_binary, tmp_path):
+    root = tmp_path / ".worktrees" / "repo"
+    root.mkdir(parents=True)
+    (root.parent / ".ignore").write_bytes(b"ignored.txt\n")
+    for name in ("visible.txt", ".hidden.txt", "ignored.txt"):
+        (root / name).write_bytes(b"hit")
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            for respect in (True, False):
+                directory = {
+                    "absolute_dir_path": str(root),
+                    "respect_gitignore": respect,
+                }
+                listing = await invoke(p, "list_directory", **directory)
+                found = await invoke(p, "find_files", **directory, pattern="*")
+                matches = await invoke(
+                    p,
+                    "search",
+                    paths=[str(root)],
+                    pattern="hit",
+                    mode="literal",
+                    respect_gitignore=respect,
+                )
+                for status, body in (listing, found, matches):
+                    assert status["scope"] == "complete"
+                    assert "visible.txt" in body and ".hidden.txt" not in body
+                    assert ("ignored.txt" in body) != respect
+
+    asyncio.run(run())
+
+
+def test_search_listing_stops_before_excess_directory(native_binary, tmp_path):
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "a" / "child").touch()
+    (tmp_path / "b" / ".ignore").write_bytes(b"x" * (1024 * 1024 + 1))
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            status, body = await invoke(
+                p, "list_directory", absolute_dir_path=str(tmp_path), max_entries=1
+            )
+            assert status["scope"] == "incomplete"
+            assert status["reason"] == "entry_limit" and status["unchecked"] == '"b"'
+            assert body == '"a" type=dir child_count=1'
 
     asyncio.run(run())
 

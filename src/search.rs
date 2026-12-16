@@ -21,10 +21,22 @@ const LINE_LIMIT: usize = 256 * 1024;
 const TOO_LONG: &str = "regex_line_limit";
 
 #[derive(Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", try_from = "String")]
 enum Mode {
     Literal,
     Regex,
+}
+
+impl TryFrom<String> for Mode {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "literal" => Ok(Self::Literal),
+            "regex" => Ok(Self::Regex),
+            _ => Err("Use literal or regex mode"),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -403,6 +415,7 @@ impl Matcher<'_> {
 }
 
 pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
+    let work = &work.with_timing(q.mode == Mode::Regex);
     if q.paths.is_empty() || q.pattern.is_empty() || q.pattern.chars().count() > 8192 {
         return Err("Supply nonempty paths and a pattern of 1 to 8192 characters".into());
     }
@@ -423,7 +436,7 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
         work,
         include_hidden: q.include_hidden,
         respect_gitignore: q.respect_gitignore.unwrap_or(config.respect_gitignore),
-        listing: false,
+        traversal: walk::Traversal::Search,
         max_depth: usize::MAX,
     };
     let mut resume = q.continuation.as_deref().map(Cursor::parse).transpose()?;
@@ -476,7 +489,7 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
     let mut visited = 0;
     for (index, path) in q.paths.iter().enumerate() {
         let root = index + 1;
-        let result = walk.visit(path, true, &mut report, |entry, report| {
+        let result = walk.visit(path, &mut report, |entry, report| {
             if !include.is_match(walk::name(&entry.relative)) {
                 report.exclude(&entry.path);
                 return Ok(true);

@@ -122,8 +122,26 @@ pub fn regular(path: &Path, follow: bool) -> io::Result<File> {
     Ok(file)
 }
 
+#[test]
+fn verification_rejects_a_link_back_to_the_discovered_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let path = base.join("entry");
+    let moved = base.join("moved");
+    fs::write(&path, "sample").unwrap();
+    let source = Source::discovered(&path).unwrap();
+    fs::rename(&path, &moved).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&moved, &path).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&moved, &path).unwrap();
+    assert_eq!(source.verify(false), Err(CHANGED.into()));
+    Source::open(&path, None).unwrap().verify(false).unwrap();
+}
+
 pub struct Source {
     path: PathBuf,
+    follow: bool,
     file: File,
     pub id: [u64; 3],
     size: u64,
@@ -146,18 +164,16 @@ fn access(error: io::Error) -> String {
 
 impl Source {
     pub fn open(path: &Path, observed_end: Option<u64>) -> Result<Self, String> {
-        let path = absolute(path)?;
-        let file = regular(&path, true).map_err(access)?;
-        Self::from_file(path, file, observed_end)
+        Self::load(absolute(path)?, true, observed_end)
     }
     pub fn discovered(path: &Path) -> Result<Self, String> {
         if fs::canonicalize(path).map_err(access)? != path {
             return Err(CHANGED.into());
         }
-        let file = regular(path, false).map_err(access)?;
-        Self::from_file(path.to_owned(), file, None)
+        Self::load(path.to_owned(), false, None)
     }
-    fn from_file(path: PathBuf, file: File, observed_end: Option<u64>) -> Result<Self, String> {
+    fn load(path: PathBuf, follow: bool, observed_end: Option<u64>) -> Result<Self, String> {
+        let file = regular(&path, follow).map_err(access)?;
         let id = identity(&file).map_err(access)?;
         let info = file.metadata().map_err(access)?;
         let size = info.len();
@@ -168,6 +184,7 @@ impl Source {
         let mut source = Self {
             file,
             path,
+            follow,
             id,
             size,
             modified: info.modified().map_err(access)?,
@@ -184,12 +201,14 @@ impl Source {
     }
 
     pub fn verify(&self, growing: bool) -> Result<(), String> {
-        let mut current = regular(&self.path, true).map_err(|_| CHANGED)?;
+        let mut current = regular(&self.path, self.follow).map_err(|_| CHANGED)?;
+        if identity(&current).map_err(access)? != self.id {
+            return Err(CHANGED.into());
+        }
         let info = current.metadata().map_err(access)?;
         let mut sample = vec![0; self.sample.len()];
         current.read_exact(&mut sample).map_err(|_| CHANGED)?;
-        if identity(&current).map_err(access)? != self.id
-            || sample != self.sample
+        if sample != self.sample
             || !(growing && info.len() > self.size
                 || info.len() == self.size && info.modified().map_err(access)? == self.modified)
         {

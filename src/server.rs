@@ -43,6 +43,10 @@ impl<'a> Work<'a> {
         }
     }
 
+    pub fn with_timing(&self, timed: bool) -> Self {
+        Self { timed, ..*self }
+    }
+
     pub fn check(&self) -> Result<(), &'static str> {
         if (self.cancelled)() {
             Err("Request cancelled")
@@ -241,15 +245,7 @@ impl ServerHandler for Server {
             let work = Work {
                 cancelled: &|| context.ct.is_cancelled(),
                 deadline,
-                timed: match request.name.as_ref() {
-                    "search" => request
-                        .arguments
-                        .as_ref()
-                        .and_then(|a| a.get("mode"))
-                        .is_some_and(|m| m == "regex"),
-                    "list_directory" | "find_files" => false,
-                    _ => true,
-                },
+                timed: !matches!(request.name.as_ref(), "list_directory" | "find_files"),
             };
             dispatch(request, &work, &budget, &config)
         })

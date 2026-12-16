@@ -5,22 +5,45 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::GlobBuilder;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use similar::TextDiff;
 
 use crate::{config::Config, file, server::Work};
 
-pub fn glob(pattern: &str) -> Result<GlobSet, String> {
+pub fn glob(pattern: &str) -> Result<Regex, String> {
     if pattern.is_empty() || pattern.chars().count() > 8192 {
         return Err("Supply a filename glob of 1 to 8192 characters".into());
     }
-    GlobBuilder::new(pattern)
+    let glob = GlobBuilder::new(pattern)
         .case_insensitive(cfg!(windows))
         .backslash_escape(false)
         .build()
-        .and_then(|g| GlobSetBuilder::new().add(g).build())
+        .map_err(|e| format!("Invalid filename glob. {e}"))?;
+
+    // Globset emits a byte regex. Restore its escaped UTF-8 literals before
+    // enabling Unicode wildcards and classes. Keep literal backslashes paired.
+    let expression = glob
+        .regex()
+        .strip_prefix("(?-u)")
+        .ok_or("Unsupported glob encoding")?;
+    let escapes = Regex::new(r"\\\\|\\x[89a-f][0-9a-f]").map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    let mut start = 0;
+    for escape in escapes.find_iter(expression) {
+        if let Some(hex) = escape.as_str().strip_prefix(r"\x") {
+            bytes.extend_from_slice(&expression.as_bytes()[start..escape.start()]);
+            bytes.push(u8::from_str_radix(hex, 16).map_err(|e| e.to_string())?);
+            start = escape.end();
+        }
+    }
+    bytes.extend_from_slice(&expression.as_bytes()[start..]);
+    let unicode = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    RegexBuilder::new(&unicode)
+        .dot_matches_new_line(true)
+        .build()
         .map_err(|e| format!("Invalid filename glob. {e}"))
 }
 
@@ -65,6 +88,8 @@ pub fn label(path: &Path) -> String {
 
 #[derive(Default)]
 pub struct Report {
+    visited: usize,
+    unchecked: Option<String>,
     excluded: usize,
     links: usize,
     first_link: Option<String>,
@@ -159,12 +184,18 @@ pub struct Entry {
     children: Option<usize>,
 }
 
+pub enum Traversal {
+    Search,
+    Find,
+    List(usize),
+}
+
 pub struct Walk<'a> {
     pub config: &'a Config,
     pub work: &'a Work<'a>,
     pub include_hidden: bool,
     pub respect_gitignore: bool,
-    pub listing: bool,
+    pub traversal: Traversal,
     pub max_depth: usize,
 }
 
@@ -259,6 +290,7 @@ impl Walk<'_> {
                 return Ok(None);
             }
         };
+        let listing = matches!(self.traversal, Traversal::List(_));
         let mut found = Vec::new();
         for item in entries {
             self.work.check()?;
@@ -290,7 +322,7 @@ impl Walk<'_> {
                 if !self.respect_gitignore || !matches!(name(&path), ".ignore" | ".gitignore") {
                     report.skipped_link(&path);
                 }
-                if !self.listing {
+                if !listing {
                     continue;
                 }
             } else if !metadata.is_dir() && !metadata.is_file() {
@@ -311,11 +343,7 @@ impl Walk<'_> {
         found.sort_by_cached_key(|entry| {
             let dir = entry.metadata.is_dir() && !link(&entry.metadata);
             let filename = name(&entry.path);
-            (
-                dir != self.listing,
-                filename.to_lowercase(),
-                filename.to_owned(),
-            )
+            (dir != listing, filename.to_lowercase(), filename.to_owned())
         });
         Ok(Some(found))
     }
@@ -323,11 +351,12 @@ impl Walk<'_> {
     pub fn visit(
         &self,
         root: &Path,
-        allow_file: bool,
         report: &mut Report,
         mut visit: impl FnMut(Entry, &mut Report) -> Result<bool, String>,
     ) -> Result<(), String> {
         self.work.check()?;
+        let allow_file = matches!(self.traversal, Traversal::Search);
+        let listing = matches!(self.traversal, Traversal::List(_));
         let meta = match fs::symlink_metadata(root) {
             Ok(m) => m,
             Err(e) => {
@@ -371,10 +400,10 @@ impl Walk<'_> {
             return Err("Supply an absolute directory path".into());
         }
         if self.excluded(candidate, metadata.is_dir(), &chain)
-            || candidate.ancestors().skip(1).any(|p| {
-                (!self.include_hidden && name(p).starts_with('.'))
-                    || self.config.ignored_dirs.iter().any(|n| n == name(p))
-            })
+            || candidate
+                .ancestors()
+                .skip(1)
+                .any(|p| self.config.ignored_dirs.iter().any(|n| n == name(p)))
         {
             report.exclude(root);
             return Ok(());
@@ -418,13 +447,26 @@ impl Walk<'_> {
                 }
                 Step::Enter(entry, depth) => (entry, depth),
             };
-            if !entry.metadata.is_dir() || link(&entry.metadata) {
+            let directory = entry.metadata.is_dir() && !link(&entry.metadata);
+            let limit = match self.traversal {
+                Traversal::List(limit) if depth > 0 => Some(limit),
+                Traversal::Find if !directory => Some(self.config.max_files),
+                _ => None,
+            };
+            if let Some(limit) = limit {
+                if report.visited == limit {
+                    report.unchecked = Some(label(&entry.relative));
+                    break;
+                }
+                report.visited += 1;
+            }
+            if !directory {
                 if !visit(entry, report)? {
                     break;
                 }
                 continue;
             }
-            if depth == self.max_depth && !self.listing {
+            if depth == self.max_depth && !listing {
                 continue;
             }
             if !matches!(fs::canonicalize(&entry.path),Ok(p) if p==entry.path) {
@@ -436,7 +478,7 @@ impl Walk<'_> {
             self.rules(&entry.path, &mut chain, report)?;
             let children = self.children(&entry.path, &base, &chain, report)?;
             entry.children = children.as_ref().map(Vec::len);
-            if self.listing && depth > 0 && !visit(entry, report)? {
+            if listing && depth > 0 && !visit(entry, report)? {
                 break;
             }
             if depth < self.max_depth
@@ -542,20 +584,17 @@ pub fn discover(query: Query, work: &Work<'_>, config: &Config) -> Result<Page, 
         work,
         include_hidden,
         respect_gitignore: ignore.unwrap_or(config.respect_gitignore),
-        listing,
+        traversal: if listing {
+            Traversal::List(limit)
+        } else {
+            Traversal::Find
+        },
         max_depth,
     };
     let mut report = Report::default();
     let mut rows = vec![];
     let mut found = vec![];
-    let mut visited = 0;
-    let mut stop = None;
-    walk.visit(path, false, &mut report, |entry, report| {
-        if visited == if listing { limit } else { config.max_files } {
-            stop = Some(label(&entry.relative));
-            return Ok(false);
-        }
-        visited += 1;
+    walk.visit(path, &mut report, |entry, report| {
         let info = &entry.metadata;
         if let Some((glob, query)) = &matcher {
             let filename = name(&entry.path);
@@ -584,10 +623,11 @@ pub fn discover(query: Query, work: &Work<'_>, config: &Config) -> Result<Page, 
         }
         Ok(true)
     })?;
-    let complete = stop.is_none() && !report.incomplete();
+    let complete = report.unchecked.is_none() && !report.incomplete();
     let scope = if complete { "complete" } else { "incomplete" };
+    let visited = report.visited;
     let mut status = format!("scope={scope} visited={visited} {}", report.summary());
-    if let Some(next) = stop {
+    if let Some(next) = report.unchecked {
         let reason = if listing { "entry_limit" } else { "file_limit" };
         status.push_str(&format!(
             " reason={reason} unchecked={next} narrow_to=subdirectory"
