@@ -638,6 +638,48 @@ def test_edit_utf7_shared_shift(native_binary, tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Unix double-slash root")
+@pytest.mark.parametrize("explicit", [False, True])
+def test_edit_legacy_double_slash(native_binary, tmp_path, explicit):
+    path = tmp_path.resolve() / "file"
+    path.write_bytes(b"current")
+    sub = path.parent / "sub"
+    sub.mkdir()
+    supplied = f"/{sub}/../file"
+    backups = tmp_path / "backups"
+    backups.mkdir()
+
+    def legacy(name, stamp):
+        key = hashlib.md5(os.path.abspath(name).encode(), usedforsecurity=False)
+        return backups / f"file.{key.hexdigest()[:8]}.{stamp}"
+
+    older = legacy(path, "1630000000")
+    older.write_bytes(b"older")
+    newer = legacy(supplied, "1730000000")
+    newer.write_bytes(b"newer")
+
+    async def run():
+        async with server(native_binary, tmp_path, LARGEFILE_MAX_BACKUPS="1") as p:
+            for name in (str(path), f"//{path}"):
+                await rejected(
+                    p, "revert_edit", absolute_file_path=name, backup_id="1730000000"
+                )
+            args = {"absolute_file_path": supplied}
+            if explicit:
+                args["backup_id"] = "1730000000"
+            tied = older.rename(legacy(path, "1730000000"))
+            assert "Ambiguous" in await rejected(p, "revert_edit", **args)
+            assert path.read_bytes() == b"current"
+            tied.rename(older)
+            result, _ = await invoke(p, "revert_edit", **args)
+            assert path.read_bytes() == b"newer"
+            undo = backups / result["backup_id"]
+            assert list(backups.iterdir()) == [undo]
+            assert undo.read_bytes() == b"current"
+
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(
     os.name == "nt", reason="Windows resolves .. before directory links"
 )

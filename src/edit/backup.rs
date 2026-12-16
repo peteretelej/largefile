@@ -119,15 +119,25 @@ impl Store {
             Err(e) => return Err(format!("Cannot list backups. {e}")),
         };
         let absolute = std::path::absolute(supplied).map_err(|e| e.to_string())?;
+        let folded = normalized(&absolute);
+        #[cfg(windows)]
+        let extra = Some(absolute);
+        // Python and std::path::absolute preserve exactly two initial slashes,
+        // but folding components above reduced the root to one.
+        #[cfg(unix)]
+        let extra = absolute
+            .as_os_str()
+            .as_encoded_bytes()
+            .starts_with(b"//")
+            .then(|| {
+                let mut name = std::ffi::OsString::from("/");
+                name.push(&folded);
+                PathBuf::from(name)
+            });
         // Python collapsed ".." before opening the file. Following a directory
         // symlink first can put the actual target under a different parent.
-        let keys = [
-            normalized(&absolute),
-            normalized(target),
-            #[cfg(windows)]
-            absolute,
-        ]
-        .map(|path| {
+        let keys = [Some(folded), Some(normalized(target)), extra].map(|path| {
+            let path = path?;
             if path.canonicalize().ok().as_deref() == Some(target) {
                 legacy(&path)
             } else {
