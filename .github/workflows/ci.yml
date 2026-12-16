@@ -89,27 +89,19 @@ jobs:
         with:
           version: "0.9.24"
           enable-cache: false
-      - name: Check the native toolchain and run all suites
-        env:
-          LARGEFILE_BACKUP_DIR: ${{ runner.temp }}/backups
+      - name: Build and test native packages
+        if: matrix.libc != 'musl'
+        run: bash scripts/native-build
+      - name: Build and test native musl packages in Alpine
+        if: matrix.libc == 'musl'
         run: |
-          # Let cc-rs select Visual Studio's native MSVC tools and SDK from the registry.
-          if [[ "$RUNNER_OS" == Windows ]]; then unset CC CXX; fi
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
-          cargo clean
-          python -m scripts.release_inventory prepare
-          bash scripts/pre-push
-      - name: Build and exercise installed packages
-        env:
-          LARGEFILE_BACKUP_DIR: ${{ runner.temp }}/installed-backups
-        run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then unset CC CXX; fi
-          cargo package --locked
-          cargo build --locked --release
-          UV_NO_INDEX=1 UV_FIND_LINKS=target/builder UV_CACHE_DIR=target/build-cache uv build --wheel
-          baseline=target/largefile-1.1.0-py3-none-any.whl
-          uv run python scripts/package_smoke.py --local --baseline-wheel "$baseline" --receipt target/smoke.json
-          python -m scripts.release_inventory collect
+          docker build --build-arg BUILDER_UID="$(id -u)" --build-arg BUILDER_GID="$(id -g)" \
+            -t largefile-musl - < scripts/musl.Dockerfile
+          docker run --rm --cap-drop=ALL --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/work" --workdir /work \
+            -e GITHUB_SHA -e GITHUB_REPOSITORY -e GITHUB_REF -e GITHUB_REF_TYPE \
+            -e RUNNER_OS -e RUNNER_ARCH -e RUNNER_TEMP=/tmp \
+            -e TARGET -e CC -e CXX -e RUSTUP_TOOLCHAIN -e MATURIN_PEP517_ARGS \
+            -e UV_PYTHON -e UV_PYTHON_DOWNLOADS largefile-musl bash scripts/native-build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-${{ matrix.target }}

@@ -285,7 +285,7 @@ def main() -> None:
         "Tag required",
     )
     hashes = verify(BUNDLE, os.environ["APPROVED_DIGEST"])
-    require(github(f"/commits/tags/{TAG}")["sha"] == commit, "Tag moved")
+    require(github(f"/commits/refs/tags/{TAG}")["sha"] == commit, "Tag moved")
     report = parse((BUNDLE / PROVENANCE).read_bytes())
     require(
         report["commit"] == commit

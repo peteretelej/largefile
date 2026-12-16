@@ -12,8 +12,10 @@ from scripts import release_inventory as release
 
 @pytest.fixture
 def hashes(tmp_path):
-    for name in release.expected() | {release.PROVENANCE}:
+    for name in release.expected():
         (tmp_path / name).write_bytes(name.encode())
+    report = {"commit": "abc", "tag": release.TAG, "repository": release.REPO}
+    (tmp_path / release.PROVENANCE).write_text(json.dumps(report), encoding="utf-8")
     checksum_file = tmp_path / release.SUMS
     checksum_file.write_bytes(
         release.checksums(release.members(list(tmp_path.iterdir())))
@@ -31,6 +33,47 @@ def test_matrix_and_initial_release(hashes):
     assert len(result["pypi"]) == 7
     assert len(result["github"]) == 19
     assert sum(n.endswith(".zip") for n in result["github"]) == 7
+
+
+def test_linux_arm64_builder():
+    assert release.builder("aarch64-unknown-linux-gnu") == (
+        "maturin-1.16.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl",
+        "e285ec9eb10243d45d10417178cb2eb76e0cbb184d0aa4378b503489fa12ee78",
+    )
+
+
+def test_native_musl_runner():
+    (musl,) = [row for row in release.matrix() if row["libc"] == "musl"]
+    assert musl["runner"] == "ubuntu-24.04"
+    assert musl["target"] == "x86_64-unknown-linux-musl"
+    assert musl["options"] == "--compatibility musllinux_1_2 --auditwheel check"
+
+
+def test_publish_checks_fully_qualified_tag_before_staging(
+    monkeypatch, tmp_path, hashes
+):
+    monkeypatch.setattr(sys, "argv", ["publish", "stage"])
+    monkeypatch.setenv("GITHUB_REF", f"refs/tags/{release.TAG}")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GH_TOKEN", "test")
+    monkeypatch.setenv("APPROVED_DIGEST", hashes[release.SUMS])
+    monkeypatch.setattr(publish, "BUNDLE", tmp_path)
+    monkeypatch.setattr(publish, "revision", lambda: "abc")
+    staged = []
+    monkeypatch.setattr(publish, "github_release", lambda *args: staged.append(args))
+    commits = iter(["def", "abc"])
+
+    def lookup(url, method, **kwargs):
+        assert method == "GET"
+        assert url == f"{publish.GITHUB}/commits/refs/tags/{release.TAG}"
+        return json.dumps({"sha": next(commits)}).encode()
+
+    monkeypatch.setattr(publish, "request", lookup)
+    with pytest.raises(ValueError, match="Tag moved"):
+        publish.main()
+    assert not staged
+    publish.main()
+    assert staged == [(hashes, "abc", False)]
 
 
 def test_offline_one_wheel_partial_native_and_repeated_success(

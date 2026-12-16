@@ -23,3 +23,4 @@ README.md linguist-documentation
 /smoke/*.py text eol=lf
 
 scripts/pre-push text eol=lf
+scripts/native-build text eol=lf

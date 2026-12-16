@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+
+# Let cc-rs select Visual Studio's native MSVC tools and SDK from the registry.
+if [[ "$RUNNER_OS" == Windows ]]; then unset CC CXX; fi
+export LARGEFILE_BACKUP_DIR="$RUNNER_TEMP/backups"
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+cargo clean
+python -m scripts.release_inventory prepare
+bash scripts/pre-push
+
+export LARGEFILE_BACKUP_DIR="$RUNNER_TEMP/installed-backups"
+cargo package --locked
+cargo build --locked --release
+UV_NO_INDEX=1 UV_FIND_LINKS=target/builder UV_CACHE_DIR=target/build-cache uv build --wheel
+baseline=target/largefile-1.1.0-py3-none-any.whl
+uv run python scripts/package_smoke.py --local --baseline-wheel "$baseline" --receipt target/smoke.json
+python -m scripts.release_inventory collect

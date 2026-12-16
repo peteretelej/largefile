@@ -33,14 +33,14 @@ TARGETS = {
     "aarch64-apple-darwin": ("macos-15", "macosx_11_0_arm64"),
     SOURCE: ("ubuntu-22.04", "manylinux_2_35_x86_64"),
     "aarch64-unknown-linux-gnu": ("ubuntu-22.04-arm", "manylinux_2_35_aarch64"),
-    "x86_64-unknown-linux-musl": ("largefile-musl-x64", "musllinux_1_2_x86_64"),
+    "x86_64-unknown-linux-musl": ("ubuntu-24.04", "musllinux_1_2_x86_64"),
 }
 BUILDERS = {
     "win_amd64": "9d43a2adf51a2794e907a8f7dbad06eb114d5edb0909c73c1fa9040f15e584e9",
     "win_arm64": "95f34ce53249fb7095ff4f2aff64d2562c511d6edf3e216c15dbffcd82b72b4f",
     "macosx_10_12_universal2.macosx_10_12_x86_64.macosx_11_0_arm64": "131fcc17ddb3ccc48aa183d2172ebf994c322b858e1b9694fb8744d783df66f6",
     "manylinux2010_x86_64.manylinux_2_12_x86_64.musllinux_1_1_x86_64": "837db2f4d93d4899c3ac393fb3cc9eebf35b6002336e5d574f4a4fb6c49fe283",
-    "manylinux_2_17_aarch64.manylinux2014_aarch64": "e285ec9eb10243d45d10417178cb2eb76e0cbb184d0aa4378b503489fa12ee78",
+    "manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64": "e285ec9eb10243d45d10417178cb2eb76e0cbb184d0aa4378b503489fa12ee78",
 }
 BUNDLE = Path("bundle")
 PROVENANCE = "provenance.json"
