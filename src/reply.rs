@@ -1,10 +1,11 @@
 use rmcp::model::{
-    CallToolResponse, CallToolResult, ContentBlock, ErrorData, JsonRpcError, JsonRpcResponse,
-    JsonRpcVersion2_0, RequestId,
+    CallToolResponse, CallToolResult, ContentBlock, ErrorCode, ErrorData, JsonRpcError,
+    JsonRpcResponse, JsonRpcVersion2_0, RequestId,
 };
 use serde::Serialize;
 
-#[derive(Clone)]
+const OVER_BUDGET: &str = "Shorten request ID or raise output budget";
+
 pub struct Budget {
     pub id: RequestId,
     pub bytes: usize,
@@ -15,26 +16,30 @@ fn wire_bytes(value: &impl Serialize) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |data| data.len().saturating_add(1))
 }
 
+// The SDK can reject malformed calls before a handler sees them.
+pub fn fit_error(frame: &mut JsonRpcError, bytes: usize) {
+    if wire_bytes(frame) <= bytes {
+        return;
+    }
+    let had_detail = frame.error.data.take().is_some();
+    if had_detail && wire_bytes(frame) <= bytes {
+        return;
+    }
+    let alternatives: &[&str] = match frame.error.code {
+        ErrorCode::INVALID_PARAMS if had_detail => &["Check parameters", "Fix args", "Fix"],
+        ErrorCode::METHOD_NOT_FOUND => &["Check tools/list", "tools/list", "List"],
+        _ => &[OVER_BUDGET, "Raise budget", "Raise cap"],
+    };
+    for &message in alternatives {
+        frame.error.message = message.into();
+        if wire_bytes(frame) <= bytes {
+            return;
+        }
+    }
+    frame.error.message = "Raise budget".into();
+}
+
 impl Budget {
-    fn impossible(&self) -> ErrorData {
-        let error = ErrorData::invalid_params("Shorten request ID or raise output budget", None);
-        let frame = JsonRpcError::new(Some(self.id.clone()), error);
-        if wire_bytes(&frame) <= self.bytes {
-            frame.error
-        } else {
-            ErrorData::invalid_params("Raise budget", None)
-        }
-    }
-
-    pub fn error(&self, error: ErrorData) -> ErrorData {
-        let frame = JsonRpcError::new(Some(self.id.clone()), error);
-        if wire_bytes(&frame) <= self.bytes {
-            frame.error
-        } else {
-            self.impossible()
-        }
-    }
-
     // Engines keep coverage and recovery in the header. Only display may be cut.
     pub fn text(
         &self,
@@ -73,7 +78,7 @@ impl Budget {
         {
             return Ok(full.into());
         }
-        let mut best = render(0).ok_or_else(|| self.impossible())?;
+        let mut best = render(0).ok_or_else(|| ErrorData::invalid_params(OVER_BUDGET, None))?;
         let (mut lo, mut hi) = (0, self.bytes.min(display.len()));
         while lo < hi {
             let probe = lo + (hi - lo).div_ceil(2);

@@ -57,11 +57,11 @@ fn dispatch(
             "Use search with absolute paths, pattern and mode (literal or regex) on servers that list it.",
             |_| "Retired search tool. Check tools/list.".into(),
         ),
-        _ => Err(budget.error(ErrorData::new(
+        _ => Err(ErrorData::new(
             ErrorCode::METHOD_NOT_FOUND,
             "Unknown tool. Check tools/list for available names.",
             None,
-        ))),
+        )),
     }
 }
 
@@ -91,21 +91,17 @@ impl ServerHandler for Server {
         let Ok(slot) = self.workers.clone().try_acquire_owned() else {
             return budget.text(true, "", |_| "Server busy. No work started.".into());
         };
-        let worker_budget = budget.clone();
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             let work = Work {
                 cancelled: &|| context.ct.is_cancelled(),
                 deadline,
             };
-            dispatch(request, &work, &worker_budget)
+            dispatch(request, &work, &budget)
         })
         .await
         .map_err(|_| {
-            budget.error(ErrorData::internal_error(
-                "Worker stopped. Verify state before retrying.",
-                None,
-            ))
+            ErrorData::internal_error("Worker stopped. Verify state before retrying.", None)
         })?
     }
 }
