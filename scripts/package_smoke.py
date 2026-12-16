@@ -56,13 +56,13 @@ def executable(path: Path, expected: str | None = None) -> None:
 def architecture(data: bytes, host: str) -> None:
     arm = host.startswith("aarch64-")
     assert arm or host.startswith("x86_64-"), host
-    if sys.platform == "win32":
+    if host.endswith("-windows-msvc"):
         pe = int.from_bytes(data[60:64], "little")
         assert data[:2] == b"MZ" and data[pe : pe + 4] == b"PE\0\0"
         assert int.from_bytes(data[pe + 4 : pe + 6], "little") == (
             0xAA64 if arm else 0x8664
         )
-    elif sys.platform == "darwin":
+    elif host.endswith("-apple-darwin"):
         assert data[:4] == b"\xcf\xfa\xed\xfe"
         assert int.from_bytes(data[4:8], "little") == (0x100000C if arm else 0x1000007)
     else:
@@ -355,9 +355,22 @@ async def migrate(
     )
 
 
-async def smoke(work: Path, baseline: Path | None) -> None:
+async def smoke(work: Path, baseline: Path | None, receipt: Path | None) -> None:
     assert not work.is_relative_to(ROOT)
     native, wheel, wheel_hash, source = artifacts(work)
+    if receipt:
+        if not baseline:
+            raise ValueError("A release receipt requires the migration test")
+        (archive,) = DIST.glob(f"{PACKAGE}-*.zip")
+        tested = {
+            path.name: digest(path)
+            for path in (
+                archive,
+                wheel,
+                TARGET / "package" / f"{PACKAGE}.crate",
+                baseline,
+            )
+        }
     env = {
         k: v
         for k, v in os.environ.items()
@@ -440,6 +453,22 @@ async def smoke(work: Path, baseline: Path | None) -> None:
     if baseline:
         await migrate(work, env, baseline, wheel, wheel_hash, native)
 
+    if receipt:
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-o",
+                "addopts=",
+                "tests/integration/test_native.py",
+            ],
+            cwd=ROOT,
+            env=env | {"LARGEFILE_TEST_BINARY": str(native)},
+            check=True,
+            timeout=900,
+        )
+
     build = source / "target"
     try:
         subprocess.run(
@@ -473,11 +502,16 @@ async def smoke(work: Path, baseline: Path | None) -> None:
             timeout=90,
         )
 
+    if receipt:
+        with receipt.open("x", encoding="utf-8") as out:
+            json.dump(tested, out)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--local", action="store_true", required=True)
     parser.add_argument("--baseline-wheel", type=Path)
+    parser.add_argument("--receipt", type=Path)
     args = parser.parse_args()
     if not __debug__:
         parser.error("Verification requires Python assertions")
@@ -492,4 +526,4 @@ if __name__ == "__main__":
             assert meta["Name"] == "largefile" and meta["Version"] == "1.1.0"
         print(args.baseline_wheel, digest(args.baseline_wheel))
     with tempfile.TemporaryDirectory() as directory:
-        asyncio.run(smoke(Path(directory).resolve(), args.baseline_wheel))
+        asyncio.run(smoke(Path(directory).resolve(), args.baseline_wheel, args.receipt))

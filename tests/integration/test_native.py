@@ -18,6 +18,8 @@ PATTERN = "max_dir_search_files|LARGEFILE_MAX_DIR_SEARCH_FILES"
 
 @pytest.fixture(scope="session")
 def native_binary() -> Path:
+    if installed := os.environ.get("LARGEFILE_TEST_BINARY"):
+        return Path(installed).resolve(strict=True)
     subprocess.run(["cargo", "build", "--locked"], cwd=ROOT, check=True, timeout=600)
     target = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
     name = "largefile-mcp.exe" if os.name == "nt" else "largefile-mcp"

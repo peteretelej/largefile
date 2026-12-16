@@ -21,3 +21,5 @@ README.md linguist-documentation
 /smoke/**/suite.json text eol=lf
 /smoke/**/*.bin binary
 /smoke/*.py text eol=lf
+
+scripts/pre-push text eol=lf
