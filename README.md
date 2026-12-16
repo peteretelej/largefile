@@ -4,44 +4,13 @@
 
 Navigate, search, and edit large codebases, logs, and data files that exceed AI context limits.
 
-[![CI](https://img.shields.io/github/actions/workflow/status/peteretelej/largefile/ci.yml?branch=main&logo=github)](https://github.com/peteretelej/largefile/actions/workflows/ci.yml) [![PyPI version](https://img.shields.io/pypi/v/largefile.svg)](https://pypi.org/project/largefile/) [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![CI](https://img.shields.io/github/actions/workflow/status/peteretelej/largefile/ci.yml?branch=main&logo=github)](https://github.com/peteretelej/largefile/actions/workflows/ci.yml) [![PyPI version](https://img.shields.io/pypi/v/largefile.svg)](https://pypi.org/project/largefile/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-## Why Largefile?
+## Run the native server
 
-- **Go beyond context limits** - Read, search, and edit files too large to fit in AI context windows
-- **Semantic code navigation** - Tree-sitter extracts functions/classes for Python, JS/TS, Rust, Go, Java, C#, PowerShell, Bash, C/C++, Ruby, PHP, Kotlin
-- **Fewer LLM errors** - Search/replace editing eliminates line number mistakes common with line-based edits
-- **Smart search** - Fuzzy matching, regex, case-insensitive, inverted, and count-only modes
-- **No size limits** - Handles multi-GB files via tiered memory strategy (RAM → mmap → streaming)
+This branch describes the unreleased 2.0.0 candidate. The package is `largefile`. Its single command, `largefile-mcp`, speaks the Model Context Protocol (MCP) over standard input and output. The Rust executable runs without Python. Give it only the filesystem permissions you want the client to use.
 
-## Quick Start
-
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then add `largefile` to your MCP client config:
-
-```json
-{
-  "mcpServers": {
-    "largefile": {
-      "command": "uvx",
-      "args": ["--from", "largefile", "largefile-mcp"]
-    }
-  }
-}
-```
-
-### Faster Startup
-
-`uvx` has a slow cold start, especially on Windows. Install `largefile` once so your MCP client runs `largefile-mcp` directly instead of going through `uvx`:
-
-```bash
-# Install with uv (adds largefile-mcp to PATH)
-uv tool install largefile
-
-# Or install with pip
-pip install largefile
-```
-
-Then update your MCP client config to call `largefile-mcp` directly:
+For a local build, run `cargo install --locked --path .` from the checkout, or extract the native ZIP for your operating system and processor. Keep the executable and license files together. Use an absolute path to the executable if your client cannot find it on PATH.
 
 ```json
 {
@@ -53,121 +22,59 @@ Then update your MCP client config to call `largefile-mcp` directly:
 }
 ```
 
-## Tools
+### Wheel installs
 
-| Tool               | Use For                                                |
-| ------------------ | ------------------------------------------------------ |
-| `get_overview`     | File structure and semantic outline before diving in   |
-| `search_content`   | Finding patterns, counting occurrences, regex matching |
-| `read_content`     | Reading specific sections; tail/head modes for logs    |
-| `read_enclosing`   | Full function, class, or Markdown section for a line   |
-| `edit_content`     | Safe search/replace with automatic backups             |
-| `revert_edit`      | Recovering from bad edits                              |
-| `list_directory`   | Browse directory trees with recursive depth control    |
-| `search_directory` | Search patterns across all files in a directory        |
-| `find_files`       | Find files by name, honoring .gitignore rules          |
-
-## When to Use Largefile
-
-**Use when:**
-
-- File exceeds ~1000 lines or 100KB (supports multi-GB files)
-- Navigating large codebases with semantic structure
-- Analyzing log files (especially recent entries with tail mode)
-- Making search/replace edits across large files
-- Counting occurrences without loading full content
-
-**Don't use for:**
-
-- Small files that fit in context (AI doesn't need help with those)
-- Binary files (images, executables, compressed)
-
-## Usage Examples
-
-### Large Codebase Navigation
-
-```python
-# Get semantic structure of a large Python file
-overview = get_overview("/path/to/large_module.py")
-# Returns: 2,847 lines, 15 classes, function outline via Tree-sitter
-
-# Find all class definitions
-classes = search_content("/path/to/large_module.py", "class ", fuzzy=False)
-
-# Read the class containing a specific line
-code = read_enclosing("/path/to/large_module.py", line=412)
-```
-
-### Batch Refactoring
-
-```python
-# Preview rename across file
-preview = edit_content(
-    "/path/to/api.py",
-    changes=[
-        {"search": "process_data", "replace": "transform_data"},
-        {"search": "old_endpoint", "replace": "new_endpoint"},
-    ],
-    preview=True,
-)
-
-# Apply changes (creates automatic backup)
-result = edit_content("/path/to/api.py", changes=[...], preview=False)
-
-# Undo if needed
-revert_edit("/path/to/api.py")
-```
-
-### Log Analysis
-
-```python
-# Get log file overview
-overview = get_overview("/var/log/app.log")
-# Returns: 150,000 lines, 2.1GB
-
-# Read last 500 lines efficiently
-recent = read_content("/var/log/app.log", limit=500, mode="tail")
-
-# Count errors without loading content
-error_count = search_content("/var/log/app.log", "ERROR", count_only=True, fuzzy=False)
-
-# Find errors with regex
-errors = search_content("/var/log/app.log", r"ERROR.*timeout", regex=True)
-```
-
-## Supported Languages
-
-Tree-sitter semantic analysis for: **Python**, **JavaScript/JSX**, **TypeScript/TSX**, **Rust**, **Go**, **Java**, **C#**, **PowerShell**, **Bash**, **C/C++**, **Ruby**, **PHP**, **Kotlin**
-
-Other file types use text-based analysis with graceful fallback.
-
-## File Size Handling
-
-| Size     | Strategy                                |
-| -------- | --------------------------------------- |
-| < 50MB   | Full memory loading                     |
-| 50-500MB | Memory-mapped access                    |
-| > 500MB  | Streaming (tail/head modes recommended) |
-
-## Configuration
-
-Environment variables for tuning (see the [Configuration Guide](docs/configuration.md) for the full list):
+Use Python 3.11 or later for wheel installation. With the candidate wheel alone in a local wheelhouse, choose one of these routes. The last command starts a server that waits for protocol messages.
 
 ```bash
-LARGEFILE_MEMORY_THRESHOLD_MB=50      # RAM loading limit
-LARGEFILE_MMAP_THRESHOLD_MB=500       # Memory mapping limit
-LARGEFILE_FUZZY_THRESHOLD=0.8         # Match sensitivity (0.0-1.0)
-LARGEFILE_MAX_OUTPUT_TOKENS=4000      # Response token budget per tool call
-LARGEFILE_BACKUP_DIR=~/.largefile/backups
-LARGEFILE_MAX_BACKUPS=10              # Backups kept per file
-LARGEFILE_SEARCH_TIMEOUT=5            # Regex search time budget (seconds)
+pip install --no-index --find-links ./wheelhouse largefile
+uv tool install --no-index --find-links ./wheelhouse largefile
+uvx --no-index --find-links ./wheelhouse --from largefile largefile-mcp
 ```
+
+Once a compatible release is available on the package index, the existing commands remain `pip install largefile`, `uv tool install largefile` and `uvx --from largefile largefile-mcp`. Until then, an unpinned registry install can select an older server. Cargo 0.0.1 only reserves the name. Check the version in `initialize` and reconnect to refresh `tools/list`.
+
+## Choose a tool
+
+| Tool | Use |
+| --- | --- |
+| `read_content` | Read a range directly, position by case-sensitive literal text, or request a head, tail or semantic section |
+| `search` | Search an explicit list of absolute file and directory paths with required `literal` or `regex` mode |
+| `get_overview` | Inspect encoding, raw hash, long lines and a code or Markdown outline |
+| `read_enclosing` | Read the definition or section containing a line |
+| `list_directory` | List entries with a depth and entry limit |
+| `find_files` | Find names by glob, optionally with fuzzy matching |
+| `edit_content` | Preview or apply exact, non-overlapping replacements in one file |
+| `revert_edit` | Restore saved bytes by backup ID or use the most recent backup |
+
+For example, call `search` with these arguments, replacing the paths with your own.
+
+```json
+{
+  "paths": ["/work/src", "/work/tests", "/work/README.md"],
+  "pattern": "open_file|close_file",
+  "mode": "regex",
+  "locations_only": true
+}
+```
+
+Check coverage before concluding something is absent. An incomplete scan reports observed matches. A complete scan can still have clipped delivery. Repeat the arguments with the returned `continuation` to retrieve omitted evidence. A fast log window checks local bytes and can miss distant changes. Use the default verified read for a whole-file hash.
+
+## Upgrade from 1.1.0
+
+1. Close existing connections. Save the original wheel, the native executable and a separate copy of important files and backups. Keep the same user, paths and backup directory. Retention can remove older versions.
+2. In your existing virtual environment, run `pip install --upgrade --no-index --find-links ./wheelhouse largefile==2.0.0` with the local wheel. For a uv tool install, use `uv tool install --force --no-index --find-links ./wheelhouse largefile==2.0.0`. Reconnect your client and confirm the eight names above. No client settings are rewritten.
+3. Replace saved `search_content` and `search_directory` calls with `search`. Supply `paths`, `pattern` and `mode`. Remove fuzzy and replace-all controls from edits, including nested changes. Read the [response and migration guide](docs/API.md) before automating writes.
+4. Review [configuration](docs/configuration.md). Ordinary tool replies default to 8,000 serialized bytes. An explicit token setting takes precedence over a byte setting.
+
+To stay on Python or roll back, pin `pip install largefile==1.1.0`, `uv tool install --force largefile==1.1.0` or `uvx --from largefile==1.1.0 largefile-mcp` with access to that version and its dependencies. Restart the client. Python cannot restore native `lf2.` backups. After rollback or uninstall, launch the saved native executable with the original backup directory and [restore by ID](docs/examples.md#restore-saved-bytes). Check the file before any retry. Another writer can race the final replacement.
 
 ## Documentation
 
-- [API Reference](docs/API.md) - Detailed tool documentation
-- [Configuration Guide](docs/configuration.md) - All environment variables
-- [Examples](docs/examples.md) - More workflow examples
-- [Design Document](docs/design.md) - Architecture details
+- [API reference](docs/API.md)
+- [Examples](docs/examples.md)
+- [Configuration](docs/configuration.md)
+- [Design](docs/design.md)
 - [Black-box tests](smoke/README.md) - [Smokepod](https://github.com/peteretelej/smokepod) verifies MCP responses and file changes on disk
-- [Contributing](docs/CONTRIBUTING.md) - Development setup
+- [Contributing](docs/CONTRIBUTING.md)
+- [Release history](CHANGELOG.md)

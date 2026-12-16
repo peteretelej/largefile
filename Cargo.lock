@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "largefile"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "chardetng",
  "encodify",

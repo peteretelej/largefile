@@ -3,6 +3,14 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
+## 2.0.0 (unreleased)
+
+- Native Rust server for standard input and output. The Cargo package, native archive and platform wheels use the same `largefile-mcp` command. Python sources remain available for comparison.
+- Breaking change. Reconnect for eight tools. Replace `search_content` and `search_directory` with `search`, absolute `paths` and required `literal` or `regex` mode. Read positioning is case-sensitive and literal.
+- Compact text reports scan coverage, slice completion and clipped delivery separately. Verified reads retain raw SHA-256 identity. Optional fast windows have local validation only.
+- Ordinary replies default to 8,000 serialized bytes. A configured token limit wins over an exact byte limit. See [configuration](docs/configuration.md).
+- Edits require unique exact matches against the original file. Remove obsolete fuzzy options. Use the original hash for a write precondition and retain backup IDs. Python cannot restore native backups. Keep a native executable for [recovery after rollback](docs/examples.md#restore-saved-bytes).
+
 ## 1.1.0 (2026-12-14)
 
 ### Features
