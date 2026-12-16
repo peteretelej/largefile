@@ -63,11 +63,13 @@ Groups identify the input root by number and show a relative path. Locations use
 
 If a file changes during verification, `issue=changed` indicates incomplete coverage. If a line exceeds the regex limit, `evidence=provisional` marks observations from completed lines of the interrupted file. `checked_lines` gives their range or `none`. The file contributes to `observed_matches` but stays out of `files_searched`. Use a literal search or read from `restart_line` to inspect the unchecked portion.
 
+When delivery clips provisional rows, use `omitted_line` as the `read_content` offset for the first omitted row before inspecting `restart_line`. Both positions refer to the input numbered by `unchecked_root`. For a directory input, append the JSON-quoted relative path in `unchecked` after decoding it. An omitted per-file count starts at line 1. A `continuation` on the same page recovers earlier verified rows.
+
 ## Directory selection
 
 `search`, `list_directory` and `find_files` exclude hidden entries by default. Set `include_hidden=true` to include them. Nested `.gitignore` and `.ignore` rules apply by default. Set `respect_gitignore=false` to disable these rules explicitly. Static directory exclusions remain independent. Narrow the walk if an ignore file exceeds 1 MiB. Directory walks do not follow symbolic links.
 
-In filename globs and ignore rules, `?` matches one Unicode character. In `find_files` patterns and `search` filename filters, braces and unmatched opening brackets are literal.
+In filename globs and ignore rules, `?` matches one Unicode character. In `find_files` patterns and `search` filename filters, braces and unmatched opening brackets are literal. On Windows these filename filters normalize case before interpreting ranges, so `[a-Z]` matches the same letters as `[a-z]`. Other platforms match case exactly.
 
 ### list_directory
 

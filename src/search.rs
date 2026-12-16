@@ -1,6 +1,6 @@
 use std::{
     collections::{HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use encodify::base64::URL_SAFE_NO_PAD;
@@ -101,10 +101,25 @@ fn digest(hash: Sha256) -> String {
     URL_SAFE_NO_PAD.encode(hash.finalize())
 }
 
+fn recovery_path(path: &Path) -> String {
+    // Keep the whole JSON string in one whitespace-delimited status field.
+    let quoted = serde_json::Value::String(walk::display(path)).to_string();
+    let mut field = String::with_capacity(quoted.len());
+    for c in quoted.chars() {
+        if c.is_whitespace() {
+            field.push_str(&format!(r"\u{:04x}", c as u32));
+        } else {
+            field.push(c);
+        }
+    }
+    field
+}
+
 struct Row {
     group: String,
     location: String,
     detail: String,
+    line: u64,
     cursor: Option<Cursor>,
 }
 
@@ -113,7 +128,7 @@ pub struct Page {
     status: String,
     rows: Vec<Row>,
     next: Option<Cursor>,
-    clipped: bool,
+    omitted_line: Option<u64>,
     observed: u64,
     files: usize,
     stop: Option<String>,
@@ -148,8 +163,9 @@ impl Page {
             .omitted
             .or((count_only && matches.selected > 0 && slots == 0).then_some(1))
         {
-            self.clipped = true;
-            if self.next.is_none() {
+            if identity.is_none() {
+                self.omitted_line = Some(line);
+            } else if self.next.is_none() {
                 self.next = verified(line);
             }
         }
@@ -160,6 +176,7 @@ impl Page {
                 group: String::new(),
                 detail: text.clone(),
                 location: text,
+                line: 1,
                 cursor: verified(1),
             });
         } else {
@@ -169,6 +186,7 @@ impl Page {
                     group: group.clone(),
                     location: hit.location,
                     detail: hit.detail,
+                    line: hit.line,
                     cursor: verified(hit.line),
                 });
             }
@@ -183,6 +201,15 @@ impl Page {
             .get(n)
             .and_then(|row| row.cursor.as_ref())
             .or(self.next.as_ref());
+        // Serialization can omit provisional rows before the scan's result limit.
+        let omitted_line = self.rows[n..]
+            .iter()
+            .find(|row| row.cursor.is_none())
+            .map(|row| row.line)
+            .or(self.omitted_line);
+        if let Some(line) = omitted_line {
+            text.push_str(&format!(" omitted_line={line}"));
+        }
         if compact {
             text.push_str(" snippets=omitted follow_up=read_content");
         }
@@ -196,7 +223,7 @@ impl Page {
                 " delivery={delivery} continuation={}",
                 cursor.token()
             ));
-        } else if compact || self.clipped || n < self.rows.len() {
+        } else if compact || omitted_line.is_some() {
             text.push_str(" delivery=clipped");
         } else {
             text.push_str(" delivery=complete");
@@ -512,7 +539,7 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
     for (index, path) in q.paths.iter().enumerate() {
         let root = index + 1;
         let result = walk.visit(path, &mut report, |entry, report| {
-            if !include.is_match(walk::name(&entry.relative)) {
+            if !include.is_match(walk::name(&entry.relative))? {
                 report.exclude(&entry.path);
                 return Ok(true);
             }
@@ -538,10 +565,12 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
                     "timeout" => "raise_timeout_or_use_literal",
                     _ => "narrow_paths",
                 };
-                format!(
-                    "reason={reason} unchecked_root={root} unchecked={} retry={retry}",
+                let unchecked = if reason == TOO_LONG {
+                    recovery_path(&entry.relative)
+                } else {
                     walk::label(&entry.relative)
-                )
+                };
+                format!("reason={reason} unchecked_root={root} unchecked={unchecked} retry={retry}")
             };
             if visited == config.max_files {
                 if page.next.is_none() {

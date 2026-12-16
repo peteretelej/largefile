@@ -1133,6 +1133,89 @@ def test_search_streaming_and_stale_cursor(native_binary, tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("hits", "padding", "limit"), [(2, 0, 1), (140, 128, 500), (2, 8000, 2)]
+)
+def test_search_clipped_provisional_hits(native_binary, tmp_path, hits, padding, limit):
+    path = tmp_path / "log"
+    row = b"alpha" + b"z" * padding + b"\n"
+    path.write_bytes((row + b"filler\n" * 3) * hits + b"x" * 300_000)
+    args = {
+        "paths": [str(path)],
+        "mode": "regex",
+        "pattern": "al.ha",
+        "context_lines": 0,
+        "max_results": limit,
+    }
+
+    async def run():
+        async with server(
+            native_binary, tmp_path, LARGEFILE_TRUNCATE_LENGTH="8000"
+        ) as p:
+            status, body = await invoke(p, "search", **args)
+            assert status["scope"] == "incomplete" and status["delivery"] == "clipped"
+            assert status["evidence"] == "provisional" and "continuation" not in status
+            assert int(status["observed_matches"]) == hits
+            assert status["checked_lines"] == f"1-{4 * hits}"
+            shown = int(status["shown"])
+            assert 0 < shown < hits
+            assert body.splitlines()[-1].startswith(f"{4 * shown - 3}:1")
+            if padding == 8000:
+                assert status["snippets"] == "omitted"
+            omitted = int(status["omitted_line"])
+            assert omitted == 4 * shown + 1
+            _, hit = await read_file(p, path, offset=omitted, limit=1)
+            assert hit.startswith("alpha")
+            restart = int(status["restart_line"])
+            assert restart == 4 * hits + 1
+            _, tail = await read_file(p, path, offset=restart, limit=1)
+            assert tail.startswith("xxx")
+            counts, row = await invoke(p, "search", **args, count_only=True)
+            assert counts["delivery"] == "complete" and "omitted_line" not in counts
+            assert row.endswith(f" matches={hits}")
+
+    asyncio.run(run())
+
+
+def test_search_verified_cursor_before_provisional_file(native_binary, tmp_path):
+    roots = [tmp_path / "a", tmp_path / "b"]
+    for root in roots:
+        root.mkdir()
+    name = "log \u3000" + "r" * 95
+    (roots[0] / name).write_bytes(b"alpha\nalpha again\n")
+    (roots[1] / name).write_bytes(b"filler\nalpha here\n" + b"x" * 300_000)
+    args = {
+        "paths": list(map(str, roots)),
+        "mode": "regex",
+        "pattern": "alpha",
+        "max_results": 1,
+    }
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            first, _ = await invoke(p, "search", **args)
+            assert first["observed_matches"] == "3" and first["omitted_line"] == "2"
+            page, text = await invoke(
+                p, "search", **args, continuation=first["continuation"]
+            )
+            assert "2:1 alpha again" in text and "continuation" not in page
+            assert page["observed_matches"] == "2" and page["files_searched"] == "1"
+            assert page["omitted_line"] == "2" and page["restart_line"] == "3"
+            counts, _ = await invoke(p, "search", **args, count_only=True)
+            assert counts["omitted_line"] == "1" and "continuation" not in counts
+            root = roots[int(page["unchecked_root"]) - 1]
+            path = root / json.loads(page["unchecked"])
+            _, hit = await read_file(p, path, offset=int(page["omitted_line"]), limit=1)
+            assert hit == "alpha here\n"
+
+        async with server(
+            native_binary, tmp_path, LARGEFILE_MAX_OUTPUT_BYTES="300"
+        ) as p:
+            assert "raise output budget" in await rejected(p, "search", **args)
+
+    asyncio.run(run())
+
+
 def test_search_scope_and_discovery(native_binary, tmp_path):
     left = tmp_path / "left"
     right = tmp_path / "right"
@@ -1244,6 +1327,55 @@ def test_unicode_ignore_rules_across_tools(native_binary, tmp_path, inherited):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("inherited", [False, True])
+def test_large_mixed_ignore_rules_across_tools(native_binary, tmp_path, inherited):
+    root = tmp_path / "project"
+    root.mkdir()
+    base = tmp_path if inherited else root
+    names = {"one.txt", "a.txt", "z.log", "book.rs"}
+    literals = "".join(
+        f"/{i:04}{'r' * 96}\n" for i in range(8000 if inherited else 4000)
+    )
+    rules = literals + "?.txt\n"
+    assert len(rules) == (816_006 if inherited else 408_006)
+    expected = names - {"a.txt"}
+    if inherited:
+        rules += "!a.txt\n/one.txt\n/b?ok.rs\nz.log\n?.cache/\n/project/?.obj\n"
+        rules += "".join(
+            f"/{i:04}{'s' * 95}?\n/{i:04}{'t' * 94}*x\n" for i in range(512)
+        )
+        rules += "![z].log\n![b].txt\n"
+        (root / ".ignore").write_bytes(b"!x.obj\n")
+        names.update({"b.txt", "é.txt", "q.cache", "x.obj", "y.obj"})
+        expected = names - {"é.txt", "y.obj"}
+        (root / "文.cache").mkdir()
+        (root / "文.cache" / "pruned").write_bytes(b"hit\n")
+    (base / ".gitignore").write_bytes(rules.encode())
+    for name in names:
+        (root / name).write_bytes(b"hit\n")
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            directory = {"absolute_dir_path": str(root), "respect_gitignore": True}
+            listing = await invoke(p, "list_directory", **directory, max_depth=2)
+            found = await invoke(p, "find_files", **directory, pattern="*")
+            matches = await invoke(
+                p,
+                "search",
+                paths=[str(root)],
+                pattern="hit",
+                mode="literal",
+                respect_gitignore=True,
+            )
+            for status, body in (listing, found, matches):
+                assert status["scope"] == "complete"
+                assert status["shown"] == str(len(expected))
+                assert {name for name in names if name in body} == expected
+                assert "pruned" not in body
+
+    asyncio.run(run())
+
+
 def test_filename_punctuation_matches_fnmatch(native_binary, tmp_path):
     names = [
         "v{1,2}.txt",
@@ -1255,6 +1387,13 @@ def test_filename_punctuation_matches_fnmatch(native_binary, tmp_path):
         "v}.txt",
         "v^.txt",
         "vé.txt",
+        "va.txt",
+        "vM.TXT",
+        "vz.txt",
+        "v_.txt",
+        "vØ.txt",
+        "vſ.txt",
+        "vİ.txt",
     ]
     for name in names:
         (tmp_path / name).write_bytes(b"hit\n")
@@ -1270,6 +1409,16 @@ def test_filename_punctuation_matches_fnmatch(native_binary, tmp_path):
                 "v[^1].txt",
                 "v[!1-2].txt",
                 "V[É].txt",
+                "v[a-Z].txt",
+                "v[!a-Z].txt",
+                "v[0-9a-Z].txt",
+                "v[A-z].txt",
+                "v[0-A].txt",
+                "v[z-a].txt",
+                "v[!z-a].txt",
+                "v[/-Z].txt",
+                "v[ø].txt",
+                "v[İ].txt",
             ]:
                 expected = set(fnmatch.filter(names, pattern))
                 found = await invoke(
@@ -1284,9 +1433,9 @@ def test_filename_punctuation_matches_fnmatch(native_binary, tmp_path):
                     include_pattern=pattern,
                 )
                 for status, body in (found, matches):
-                    assert status["scope"] == "complete"
-                    assert status["total_matches"] == str(len(expected))
-                    assert {name for name in names if name in body} == expected
+                    assert status["scope"] == "complete", pattern
+                    assert status["total_matches"] == str(len(expected)), pattern
+                    assert {name for name in names if name in body} == expected, pattern
 
     asyncio.run(run())
 

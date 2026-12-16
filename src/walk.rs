@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use globset::GlobBuilder;
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 use serde::Deserialize;
@@ -13,10 +13,77 @@ use similar::TextDiff;
 
 use crate::{config::Config, file, server::Work};
 
-pub fn glob(pattern: &str) -> Result<Regex, String> {
+#[cfg(windows)]
+fn normcase(text: &str) -> Result<String, String> {
+    use std::{ffi::c_void, ptr};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LCMapStringEx(
+            locale: *const u16,
+            flags: u32,
+            source: *const u16,
+            source_len: i32,
+            output: *mut u16,
+            output_len: i32,
+            version: *const c_void,
+            reserved: *const c_void,
+            sort_handle: isize,
+        ) -> i32;
+    }
+
+    let mut text = text.replace('/', "\\");
+    if text.is_ascii() {
+        text.make_ascii_lowercase();
+        return Ok(text);
+    }
+
+    // fnmatch uses Windows invariant filesystem casing, including for range endpoints.
+    const LCMAP_LOWERCASE: u32 = 0x100;
+    let source: Vec<_> = text.encode_utf16().collect();
+    let len = i32::try_from(source.len()).map_err(|_| "Filename too long")?;
+    let map = |output: &mut [u16]| {
+        // SAFETY: The invariant locale is NUL-terminated. Both live buffers
+        // have the specified UTF-16 lengths. Zero capacity queries the size.
+        let written = unsafe {
+            LCMapStringEx(
+                [0].as_ptr(),
+                LCMAP_LOWERCASE,
+                source.as_ptr(),
+                len,
+                output.as_mut_ptr(),
+                output.len() as i32,
+                ptr::null(),
+                ptr::null(),
+                0,
+            )
+        };
+        if written == 0 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        Ok(written as usize)
+    };
+    let mut output = vec![0; map(&mut [])?];
+    let written = map(&mut output)?;
+    String::from_utf16(&output[..written]).map_err(|e| e.to_string())
+}
+
+pub struct FilenameGlob(Regex);
+
+impl FilenameGlob {
+    pub fn is_match(&self, name: &str) -> Result<bool, String> {
+        #[cfg(windows)]
+        let name = &normcase(name)?;
+        Ok(self.0.is_match(name))
+    }
+}
+
+pub fn glob(pattern: &str) -> Result<FilenameGlob, String> {
     if pattern.is_empty() || pattern.chars().count() > 8192 {
         return Err("Supply a filename glob of 1 to 8192 characters".into());
     }
+    #[cfg(windows)]
+    let pattern = &normcase(pattern)?;
     // fnmatch treats braces, backslashes and unclosed classes as literals.
     // A class may start with a literal ']' after the optional negation.
     let tokens = Regex::new(r"(?s)\[(?:!.|[^!])[^\]]*\]|\*+|\?").map_err(|e| e.to_string())?;
@@ -35,9 +102,9 @@ pub fn glob(pattern: &str) -> Result<Regex, String> {
     expression.push_str(&regex::escape(&pattern[start..]));
     expression.push('$');
     RegexBuilder::new(&expression)
-        .case_insensitive(cfg!(windows))
         .dot_matches_new_line(true)
         .build()
+        .map(FilenameGlob)
         .map_err(|e| format!("Invalid filename glob. {e}"))
 }
 
@@ -243,13 +310,18 @@ pub struct Walk<'a> {
 type Rules = Vec<(PathBuf, IgnoreRules)>;
 
 struct Rule {
+    line: usize,
     directory: bool,
     negated: bool,
 }
 
 enum IgnoreRules {
     Simple(Gitignore),
-    Unicode(RegexSet, Vec<Rule>),
+    Mixed {
+        literals: GlobSet,
+        literal_rules: Vec<Rule>,
+        patterns: Vec<(RegexSet, Vec<Rule>)>,
+    },
 }
 
 impl IgnoreRules {
@@ -265,9 +337,13 @@ impl IgnoreRules {
         }
 
         let escapes = Regex::new(r"\\\\|\\x[89a-f][0-9a-f]").map_err(|e| e.to_string())?;
+        let mut literals = GlobSetBuilder::new();
+        let mut literal_rules = Vec::new();
+        let mut patterns = Vec::new();
         let mut expressions = Vec::new();
         let mut rules = Vec::new();
-        for line in text.lines() {
+        let mut bytes = 0;
+        for (index, line) in text.lines().enumerate() {
             work.check()?;
             if line.starts_with('#') {
                 continue;
@@ -304,14 +380,36 @@ impl IgnoreRules {
                 .allow_unclosed_class(true)
                 .build()
                 .map_err(|e| e.to_string())?;
-            expressions.push(unicode_glob(&glob, &escapes)?);
-            rules.push(Rule { directory, negated });
+            let rule = Rule {
+                line: index,
+                directory,
+                negated,
+            };
+            // GlobSet indexes literals but can send other globs to one large regex.
+            if !pattern.contains(['?', '[', '*', '{']) {
+                literals.add(glob);
+                literal_rules.push(rule);
+                continue;
+            }
+            let expression = unicode_glob(&glob, &escapes)?;
+            // Bound each compiler input independently of the number of literal rules.
+            if bytes + expression.len() > 32 * 1024 && !rules.is_empty() {
+                patterns.push((compile_set(&expressions)?, std::mem::take(&mut rules)));
+                expressions.clear();
+                bytes = 0;
+            }
+            bytes += expression.len();
+            expressions.push(expression);
+            rules.push(rule);
         }
-        let set = RegexSetBuilder::new(expressions)
-            .dot_matches_new_line(true)
-            .build()
-            .map_err(|e| e.to_string())?;
-        Ok(Self::Unicode(set, rules))
+        if !rules.is_empty() {
+            patterns.push((compile_set(&expressions)?, rules));
+        }
+        Ok(Self::Mixed {
+            literals: literals.build().map_err(|e| e.to_string())?,
+            literal_rules,
+            patterns,
+        })
     }
 
     fn excluded(&self, path: &Path, is_dir: bool) -> Option<bool> {
@@ -320,19 +418,43 @@ impl IgnoreRules {
                 let decision = rules.matched_path_or_any_parents(path, is_dir);
                 (!decision.is_none()).then(|| decision.is_ignore())
             }
-            Self::Unicode(set, rules) => {
+            Self::Mixed {
+                literals,
+                literal_rules,
+                patterns,
+            } => {
                 for candidate in path.ancestors() {
                     let directory = candidate != path || is_dir;
-                    for i in set.matches(&display(candidate)).into_iter().rev() {
-                        if !rules[i].directory || directory {
-                            return Some(!rules[i].negated);
-                        }
+                    let literal = literals
+                        .matches(candidate)
+                        .into_iter()
+                        .rev()
+                        .map(|i| &literal_rules[i])
+                        .find(|rule| !rule.directory || directory);
+                    let name = display(candidate);
+                    let pattern = patterns.iter().rev().find_map(|(set, rules)| {
+                        set.matches(&name)
+                            .into_iter()
+                            .rev()
+                            .map(|i| &rules[i])
+                            .find(|rule| !rule.directory || directory)
+                    });
+                    // Resolve this path before considering its parent.
+                    if let Some(rule) = literal.into_iter().chain(pattern).max_by_key(|r| r.line) {
+                        return Some(!rule.negated);
                     }
                 }
                 None
             }
         }
     }
+}
+
+fn compile_set(expressions: &[String]) -> Result<RegexSet, String> {
+    RegexSetBuilder::new(expressions)
+        .dot_matches_new_line(true)
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 impl Walk<'_> {
@@ -721,7 +843,7 @@ pub fn discover(query: Query, work: &Work<'_>, config: &Config) -> Result<Page, 
         let info = &entry.metadata;
         if let Some((glob, query)) = &matcher {
             let filename = name(&entry.path);
-            if glob.is_match(filename)
+            if glob.is_match(filename)?
                 || query.fuzzy
                     && TextDiff::from_chars(&query.pattern, filename).ratio()
                         >= config.fuzzy_threshold
