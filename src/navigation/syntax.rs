@@ -127,6 +127,13 @@ fn declarator(mut node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
+fn prefixed_label(kind: &'static str, name: Option<String>) -> (&'static str, String) {
+    match name {
+        Some(name) => (kind, format!("{kind} {name}")),
+        None => ("anonymous", kind.into()),
+    }
+}
+
 fn definition<'a>(
     node: Node<'a>,
     parent: Option<Node<'a>>,
@@ -160,9 +167,12 @@ fn definition<'a>(
             "function",
             format!("{}()", field().or_else(|| child(&["word"]).and_then(name))?),
         ),
-        "function_definition" => ("function", format!("{}()", name(declarator(node)?)?)),
+        "function_definition" => match declarator(node).and_then(name) {
+            Some(name) => ("function", format!("{name}()")),
+            None => ("anonymous", "()".into()),
+        },
         "declaration" => ("prototype", format!("{}()", name(declarator(node)?)?)),
-        "type_definition" => ("typedef", format!("typedef {}", name(declarator(node)?)?)),
+        "type_definition" => prefixed_label("typedef", declarator(node).and_then(name)),
         "function_declaration" => {
             let keyword = match ext {
                 "go" => "func",
@@ -220,7 +230,7 @@ fn definition<'a>(
             ("interface", format!("interface {}", title()?))
         }
         "class_definition" | "class_declaration" | "class_statement" | "class" => {
-            ("class", format!("class {}", title()?))
+            prefixed_label("class", title())
         }
         "module" => ("module", format!("module {}", title()?)),
         "struct_item" | "struct_declaration" => ("struct", format!("struct {}", title()?)),
@@ -232,9 +242,9 @@ fn definition<'a>(
                 "enum_specifier" => "enum",
                 _ => "struct",
             };
-            (prefix, format!("{prefix} {}", title()?))
+            prefixed_label(prefix, title())
         }
-        "namespace_definition" => ("namespace", format!("namespace {}", title()?)),
+        "namespace_definition" => prefixed_label("namespace", title()),
         "annotation_type_declaration" => ("annotation_type", format!("@interface {}", title()?)),
         "interface_declaration" => ("interface", format!("interface {}", title()?)),
         "trait_declaration" => ("trait", format!("trait {}", title()?)),

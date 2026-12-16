@@ -1146,6 +1146,8 @@ def test_navigation_nesting_and_names(native_binary, tmp_path):
             assert status["outline_status"] == "ok"
             assert "typedef Count" in rows and "title()" in rows and "f()" in rows
             assert "callback" not in rows and "struct Foo" not in rows
+            status, _ = await invoke(p, "read_enclosing", **args, line=4)
+            assert status["enclosing_symbol"] == "f()" and status["span"] == "4-6"
             status, body = await invoke(
                 p, "read_enclosing", **args, line=2, context_lines=1
             )
@@ -1181,6 +1183,76 @@ def test_navigation_nesting_and_names(native_binary, tmp_path):
             assert status["enclosing_symbol"] == "fun area()"
             status, _ = await invoke(p, "read_enclosing", **args, line=4, depth=2)
             assert status["enclosing_symbol"] == "interface Shape"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "file,source,line,chain,outline",
+    [
+        (
+            "local.cpp",
+            "namespace {\n int local() {\n return 0;\n }\n}\n",
+            3,
+            [("local()", 2, 4), ("namespace", 1, 5)],
+            "2-4 function - local()\n",
+        ),
+        (
+            "default.ts",
+            "export default class {\n  go() {\n    return true;\n  }\n}\n",
+            3,
+            [("def go()", 2, 4), ("class", 1, 5)],
+            "2-4 method - def go()\n",
+        ),
+        (
+            "point.c",
+            "typedef struct {\n int x;\n} Point;\n",
+            2,
+            [("struct", 1, 3), ("typedef Point", 1, 3)],
+            "1-3 typedef - typedef Point\n",
+        ),
+        (
+            "callback.c",
+            "typedef void (*handler)(\n int x\n);\n",
+            2,
+            [("typedef", 1, 3)],
+            "",
+        ),
+        (
+            "factory.c",
+            "int (*choose(void))(int) {\n return 0;\n}\n",
+            2,
+            [("()", 1, 3)],
+            "",
+        ),
+    ],
+)
+def test_navigation_unnamed_definitions(
+    native_binary, tmp_path, file, source, line, chain, outline
+):
+    path = tmp_path / file
+    path.write_bytes(source.encode())
+    args = {"absolute_file_path": str(path)}
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            status, rows = await invoke(p, "get_overview", **args)
+            assert status["outline_status"] == "ok"
+            assert rows == outline
+            for depth, (label, first, last) in enumerate(chain, 1):
+                status, body = await invoke(
+                    p, "read_enclosing", **args, line=line, depth=depth
+                )
+                assert status.get("enclosing_symbol") == label
+                assert status["span"] == f"{first}-{last}"
+                assert body == "".join(source.splitlines(True)[first - 1 : last])
+                if depth == 1:
+                    semantic, text = await invoke(
+                        p, "read_content", **args, mode="semantic", offset=line
+                    )
+                    assert semantic["enclosing_symbol"] == label
+                    assert semantic["span"] == status["span"]
+                    assert text == body
 
     asyncio.run(run())
 
