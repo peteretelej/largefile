@@ -29,6 +29,10 @@ fn endings(text: &str) -> impl Iterator<Item = &str> {
 }
 
 // A folded LF consumes one or two bytes of the original decoded text.
+fn folded_len(text: &str) -> usize {
+    text.len() - text.matches("\r\n").count()
+}
+
 fn original_len(text: &str, folded_len: usize) -> usize {
     let mut len = folded_len;
     for (at, _) in text.match_indices("\r\n") {
@@ -55,13 +59,18 @@ fn locate(text: &str, needle: &str, index: usize, work: &Work<'_>) -> Result<usi
         let limit = boundary((end + needle.len()).min(text.len()));
         if let Some(pos) = text[start..limit].find(needle) {
             let at = start + pos;
+            start = boundary(at + 1);
+            if (needle.ends_with('\r') && text[at + needle.len()..].starts_with('\n'))
+                || (needle.starts_with('\n') && text[..at].ends_with('\r'))
+            {
+                continue;
+            }
             if let Some(first) = found {
                 return Err(format!(
-                    "Change {index} matches at UTF-8 offsets {first} and {at} in the LF view. Include more context"
+                    "Change {index} matches at UTF-8 offsets {first} and {at}. Include more context"
                 ));
             }
             found = Some(at);
-            start = boundary(at + 1);
         } else {
             start = end;
         }
@@ -85,9 +94,14 @@ fn locate_changes(text: &str, changes: Vec<Change>, work: &Work<'_>) -> Result<V
     let view = fold(text);
     let mut matches = Vec::new();
     for (i, change) in changes.into_iter().enumerate() {
-        let needle = fold(&change.search);
-        let at = locate(&view, &needle, i + 1, work)?;
-        matches.push((at, needle.len(), change.replace));
+        let needle = &change.search;
+        let (at, len) = if needle.contains('\r') {
+            let start = locate(text, needle, i + 1, work)?;
+            (folded_len(&text[..start]), folded_len(needle))
+        } else {
+            (locate(&view, needle, i + 1, work)?, needle.len())
+        };
+        matches.push((at, len, change.replace));
     }
     matches.sort_unstable_by_key(|m| m.0);
     let mut spans = Vec::new();
@@ -110,7 +124,7 @@ fn locate_changes(text: &str, changes: Vec<Change>, work: &Work<'_>) -> Result<V
         for (i, part) in fold(&replacement).split('\n').enumerate() {
             if i > 0 {
                 eol = old.next().unwrap_or(eol);
-                adapted.push_str(eol);
+                append(&mut adapted, eol)?;
             }
             adapted.push_str(part);
         }
@@ -152,16 +166,25 @@ fn diff(text: &str, spans: &[Span], work: &Work<'_>) -> Result<String, String> {
     Ok(out)
 }
 
-fn replace(text: &str, spans: &[Span]) -> String {
+// Folding separately is equivalent to folding the result unless a join creates a CRLF.
+fn append(out: &mut String, part: &str) -> Result<(), String> {
+    if out.ends_with('\r') && part.starts_with('\n') {
+        return Err("Edit would merge two line endings. Include more context".into());
+    }
+    out.push_str(part);
+    Ok(())
+}
+
+fn replace(text: &str, spans: &[Span]) -> Result<String, String> {
     let mut result = String::new();
     let mut start = 0;
     for span in spans {
-        result.push_str(&text[start..span.range.start]);
-        result.push_str(&span.replacement);
+        append(&mut result, &text[start..span.range.start])?;
+        append(&mut result, &span.replacement)?;
         start = span.range.end;
     }
-    result.push_str(&text[start..]);
-    result
+    append(&mut result, &text[start..])?;
+    Ok(result)
 }
 
 const SHIFT_ERROR: &str = "Cannot preserve UTF-7 shift boundaries. Match the whole shifted run";
@@ -270,8 +293,8 @@ pub fn apply(
         Ok(true)
     })?;
     let spans = locate_changes(&text, changes, work)?;
+    let changed = replace(&text, &spans)?;
     let preview = diff(&text, &spans, work)?;
-    let changed = replace(&text, &spans);
     work.check()?;
     let mut out = source.sample[..codec.bom()].to_vec();
     match codec {

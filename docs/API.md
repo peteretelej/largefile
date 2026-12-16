@@ -61,9 +61,13 @@ Groups identify the input root by number and show a relative path. Locations use
 
 `total_matches=7 shown=4` indicates seven matching lines in a complete scan with four rows shown. `observed_matches=4` with incomplete coverage cannot establish a total. A timeout can restart the current file. Verified cursors check the file and query, but the directory tree remains live. Do not add resumed counts to previously reported totals.
 
+If a file changes during verification, `issue=changed` indicates incomplete coverage. If a line exceeds the regex limit, `evidence=provisional` marks observations from completed lines of the interrupted file. `checked_lines` gives their range or `none`. The file contributes to `observed_matches` but stays out of `files_searched`. Use a literal search or read from `restart_line` to inspect the unchecked portion.
+
 ## Directory selection
 
 `search`, `list_directory` and `find_files` exclude hidden entries by default. Set `include_hidden=true` to include them. Nested `.gitignore` and `.ignore` rules apply by default. Set `respect_gitignore=false` to disable these rules explicitly. Static directory exclusions remain independent. Narrow the walk if an ignore file exceeds 1 MiB. Directory walks do not follow symbolic links.
+
+In filename globs and ignore rules, `?` matches one Unicode character. In `find_files` patterns and `search` filename filters, braces and unmatched opening brackets are literal.
 
 ### list_directory
 
@@ -75,7 +79,9 @@ Require `absolute_dir_path` and a filename glob `pattern` (1 to 8,192 characters
 
 ## edit_content
 
-Require `absolute_file_path` and a nonempty `changes` array of objects with `search` and `replace` strings. Every nonempty search must occur exactly once in the original file. No overlaps or cascading changes. Use an empty replacement for deletion. LF in a replacement adapts to local endings. Unsupported conversions, ambiguous matches and stale preconditions fail the batch.
+Require `absolute_file_path` and a nonempty `changes` array of objects with `search` and `replace` strings. Every nonempty search must occur exactly once in the original file. No overlaps or cascading changes. Use an empty replacement for deletion. Identical search and replacement strings, unchanged output, unsupported conversions, ambiguous matches and stale preconditions fail the batch.
+
+Use LF to match the normalized read view. A search containing CR must match the original line endings exactly. LF in a replacement adapts to local endings. If joining fragments would merge two line breaks, the edit fails. Include more surrounding text in the change and preview again.
 
 Set `preview=true` for a dry run. Compare the diff and use the original `content_hash` as `expected_hash` (64 lowercase hex characters) on apply. `proposed_hash` describes the prospective bytes. Omitting preview applies immediately. A commit returns `committed=true`, `backup_id` and the new raw hash, even if the diff is clipped.
 

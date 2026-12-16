@@ -7,7 +7,7 @@ use std::{
 
 use globset::GlobBuilder;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use regex::{Regex, RegexBuilder};
+use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 use serde::Deserialize;
 use similar::TextDiff;
 
@@ -17,19 +17,64 @@ pub fn glob(pattern: &str) -> Result<Regex, String> {
     if pattern.is_empty() || pattern.chars().count() > 8192 {
         return Err("Supply a filename glob of 1 to 8192 characters".into());
     }
-    let glob = GlobBuilder::new(pattern)
+    // fnmatch treats braces, backslashes and unclosed classes as literals.
+    // A class may start with a literal ']' after the optional negation.
+    let tokens = Regex::new(r"(?s)\[(?:!.|[^!])[^\]]*\]|\*+|\?").map_err(|e| e.to_string())?;
+    let mut expression = String::from("^");
+    let mut start = 0;
+    for token in tokens.find_iter(pattern) {
+        expression.push_str(&regex::escape(&pattern[start..token.start()]));
+        start = token.end();
+        let part = token.as_str();
+        match part.as_bytes()[0] {
+            b'*' => expression.push_str(".*"),
+            b'?' => expression.push('.'),
+            _ => expression.push_str(&filename_class(&part[1..part.len() - 1])),
+        }
+    }
+    expression.push_str(&regex::escape(&pattern[start..]));
+    expression.push('$');
+    RegexBuilder::new(&expression)
         .case_insensitive(cfg!(windows))
-        .backslash_escape(false)
+        .dot_matches_new_line(true)
         .build()
-        .map_err(|e| format!("Invalid filename glob. {e}"))?;
+        .map_err(|e| format!("Invalid filename glob. {e}"))
+}
 
+fn filename_class(class: &str) -> String {
+    let negated = class.starts_with('!');
+    let mut chars = class.strip_prefix('!').unwrap_or(class).chars();
+    let mut ranges = String::new();
+    while let Some(first) = chars.next() {
+        if let Some(rest) = chars.as_str().strip_prefix('-')
+            && let Some(last) = rest.chars().next()
+        {
+            chars.nth(1);
+            if first <= last {
+                ranges.push_str(&regex::escape(&first.to_string()));
+                ranges.push('-');
+                ranges.push_str(&regex::escape(&last.to_string()));
+            }
+        } else {
+            ranges.push_str(&regex::escape(&first.to_string()));
+        }
+    }
+    // fnmatch drops reversed ranges. A class can therefore be empty.
+    match (negated, ranges.is_empty()) {
+        (true, true) => ".".to_owned(),
+        (false, true) => r"[^\s\S]".to_owned(),
+        (true, false) => format!("[^{ranges}]"),
+        (false, false) => format!("[{ranges}]"),
+    }
+}
+
+fn unicode_glob(glob: &globset::Glob, escapes: &Regex) -> Result<String, String> {
     // Globset emits a byte regex. Restore its escaped UTF-8 literals before
     // enabling Unicode wildcards and classes. Keep literal backslashes paired.
     let expression = glob
         .regex()
         .strip_prefix("(?-u)")
         .ok_or("Unsupported glob encoding")?;
-    let escapes = Regex::new(r"\\\\|\\x[89a-f][0-9a-f]").map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     let mut start = 0;
     for escape in escapes.find_iter(expression) {
@@ -40,11 +85,7 @@ pub fn glob(pattern: &str) -> Result<Regex, String> {
         }
     }
     bytes.extend_from_slice(&expression.as_bytes()[start..]);
-    let unicode = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-    RegexBuilder::new(&unicode)
-        .dot_matches_new_line(true)
-        .build()
-        .map_err(|e| format!("Invalid filename glob. {e}"))
+    String::from_utf8(bytes).map_err(|e| e.to_string())
 }
 
 pub fn validate(path: &Path) -> Result<(), String> {
@@ -199,7 +240,100 @@ pub struct Walk<'a> {
     pub max_depth: usize,
 }
 
-type Rules = Vec<(PathBuf, Gitignore)>;
+type Rules = Vec<(PathBuf, IgnoreRules)>;
+
+struct Rule {
+    directory: bool,
+    negated: bool,
+}
+
+enum IgnoreRules {
+    Simple(Gitignore),
+    Unicode(RegexSet, Vec<Rule>),
+}
+
+impl IgnoreRules {
+    fn compile(text: &str, work: &Work<'_>) -> Result<Self, String> {
+        // Gitignore matches bytes. Only '?' and classes need character boundaries.
+        if !text.contains(['?', '[']) {
+            let mut builder = GitignoreBuilder::new(".");
+            for line in text.lines() {
+                work.check()?;
+                builder.add_line(None, line).map_err(|e| e.to_string())?;
+            }
+            return builder.build().map(Self::Simple).map_err(|e| e.to_string());
+        }
+
+        let escapes = Regex::new(r"\\\\|\\x[89a-f][0-9a-f]").map_err(|e| e.to_string())?;
+        let mut expressions = Vec::new();
+        let mut rules = Vec::new();
+        for line in text.lines() {
+            work.check()?;
+            if line.starts_with('#') {
+                continue;
+            }
+            let trimmed = line.trim_end_matches(' ');
+            let escaped = trimmed.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
+            let line = if escaped && trimmed.len() < line.len() {
+                &line[..trimmed.len() + 1]
+            } else {
+                trimmed
+            };
+            let negated = line.starts_with('!');
+            let line = line.strip_prefix('!').unwrap_or(line);
+            let anchored = line.starts_with('/');
+            let line = line.strip_prefix('/').unwrap_or(line);
+            if line.is_empty() {
+                continue;
+            }
+            let directory = line.ends_with('/');
+            let pattern = line
+                .strip_suffix('/')
+                .map_or(line, |p| p.strip_suffix('\\').unwrap_or(p));
+            let mut glob = if !anchored && !pattern.contains('/') && pattern != "**" {
+                format!("**/{pattern}")
+            } else {
+                pattern.to_owned()
+            };
+            if glob.ends_with("/**") {
+                glob.push_str("/*");
+            }
+            let glob = GlobBuilder::new(&glob)
+                .literal_separator(true)
+                .backslash_escape(true)
+                .allow_unclosed_class(true)
+                .build()
+                .map_err(|e| e.to_string())?;
+            expressions.push(unicode_glob(&glob, &escapes)?);
+            rules.push(Rule { directory, negated });
+        }
+        let set = RegexSetBuilder::new(expressions)
+            .dot_matches_new_line(true)
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self::Unicode(set, rules))
+    }
+
+    fn excluded(&self, path: &Path, is_dir: bool) -> Option<bool> {
+        match self {
+            Self::Simple(rules) => {
+                let decision = rules.matched_path_or_any_parents(path, is_dir);
+                (!decision.is_none()).then(|| decision.is_ignore())
+            }
+            Self::Unicode(set, rules) => {
+                for candidate in path.ancestors() {
+                    let directory = candidate != path || is_dir;
+                    for i in set.matches(&display(candidate)).into_iter().rev() {
+                        if !rules[i].directory || directory {
+                            return Some(!rules[i].negated);
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+}
 
 impl Walk<'_> {
     fn rules(&self, dir: &Path, chain: &mut Rules, report: &mut Report) -> Result<(), String> {
@@ -241,19 +375,9 @@ impl Walk<'_> {
                 );
             }
             let text = String::from_utf8_lossy(&bytes);
-            let mut builder = GitignoreBuilder::new(".");
-            for line in text.trim_start_matches('\u{feff}').lines() {
-                self.work.check()?;
-                builder
-                    .add_line(None, line)
-                    .map_err(|e| format!("Invalid ignore rule in {}. {e}", label(&path)))?;
-            }
-            chain.push((
-                dir.to_owned(),
-                builder
-                    .build()
-                    .map_err(|e| format!("Invalid ignore rules. {e}"))?,
-            ));
+            let rules = IgnoreRules::compile(text.trim_start_matches('\u{feff}'), self.work)
+                .map_err(|e| format!("Invalid ignore rule in {}. {e}", label(&path)))?;
+            chain.push((dir.to_owned(), rules));
         }
         Ok(())
     }
@@ -266,11 +390,10 @@ impl Walk<'_> {
             return true;
         }
         for (dir, rules) in chain.iter().rev() {
-            if let Ok(rel) = path.strip_prefix(dir) {
-                let decision = rules.matched_path_or_any_parents(rel, is_dir);
-                if !decision.is_none() {
-                    return decision.is_ignore();
-                }
+            if let Ok(rel) = path.strip_prefix(dir)
+                && let Some(excluded) = rules.excluded(rel, is_dir)
+            {
+                return excluded;
             }
         }
         false

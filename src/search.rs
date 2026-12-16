@@ -105,7 +105,7 @@ struct Row {
     group: String,
     location: String,
     detail: String,
-    cursor: Cursor,
+    cursor: Option<Cursor>,
 }
 
 #[derive(Default)]
@@ -113,6 +113,7 @@ pub struct Page {
     status: String,
     rows: Vec<Row>,
     next: Option<Cursor>,
+    clipped: bool,
     observed: u64,
     files: usize,
     stop: Option<String>,
@@ -128,27 +129,29 @@ impl Page {
         &mut self,
         group: String,
         cursor: Cursor,
-        identity: String,
+        identity: Option<&str>,
         matches: Matches,
         count_only: bool,
         slots: usize,
     ) -> Result<(), String> {
-        let key = &cursor.0;
+        let verified = |line| identity.map(|id| Cursor::verified(&cursor.0, line, id));
         if cursor.1 != 0
-            && (cursor.2 != Cursor::verified(key, cursor.1, &identity).2
+            && (verified(cursor.1).is_none_or(|c| c.2 != cursor.2)
                 || matches.selected == 0
                 || !count_only && matches.hits.first().is_none_or(|h| h.line != cursor.1))
         {
             return Err(STALE.into());
         }
-        self.files += 1;
+        self.files += usize::from(identity.is_some());
         self.observed += matches.selected;
         if let Some(line) = matches
             .omitted
             .or((count_only && matches.selected > 0 && slots == 0).then_some(1))
         {
-            self.next
-                .get_or_insert_with(|| Cursor::verified(key, line, &identity));
+            self.clipped = true;
+            if self.next.is_none() {
+                self.next = verified(line);
+            }
         }
         if count_only && matches.selected > 0 && slots > 0 {
             let text = format!("{group} matches={}", matches.selected);
@@ -157,7 +160,7 @@ impl Page {
                 group: String::new(),
                 detail: text.clone(),
                 location: text,
-                cursor: Cursor::verified(key, 1, &identity),
+                cursor: verified(1),
             });
         } else {
             for hit in matches.hits {
@@ -166,7 +169,7 @@ impl Page {
                     group: group.clone(),
                     location: hit.location,
                     detail: hit.detail,
-                    cursor: Cursor::verified(key, hit.line, &identity),
+                    cursor: verified(hit.line),
                 });
             }
         }
@@ -178,7 +181,7 @@ impl Page {
         let pending = self
             .rows
             .get(n)
-            .map(|row| &row.cursor)
+            .and_then(|row| row.cursor.as_ref())
             .or(self.next.as_ref());
         if compact {
             text.push_str(" snippets=omitted follow_up=read_content");
@@ -193,7 +196,7 @@ impl Page {
                 " delivery={delivery} continuation={}",
                 cursor.token()
             ));
-        } else if compact {
+        } else if compact || self.clipped || n < self.rows.len() {
             text.push_str(" delivery=clipped");
         } else {
             text.push_str(" delivery=complete");
@@ -316,6 +319,11 @@ struct Matches {
     bytes: usize,
 }
 
+enum Coverage {
+    Complete(String),
+    LineLimit(u64),
+}
+
 impl Matches {
     fn record(&mut self, m: &Matcher<'_>, line: u64, current: Line, limit: usize, budget: usize) {
         let q = m.query;
@@ -372,18 +380,21 @@ impl Matcher<'_> {
         start: u64,
         limit: usize,
         budget: usize,
-    ) -> Result<(Matches, String), String> {
+    ) -> Result<(Matches, Coverage), String> {
         let mut source = Source::discovered(&entry.path)?;
         for codec in source.codecs()? {
             let mut matches = Matches::default();
             let mut lines = Lines::default();
             let mut current = Line::default();
+            let mut checked = 0;
+            let mut interrupted = false;
             let mut feed = |line, piece: &str, end| {
                 if line < start.saturating_sub(self.context as u64) {
                     return Ok(());
                 }
                 current.feed(self, piece, end)?;
                 if end {
+                    checked = line;
                     let finished = std::mem::take(&mut current);
                     if line >= start || finished.hit.is_some() == self.query.invert {
                         matches.record(self, line, finished, limit, budget);
@@ -392,23 +403,34 @@ impl Matcher<'_> {
                 Ok(())
             };
             let scan = source.stream(self.work, codec, 0, |text| {
-                lines.feed(text, &mut feed)?;
-                Ok(true)
+                match lines.feed(text, &mut feed) {
+                    Err(e) if e == TOO_LONG => {
+                        interrupted = true;
+                        Ok(false)
+                    }
+                    other => other.map(|_| true),
+                }
             });
             let scan = match scan {
                 Err(e) if e == INVALID => continue,
                 other => other?,
             };
-            if let Some(last) = lines.final_line() {
+            if !interrupted && let Some(last) = lines.final_line() {
                 feed(last, "", true)?;
             }
-            self.work.check()?;
+            if source.fingerprint(self.work, 0, scan.until)? != scan {
+                return Err(file::CHANGED.into());
+            }
             source.verify(false)?;
+            self.work.check()?;
+            if interrupted {
+                return Ok((matches, Coverage::LineLimit(checked + 1)));
+            }
             let mut identity = Sha256::new().chain_update(scan.hash);
             for n in source.id {
                 identity.update(n.to_le_bytes());
             }
-            return Ok((matches, digest(identity)));
+            return Ok((matches, Coverage::Complete(digest(identity))));
         }
         Err(INVALID.into())
     }
@@ -540,16 +562,15 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
                 slots,
                 config.output_bytes.saturating_sub(page.bytes),
             );
-            let (matches, identity) = match scan {
+            let (matches, coverage) = match scan {
                 Ok(data) => data,
-                Err(reason) if work.check().is_err() || reason == TOO_LONG => {
-                    let why = if reason == TOO_LONG {
-                        TOO_LONG
-                    } else {
-                        "timeout"
-                    };
-                    page.stop = Some(format!("{} restart_line={}", stop(why), cursor.1.max(1)));
-                    if page.next.is_none() && why == "timeout" {
+                Err(reason) if reason != file::CHANGED && work.check().is_err() => {
+                    page.stop = Some(format!(
+                        "{} restart_line={}",
+                        stop("timeout"),
+                        cursor.1.max(1)
+                    ));
+                    if page.next.is_none() {
                         page.next = Some(cursor);
                     }
                     return Ok(false);
@@ -564,6 +585,9 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
                     } else if reason == file::MISSING {
                         report.absent += 1;
                         report.issue(&entry.path, "absent");
+                    } else if reason == file::CHANGED {
+                        report.skipped += 1;
+                        report.issue(&entry.path, "changed");
                     } else {
                         report.skipped += 1;
                         report.issue(&entry.path, "unreadable");
@@ -571,9 +595,31 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
                     return Ok(true);
                 }
             };
+            let identity = match coverage {
+                Coverage::Complete(id) => Some(id),
+                Coverage::LineLimit(line) => {
+                    let checked = if line == 1 {
+                        "none".to_owned()
+                    } else {
+                        format!("1-{}", line - 1)
+                    };
+                    page.stop = Some(format!(
+                        "{} evidence=provisional checked_lines={checked} restart_line={line}",
+                        stop(TOO_LONG)
+                    ));
+                    None
+                }
+            };
             let group = format!("[{root}] {:?}", walk::display(&entry.relative));
-            page.append(group, cursor, identity, matches, q.count_only, slots)?;
-            Ok(true)
+            page.append(
+                group,
+                cursor,
+                identity.as_deref(),
+                matches,
+                q.count_only,
+                slots,
+            )?;
+            Ok(page.stop.is_none())
         });
         if let Err(e) = result {
             if work.check().is_ok() || e == STALE {
@@ -627,6 +673,110 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn mixed_scan_with_restored_timestamp_cannot_prove_absence_or_resume() {
+        use std::{
+            cell::Cell,
+            io::{Seek, SeekFrom, Write},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let mut config = Config::from_env();
+        config.ignored_dirs.clear();
+        let early = file::BLOCK / 2;
+        let late = file::BLOCK * 12;
+        for resume in [false, true] {
+            let mut bytes = vec![b'x'; file::BLOCK * 16];
+            let mut args = json!({"paths":[path],"pattern":"FOUND","mode":"literal",
+                "case_sensitive":true,"respect_gitignore":false,"locations_only":true,
+                "max_results":1});
+            if resume {
+                // The mixed stream would exactly match the original cursor's digest.
+                bytes[..12].copy_from_slice(b"FOUND\nFOUND\n");
+                fs::write(&path, &bytes).unwrap();
+                let page = run(
+                    serde_json::from_value(args.clone()).unwrap(),
+                    &Work::for_test(&|| false),
+                    &config,
+                )
+                .unwrap();
+                args["continuation"] = json!(page.next.unwrap().token());
+            }
+            bytes[late..late + 5].copy_from_slice(b"FOUND");
+            fs::write(&path, &bytes).unwrap();
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
+            let checks = Cell::new(0);
+            let move_hit = || {
+                checks.set(checks.get() + 1);
+                // Two setup checks, then one per block in this literal file scan.
+                if checks.get() == 8 {
+                    let mut writer = fs::File::options().write(true).open(&path).unwrap();
+                    writer.seek(SeekFrom::Start(early as u64)).unwrap();
+                    writer.write_all(b"FOUND").unwrap();
+                    writer.seek(SeekFrom::Start(late as u64)).unwrap();
+                    writer.write_all(b"xxxxx").unwrap();
+                    writer.set_modified(modified).unwrap();
+                }
+                false
+            };
+            let result = run(
+                serde_json::from_value(args).unwrap(),
+                &Work::for_test(&move_hit),
+                &config,
+            );
+            let metadata = fs::metadata(&path).unwrap();
+            assert_eq!(metadata.modified().unwrap(), modified);
+            assert_eq!(metadata.len(), bytes.len() as u64);
+            assert_eq!(&fs::read(&path).unwrap()[early..early + 5], b"FOUND");
+            if resume {
+                assert_eq!(result.err().as_deref(), Some(STALE));
+            } else {
+                let page = result.unwrap();
+                assert!(page.status.contains("scope=incomplete"));
+                assert!(page.status.contains("issue=changed"));
+                assert!(!page.status.contains("total_matches"));
+                assert!(page.next.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn regex_line_limit_preserves_only_provisional_observations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let mut config = Config::from_env();
+        config.ignored_dirs.clear();
+        config.output_bytes = 8000;
+        config.snippet_chars = 500;
+        let work = Work::for_test(&|| false);
+        let mut args = json!({"paths":[path],"pattern":"alpha","mode":"regex",
+            "max_results":1,"respect_gitignore":false});
+        let search = |args| run(serde_json::from_value(args).unwrap(), &work, &config);
+        fs::write(&path, "alpha\nalpha\n").unwrap();
+        let token = search(args.clone()).unwrap().next.unwrap().token();
+        fs::write(
+            &path,
+            format!("alpha\nalpha\n{}alpha\nalpha", "x".repeat(LINE_LIMIT)),
+        )
+        .unwrap();
+        let page = search(args.clone()).unwrap();
+        let text = page.render(1, false);
+        assert!(text.contains("scope=incomplete observed_matches=2 files_searched=0"));
+        assert!(text.contains("reason=regex_line_limit"));
+        assert!(text.contains("evidence=provisional checked_lines=1-2 restart_line=3"));
+        assert!(text.contains("1:1 alpha") && text.contains("delivery=clipped"));
+        assert!(
+            !text.contains("continuation=") && !page.render(0, false).contains("continuation=")
+        );
+        args["continuation"] = json!(token);
+        assert_eq!(search(args.clone()).err().as_deref(), Some(STALE));
+        args.as_object_mut().unwrap().remove("continuation");
+        args["count_only"] = json!(true);
+        let count = search(args).unwrap().render(1, false);
+        assert!(count.contains("delivery=complete") && count.ends_with(" matches=2"));
+    }
 
     #[test]
     fn line_identity_survives_display_and_file_limits() {

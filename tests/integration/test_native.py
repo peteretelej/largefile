@@ -1,6 +1,7 @@
 """Exercise the native binary through its public stdio connection."""
 
 import asyncio
+import fnmatch
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
+from pathspec import GitIgnoreSpec
 
 ROOT = Path(__file__).resolve().parents[2]
 PATTERN = "max_dir_search_files|LARGEFILE_MAX_DIR_SEARCH_FILES"
@@ -573,6 +575,111 @@ def test_edit_exact_batch(native_binary, tmp_path):
     asyncio.run(run())
 
 
+def test_edit_no_op_preserves_only_backup(native_binary, tmp_path):
+    path = tmp_path / "file"
+    path.write_bytes(b"old\r\nend")
+    args = {"absolute_file_path": str(path)}
+    backups = tmp_path / "backups"
+
+    async def run():
+        async with server(native_binary, tmp_path, LARGEFILE_MAX_BACKUPS="1") as p:
+            result, _ = await invoke(
+                p, "edit_content", **args, changes=[{"search": "old", "replace": "new"}]
+            )
+            saved = result["backup_id"]
+            same = {"search": "new", "replace": "new"}
+            for changes, reason in [
+                ([same], "identical"),
+                ([{"search": "end", "replace": "more"}, same], "identical"),
+                ([{"search": "new\r\n", "replace": "new\n"}], "unchanged"),
+                (
+                    [
+                        {"search": "ne", "replace": "n"},
+                        {"search": "w", "replace": "ew"},
+                    ],
+                    "unchanged",
+                ),
+            ]:
+                for preview in (True, False):
+                    error = await rejected(
+                        p, "edit_content", **args, changes=changes, preview=preview
+                    )
+                    assert "committed=false" in error and reason in error
+                    assert path.read_bytes() == b"new\r\nend"
+                    assert list(backups.iterdir()) == [backups / saved]
+            await invoke(p, "revert_edit", **args, backup_id=saved)
+            assert path.read_bytes() == b"old\r\nend"
+
+    asyncio.run(run())
+
+
+def test_edit_rejects_merged_line_endings(native_binary, tmp_path):
+    path = tmp_path / "file"
+    args = {"absolute_file_path": str(path)}
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            for original, changes in [
+                (b"a\rX\nb", [{"search": "X", "replace": ""}]),
+                (b"a\rX\nb\r\n", [{"search": "X", "replace": "\nY"}]),
+                (b"a\rX\nb", [{"search": "a\nX\nb", "replace": "a\n\nb"}]),
+                (
+                    b"a\rXY\nb",
+                    [
+                        {"search": "Y\nb", "replace": "\nb"},
+                        {"search": "a\nX", "replace": "a\n"},
+                    ],
+                ),
+            ]:
+                path.write_bytes(original)
+                for preview in (True, False):
+                    error = await rejected(
+                        p, "edit_content", **args, changes=changes, preview=preview
+                    )
+                    assert "committed=false" in error and "more context" in error
+                    assert path.read_bytes() == original
+                    assert not (tmp_path / "backups").exists()
+
+    asyncio.run(run())
+
+
+def test_edit_explicit_line_endings(native_binary, tmp_path):
+    path = tmp_path / "file"
+    original = b"mark start\r\none\ntwo"
+    path.write_bytes(original)
+    args = {"absolute_file_path": str(path)}
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            for search in ["one\rtwo", "one\r\ntwo", "start\r"]:
+                changes = [
+                    {"search": "mark", "replace": "begin"},
+                    {"search": search, "replace": "new"},
+                ]
+                for preview in (True, False):
+                    error = await rejected(
+                        p, "edit_content", **args, changes=changes, preview=preview
+                    )
+                    assert "Change 2 has no exact match" in error
+                    assert path.read_bytes() == original
+                    assert not (tmp_path / "backups").exists()
+            path.write_bytes(b"prefix\r\none\ntwo|one\rtwo|one\r\ntwo")
+            changes = [
+                {"search": "one\r\ntwo", "replace": "A\nB"},
+                {"search": "prefix\n", "replace": "start\n"},
+                {"search": "one\rtwo", "replace": "C\nD"},
+            ]
+            expected = b"start\r\none\ntwo|C\rD|A\r\nB"
+            preview, _ = await invoke(
+                p, "edit_content", **args, changes=changes, preview=True
+            )
+            assert preview["proposed_hash"] == hashlib.sha256(expected).hexdigest()
+            await invoke(p, "edit_content", **args, changes=changes)
+            assert path.read_bytes() == expected
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("encoding", "signature"),
     [
@@ -1012,6 +1119,16 @@ def test_search_streaming_and_stale_cursor(native_binary, tmp_path):
             )
             assert partial["scope"] == "incomplete" and "total_matches" not in partial
             assert partial["reason"] == "regex_line_limit"
+            assert partial["checked_lines"] == "none" and partial["restart_line"] == "1"
+            path.write_bytes(b"alpha\n" + b"x" * 300_000)
+            partial, hits = await invoke(
+                p, "search", **(args | {"mode": "regex", "pattern": "alpha"})
+            )
+            assert partial["scope"] == "incomplete" and "total_matches" not in partial
+            assert partial["evidence"] == "provisional"
+            assert partial["checked_lines"] == "1-1" and partial["restart_line"] == "2"
+            assert partial["observed_matches"] == "1" and "1:1 alpha" in hits
+            assert "continuation" not in partial
 
     asyncio.run(run())
 
@@ -1079,6 +1196,97 @@ def test_search_scope_and_discovery(native_binary, tmp_path):
             )
             assert status["binary"] == status["absent"] == status["excluded"] == "1"
             assert status["scope"] == "incomplete"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_unicode_ignore_rules_across_tools(native_binary, tmp_path, inherited):
+    root = tmp_path / "project"
+    root.mkdir()
+    base = tmp_path if inherited else root
+    anchor = "/project/" if inherited else ""
+    rules = [f"{anchor}?.txt", "!ø.txt", "[é].log", r"\#?.log", "?.cache/"]
+    (base / ".gitignore").write_text("\n".join(rules), encoding="utf-8")
+    names = ["é.txt", "a.txt", "bc.txt", "ø.txt", "é.log", "#文.log", "z.cache"]
+    for name in names:
+        (root / name).write_bytes(b"hit\n")
+    hidden = root / "文.cache"
+    hidden.mkdir()
+    (hidden / "nested").write_bytes(b"hit\n")
+    spec = GitIgnoreSpec.from_lines(rules)
+    expected = {
+        name
+        for name in names
+        if not spec.match_file((root / name).relative_to(base).as_posix())
+    }
+    assert expected == {"bc.txt", "ø.txt", "z.cache"}
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            directory = {"absolute_dir_path": str(root), "respect_gitignore": True}
+            listing = await invoke(p, "list_directory", **directory, max_depth=2)
+            found = await invoke(p, "find_files", **directory, pattern="*")
+            matches = await invoke(
+                p,
+                "search",
+                paths=[str(root)],
+                pattern="hit",
+                mode="literal",
+                respect_gitignore=True,
+            )
+            for status, body in (listing, found, matches):
+                assert status["scope"] == "complete"
+                assert "文.cache" not in body and "nested" not in body
+                assert {name for name in names if name in body} == expected
+            assert matches[0]["files_searched"] == str(len(expected))
+
+    asyncio.run(run())
+
+
+def test_filename_punctuation_matches_fnmatch(native_binary, tmp_path):
+    names = [
+        "v{1,2}.txt",
+        "v{q}.txt",
+        "vq.txt",
+        "v1.txt",
+        "v2.txt",
+        "v[.txt",
+        "v}.txt",
+        "v^.txt",
+        "vé.txt",
+    ]
+    for name in names:
+        (tmp_path / name).write_bytes(b"hit\n")
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            for pattern in [
+                "v{1,2}.txt",
+                "v{q}.txt",
+                "v[.txt",
+                "v[[]*.txt",
+                "v[{}].txt",
+                "v[^1].txt",
+                "v[!1-2].txt",
+                "V[É].txt",
+            ]:
+                expected = set(fnmatch.filter(names, pattern))
+                found = await invoke(
+                    p, "find_files", absolute_dir_path=str(tmp_path), pattern=pattern
+                )
+                matches = await invoke(
+                    p,
+                    "search",
+                    paths=[str(tmp_path)],
+                    pattern="hit",
+                    mode="literal",
+                    include_pattern=pattern,
+                )
+                for status, body in (found, matches):
+                    assert status["scope"] == "complete"
+                    assert status["total_matches"] == str(len(expected))
+                    assert {name for name in names if name in body} == expected
 
     asyncio.run(run())
 

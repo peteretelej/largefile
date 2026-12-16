@@ -451,6 +451,11 @@ def seal(commit: str) -> str:
         shutil.copyfile(name, BUNDLE / name)
     hashes = members(list(BUNDLE.iterdir()))
     require(set(hashes) == expected(), "Incomplete inventory")
+    for report in reports:
+        require(
+            report["smoke"][CRATE] == hashes[CRATE],
+            f"Cargo receipt mismatch: {report['target']}",
+        )
     check_advisories()
     report = {
         "repository": REPO,

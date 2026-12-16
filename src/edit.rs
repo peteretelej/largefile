@@ -111,11 +111,16 @@ pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, S
     work.check()?;
     let path = file::absolute(match &query {
         Query::Edit(e) => {
-            if e.changes
-                .iter()
-                .any(|c| c.search.is_empty() || c.replace.contains('\0'))
-            {
-                return Err("Use nonempty searches and replacements without NUL bytes".into());
+            for (i, change) in e.changes.iter().enumerate() {
+                if change.search.is_empty() || change.replace.contains('\0') {
+                    return Err("Use nonempty searches and replacements without NUL bytes".into());
+                }
+                if change.search == change.replace {
+                    return Err(format!(
+                        "Change {} has identical search and replacement",
+                        i + 1
+                    ));
+                }
             }
             &e.absolute_file_path
         }
@@ -141,6 +146,7 @@ pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, S
             .ok_or("Set LARGEFILE_BACKUP_DIR")?;
         Some(Store::inspect(dir, &path, &target, work)?)
     };
+    let editing = matches!(&query, Query::Edit(_));
     let (before, bytes, diff) = match query {
         Query::Edit(e) => {
             let result = text::apply(&mut source, e.changes, work)?;
@@ -162,6 +168,9 @@ pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, S
         }
     };
     let after = digest(&bytes);
+    if editing && after == before {
+        return Err("Edit would leave the file unchanged".into());
+    }
     let id = match &store {
         Some(s) => s.next(&before)?,
         None => String::new(),

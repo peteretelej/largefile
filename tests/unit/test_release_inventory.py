@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sys
+import zipfile
 
 import pytest
 
@@ -148,6 +149,59 @@ def test_missing_matrix_and_mismatched_receipt(tmp_path, monkeypatch):
         (folder / "receipt.json").write_bytes(b'{"target":"wrong"}')
     with pytest.raises(ValueError, match="receipt"):
         release.seal("abc")
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_all_native_installs_must_match_the_sealed_crate(
+    tmp_path, monkeypatch, mismatch
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(release, "check_advisories", lambda: None)
+    monkeypatch.setattr(release, "check_crate", lambda path, commit: None)
+    monkeypatch.setattr(release, "architecture", lambda data, target: None)
+    for name in (
+        *release.NOTICES,
+        "Cargo.toml",
+        "Cargo.lock",
+        "pyproject.toml",
+        "uv.lock",
+        "server.json",
+    ):
+        (tmp_path / name).write_bytes(name.encode())
+    crate = b"shared source package"
+    checksum = hashlib.sha256(crate).hexdigest()
+    for target in release.TARGETS:
+        folder = tmp_path / "inputs" / f"native-{target}"
+        folder.mkdir(parents=True)
+        if target == release.SOURCE:
+            (folder / release.CRATE).write_bytes(crate)
+        archive, wheel = release.files(target)
+        exe = "largefile-mcp.exe" if "windows" in target else "largefile-mcp"
+        with zipfile.ZipFile(folder / archive, "w") as package:
+            package.writestr(exe, b"binary")
+        with zipfile.ZipFile(folder / wheel, "w") as package:
+            package.writestr(f"{release.PACKAGE}.data/scripts/{exe}", b"binary")
+        smoke = release.members([folder / archive, folder / wheel])
+        smoke[release.BASELINE] = release.BASELINE_SHA
+        smoke[release.CRATE] = checksum
+        if mismatch and target == "aarch64-pc-windows-msvc":
+            smoke[release.CRATE] = hashlib.sha256(b"other package").hexdigest()
+        report = {
+            "commit": "abc",
+            "target": target,
+            "builder": release.builder(target)[1],
+            "rust": f"rustc {release.RUST} (test)",
+            "cargo": f"cargo {release.RUST} (test)",
+            "smoke": smoke,
+        }
+        (folder / "receipt.json").write_text(json.dumps(report), encoding="utf-8")
+
+    if mismatch:
+        with pytest.raises(ValueError, match="Cargo receipt.*aarch64-pc-windows-msvc"):
+            release.seal("abc")
+    else:
+        approved = release.seal("abc")
+        assert release.verify(release.BUNDLE, approved)[release.CRATE] == checksum
 
 
 def test_duplicate_records_and_yanked_files(monkeypatch):
