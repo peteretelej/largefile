@@ -11,17 +11,17 @@ use rmcp::{
 };
 use tokio::sync::Semaphore;
 
-use crate::{config::Config, read, reply::Budget};
+use crate::{config::Config, read, reply::Budget, search, walk};
 
 pub struct Server {
-    config: Config,
+    config: Arc<Config>,
     workers: Arc<Semaphore>,
 }
 
 impl Server {
     pub fn new(config: Config) -> Self {
         Self {
-            config,
+            config: Arc::new(config),
             workers: Arc::new(Semaphore::new(4)),
         }
     }
@@ -30,6 +30,7 @@ impl Server {
 pub struct Work<'a> {
     cancelled: &'a dyn Fn() -> bool,
     pub deadline: Instant,
+    timed: bool,
 }
 
 impl<'a> Work<'a> {
@@ -37,6 +38,7 @@ impl<'a> Work<'a> {
     pub fn for_test(cancelled: &'a dyn Fn() -> bool) -> Self {
         Self {
             cancelled,
+            timed: true,
             deadline: Instant::now() + std::time::Duration::from_secs(10),
         }
     }
@@ -44,7 +46,7 @@ impl<'a> Work<'a> {
     pub fn check(&self) -> Result<(), &'static str> {
         if (self.cancelled)() {
             Err("Request cancelled")
-        } else if Instant::now() >= self.deadline {
+        } else if self.timed && Instant::now() >= self.deadline {
             Err("Deadline reached. Narrow the request")
         } else {
             Ok(())
@@ -52,22 +54,33 @@ impl<'a> Work<'a> {
     }
 }
 
+fn arguments<T: serde::de::DeserializeOwned>(
+    request: CallToolRequestParams,
+) -> Result<T, ErrorData> {
+    let args = request.arguments.unwrap_or_default();
+    if args.values().any(serde_json::Value::is_null) {
+        return Err(ErrorData::invalid_params(
+            "Omit unused arguments instead of null",
+            None,
+        ));
+    }
+    serde_json::from_value(serde_json::Value::Object(args)).map_err(|e| {
+        ErrorData::invalid_params(format!("Check {} arguments. {e}", request.name), None)
+    })
+}
+
 fn dispatch(
     request: CallToolRequestParams,
     work: &Work<'_>,
     budget: &Budget,
+    config: &Config,
 ) -> Result<CallToolResponse, ErrorData> {
-    if let Err(reason) = work.check() {
-        return budget.text(true, "", |_| reason.into());
-    }
     match request.name.as_ref() {
         "read_content" => {
-            let args = request.arguments.unwrap_or_default();
-            if args.values().any(serde_json::Value::is_null) {
-                return Err(ErrorData::invalid_params("Omit unused arguments instead of null", None));
+            if let Err(reason) = work.check() {
+                return budget.text(true, "", |_| reason.into());
             }
-            let query = serde_json::from_value(serde_json::Value::Object(args))
-                .map_err(|e| ErrorData::invalid_params(format!("Check read_content arguments. {e}"), None))?;
+            let query = arguments(request)?;
             match read::run(query, work, budget.bytes) {
                 Ok(page) => budget.text(false, &page.text, |n| page.header(n)),
                 Err(reason) => {
@@ -75,6 +88,28 @@ fn dispatch(
                     budget.text(true, "", |_| format!("scope={scope} slice=incomplete {reason}"))
                 }
             }
+        }
+        "search" => {
+            let page = search::run(arguments(request)?, work, config)
+                .map_err(|e| ErrorData::invalid_params(e, None))?;
+            budget.rows(page.len(), |n| page.render(n, false))
+                .or_else(|e| {
+                    if page.len() > 0 {
+                        budget.rows(1, |n| page.render(n, true))
+                    } else {
+                        Err(e)
+                    }
+                })
+        }
+        "list_directory" | "find_files" => {
+            let query = if request.name == "list_directory" {
+                walk::Query::List(arguments(request)?)
+            } else {
+                walk::Query::Find(arguments(request)?)
+            };
+            let page = walk::discover(query, work, config)
+                .map_err(|e| ErrorData::invalid_params(e, None))?;
+            budget.rows(page.rows.len(), |n| page.render(n))
         }
         "search_content" | "search_directory" => budget.text(
             true,
@@ -110,7 +145,69 @@ impl ServerHandler for Server {
         let tool = Tool::new("read_content",
             "Read text directly by one-based line range, head or tail. Verified by default with raw SHA-256. Returned text uses LF endings.",
             schema).with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false));
-        Ok(ListToolsResult::with_all_items(vec![tool]))
+        let mut tools = vec![tool];
+        let search = serde_json::json!({
+            "paths":{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},
+            "pattern":{"type":"string","minLength":1,"maxLength":8192},
+            "mode":{"type":"string","enum":["literal","regex"]},
+            "case_sensitive":{"type":"boolean","default":false},
+            "include_pattern":{"type":"string","default":"*","description":"Filename glob"},
+            "context_lines":{"type":"integer","minimum":0,"maximum":50,"description":"Lines before and after a hit. Defaults to two for one file and zero for multi-file search."},
+            "invert":{"type":"boolean","default":false},
+            "count_only":{"type":"boolean","default":false,"description":"Page per-file line counts. Incompatible with locations_only."},
+            "locations_only":{"type":"boolean","default":false,"description":"Return one-based line and character column without snippets."},
+            "continuation":{"type":"string","description":"Repeat the same arguments to resume at the first undelivered result or unchecked file. Tree changes may affect later pages."}
+        });
+        let list = serde_json::json!({
+            "absolute_dir_path":{"type":"string"},
+            "max_depth":{"type":"integer","minimum":1,"default":1},
+            "max_entries":{"type":"integer","minimum":1,"maximum":1000}
+        });
+        let find = serde_json::json!({
+            "absolute_dir_path":{"type":"string"},
+            "pattern":{"type":"string","minLength":1,"maxLength":8192},
+            "fuzzy":{"type":"boolean","default":false},
+            "max_depth":{"type":"integer","minimum":1}
+        });
+        for (name, description, mut props, required) in [
+            (
+                "search",
+                "Search matching lines in absolute files or directories. Use explicit literal text or Rust regex. Results group by one-based root and relative path. Follow continuation for clipped evidence.",
+                search,
+                vec!["paths", "pattern", "mode"],
+            ),
+            (
+                "list_directory",
+                "List an absolute directory with child counts and sizes. Directories first, without following links.",
+                list,
+                vec!["absolute_dir_path"],
+            ),
+            (
+                "find_files",
+                "Find files under an absolute directory by filename glob or optional fuzzy name. Complete scans return newest files first.",
+                find,
+                vec!["absolute_dir_path", "pattern"],
+            ),
+        ] {
+            props["include_hidden"] = serde_json::json!({"type":"boolean","default":false});
+            props["respect_gitignore"] = serde_json::json!({"type":"boolean","description":"Honor inherited .gitignore and .ignore rules. Defaults to server setting."});
+            if name != "list_directory" {
+                props["max_results"] =
+                    serde_json::json!({"type":"integer","minimum":1,"maximum":500});
+            }
+            let schema = object(
+                serde_json::json!({"type":"object","required":required,"additionalProperties":false,"properties":props}),
+            );
+            tools.push(
+                Tool::new(name, description, schema).with_annotations(
+                    ToolAnnotations::new()
+                        .read_only(true)
+                        .destructive(false)
+                        .open_world(false),
+                ),
+            );
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     fn get_info(&self) -> ServerConfig {
@@ -128,6 +225,7 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let deadline = self.config.deadline();
+        let config = self.config.clone();
         let budget = Budget {
             bytes: self.config.output_bytes,
             legacy: context
@@ -143,8 +241,17 @@ impl ServerHandler for Server {
             let work = Work {
                 cancelled: &|| context.ct.is_cancelled(),
                 deadline,
+                timed: match request.name.as_ref() {
+                    "search" => request
+                        .arguments
+                        .as_ref()
+                        .and_then(|a| a.get("mode"))
+                        .is_some_and(|m| m == "regex"),
+                    "list_directory" | "find_files" => false,
+                    _ => true,
+                },
             };
-            dispatch(request, &work, &budget)
+            dispatch(request, &work, &budget, &config)
         })
         .await
         .map_err(|_| {

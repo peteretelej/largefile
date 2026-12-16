@@ -40,6 +40,34 @@ pub fn fit_error(frame: &mut JsonRpcError, bytes: usize) {
 }
 
 impl Budget {
+    // A partial search row loses its position. Measure whole rows, including
+    // the continuation for the first row that did not fit.
+    pub fn rows(
+        &self,
+        count: usize,
+        render: impl Fn(usize) -> String,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let fit = |n| self.text(false, "", |_| render(n));
+        if count == 0 {
+            return fit(0);
+        }
+        if let Ok(all) = fit(count) {
+            return Ok(all);
+        }
+        let mut best = fit(1)?;
+        let (mut lo, mut hi) = (1, count - 1);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if let Ok(result) = fit(mid) {
+                best = result;
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        Ok(best)
+    }
+
     // Engines keep coverage and recovery in the header. Only display may be cut.
     pub fn text(
         &self,

@@ -8,6 +8,13 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Config {
     pub output_bytes: usize,
     search_timeout: Duration,
+    pub max_files: usize,
+    pub max_results: usize,
+    pub max_entries: usize,
+    pub respect_gitignore: bool,
+    pub ignored_dirs: Vec<String>,
+    pub fuzzy_threshold: f32,
+    pub snippet_chars: usize,
 }
 
 impl Config {
@@ -36,6 +43,28 @@ impl Config {
         Self {
             output_bytes,
             search_timeout,
+            max_files: number("LARGEFILE_MAX_DIR_SEARCH_FILES").unwrap_or(10_000),
+            max_results: number("LARGEFILE_MAX_DIR_SEARCH_RESULTS")
+                .unwrap_or(100)
+                .min(500),
+            max_entries: number("LARGEFILE_MAX_DIR_ENTRIES").unwrap_or(200).min(1000),
+            respect_gitignore: get("LARGEFILE_RESPECT_GITIGNORE")
+                .is_none_or(|s| s.eq_ignore_ascii_case("true")),
+            ignored_dirs: get("LARGEFILE_IGNORED_DIR_PATTERNS")
+                .unwrap_or_else(|| "__pycache__,node_modules,.git".into())
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect(),
+            fuzzy_threshold: get("LARGEFILE_FUZZY_THRESHOLD")
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .filter(|n| n.is_finite())
+                .unwrap_or(0.8)
+                .clamp(0.0, 1.0),
+            snippet_chars: number("LARGEFILE_TRUNCATE_LENGTH")
+                .unwrap_or(500)
+                .min(output_bytes),
         }
     }
 }

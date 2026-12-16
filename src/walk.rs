@@ -1,0 +1,630 @@
+use std::{
+    fs::{self, Metadata},
+    io::{self, Read},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use serde::Deserialize;
+use similar::TextDiff;
+
+use crate::{config::Config, file, server::Work};
+
+pub fn glob(pattern: &str) -> Result<GlobSet, String> {
+    if pattern.is_empty() || pattern.chars().count() > 8192 {
+        return Err("Supply a filename glob of 1 to 8192 characters".into());
+    }
+    GlobBuilder::new(pattern)
+        .case_insensitive(cfg!(windows))
+        .backslash_escape(false)
+        .build()
+        .and_then(|g| GlobSetBuilder::new().add(g).build())
+        .map_err(|e| format!("Invalid filename glob. {e}"))
+}
+
+pub fn validate(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err("Supply absolute paths without NUL characters".into());
+    }
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
+        && matches!(
+            prefix.kind(),
+            std::path::Prefix::DeviceNS(_) | std::path::Prefix::Verbatim(_)
+        )
+    {
+        return Err("Supply a path on a drive or UNC share".into());
+    }
+    Ok(())
+}
+
+pub fn name(path: &Path) -> &str {
+    path.file_name().and_then(|n| n.to_str()).unwrap_or("")
+}
+
+pub fn display(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    }
+}
+
+pub fn label(path: &Path) -> String {
+    let text = display(path);
+    let tail = if let Some((at, _)) = text.char_indices().rev().nth(96) {
+        format!("…{}", &text[at..])
+    } else {
+        text
+    };
+    format!("{tail:?}").replace(' ', "\\u0020")
+}
+
+#[derive(Default)]
+pub struct Report {
+    excluded: usize,
+    links: usize,
+    first_link: Option<String>,
+    first_excluded: Option<String>,
+    first_binary: Option<String>,
+    pub skipped: usize,
+    pub absent: usize,
+    pub denied: usize,
+    binary: usize,
+    pub overlaps: usize,
+    issue: Option<String>,
+}
+
+impl Report {
+    fn skipped_link(&mut self, path: &Path) {
+        self.links += 1;
+        self.first_link
+            .get_or_insert_with(|| format!(" link={}", label(path)));
+    }
+    pub fn exclude(&mut self, path: &Path) {
+        self.excluded += 1;
+        self.first_excluded
+            .get_or_insert_with(|| format!(" excluded_path={}", label(path)));
+    }
+    pub fn binary(&mut self, path: &Path) {
+        self.binary += 1;
+        self.first_binary
+            .get_or_insert_with(|| format!(" binary_path={}", label(path)));
+    }
+    pub fn issue(&mut self, path: &Path, reason: &str) {
+        self.issue
+            .get_or_insert_with(|| format!(" issue={reason} path={}", label(path)));
+    }
+    fn io_error(&mut self, path: &Path, err: io::Error) {
+        let reason = match err.kind() {
+            io::ErrorKind::NotFound => {
+                self.absent += 1;
+                "absent"
+            }
+            io::ErrorKind::PermissionDenied => {
+                self.denied += 1;
+                "denied"
+            }
+            _ => {
+                self.skipped += 1;
+                "unreadable"
+            }
+        };
+        self.issue(path, reason);
+    }
+    pub fn incomplete(&self) -> bool {
+        self.issue.is_some()
+    }
+    pub fn summary(&self) -> String {
+        format!(
+            "excluded={} skipped_links={} skipped={} absent={} denied={} binary={} overlaps={}{}{}{}{}{}",
+            self.excluded,
+            self.links,
+            self.skipped,
+            self.absent,
+            self.denied,
+            self.binary,
+            self.overlaps,
+            if self.overlaps > 0 {
+                " owner=first_eligible_root"
+            } else {
+                ""
+            },
+            self.issue.as_deref().unwrap_or(""),
+            self.first_excluded.as_deref().unwrap_or(""),
+            self.first_link.as_deref().unwrap_or(""),
+            self.first_binary.as_deref().unwrap_or(""),
+        )
+    }
+}
+
+fn link(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
+pub struct Entry {
+    pub path: PathBuf,
+    pub relative: PathBuf,
+    pub metadata: Metadata,
+    children: Option<usize>,
+}
+
+pub struct Walk<'a> {
+    pub config: &'a Config,
+    pub work: &'a Work<'a>,
+    pub include_hidden: bool,
+    pub respect_gitignore: bool,
+    pub listing: bool,
+    pub max_depth: usize,
+}
+
+type Rules = Vec<(PathBuf, Gitignore)>;
+
+impl Walk<'_> {
+    fn rules(&self, dir: &Path, chain: &mut Rules, report: &mut Report) -> Result<(), String> {
+        if !self.respect_gitignore {
+            return Ok(());
+        }
+        for filename in [".gitignore", ".ignore"] {
+            self.work.check()?;
+            let path = dir.join(filename);
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    report.io_error(&path, e);
+                    continue;
+                }
+            };
+            if link(&meta) {
+                report.skipped_link(&path);
+                continue;
+            }
+            if !meta.is_file() {
+                report.skipped += 1;
+                continue;
+            }
+            let mut bytes = Vec::new();
+            const LIMIT: u64 = 1024 * 1024;
+            let read = file::regular(&path, false)
+                .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes));
+            if let Err(e) = read {
+                report.io_error(&path, e);
+                continue;
+            }
+            if bytes.len() as u64 > LIMIT {
+                report.issue(&path, "ignore_file_too_large");
+                return Err(
+                    "Ignore file exceeds 1 MiB. Narrow scope or explicitly disable ignore rules"
+                        .into(),
+                );
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            let mut builder = GitignoreBuilder::new(".");
+            for line in text.trim_start_matches('\u{feff}').lines() {
+                self.work.check()?;
+                builder
+                    .add_line(None, line)
+                    .map_err(|e| format!("Invalid ignore rule in {}. {e}", label(&path)))?;
+            }
+            chain.push((
+                dir.to_owned(),
+                builder
+                    .build()
+                    .map_err(|e| format!("Invalid ignore rules. {e}"))?,
+            ));
+        }
+        Ok(())
+    }
+
+    fn excluded(&self, path: &Path, is_dir: bool, chain: &Rules) -> bool {
+        let filename = name(path);
+        if (!self.include_hidden && filename.starts_with('.'))
+            || (is_dir && self.config.ignored_dirs.iter().any(|n| n == filename))
+        {
+            return true;
+        }
+        for (dir, rules) in chain.iter().rev() {
+            if let Ok(rel) = path.strip_prefix(dir) {
+                let decision = rules.matched_path_or_any_parents(rel, is_dir);
+                if !decision.is_none() {
+                    return decision.is_ignore();
+                }
+            }
+        }
+        false
+    }
+
+    fn children(
+        &self,
+        dir: &Path,
+        base: &Path,
+        chain: &Rules,
+        report: &mut Report,
+    ) -> Result<Option<Vec<Entry>>, String> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                report.io_error(dir, e);
+                return Ok(None);
+            }
+        };
+        let mut found = Vec::new();
+        for item in entries {
+            self.work.check()?;
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(e) => {
+                    report.io_error(dir, e);
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let metadata = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(e) => {
+                    report.io_error(&path, e);
+                    continue;
+                }
+            };
+            if path.to_str().is_none() {
+                report.skipped += 1;
+                report.issue(dir, "non_utf8_path");
+                continue;
+            }
+            if self.excluded(&path, metadata.is_dir() && !link(&metadata), chain) {
+                report.exclude(&path);
+                continue;
+            }
+            if link(&metadata) {
+                if !self.respect_gitignore || !matches!(name(&path), ".ignore" | ".gitignore") {
+                    report.skipped_link(&path);
+                }
+                if !self.listing {
+                    continue;
+                }
+            } else if !metadata.is_dir() && !metadata.is_file() {
+                report.skipped += 1;
+                continue;
+            }
+            let relative = path
+                .strip_prefix(base)
+                .map_err(|_| "Directory path changed")?
+                .to_owned();
+            found.push(Entry {
+                path,
+                relative,
+                metadata,
+                children: None,
+            });
+        }
+        found.sort_by_cached_key(|entry| {
+            let dir = entry.metadata.is_dir() && !link(&entry.metadata);
+            let filename = name(&entry.path);
+            (
+                dir != self.listing,
+                filename.to_lowercase(),
+                filename.to_owned(),
+            )
+        });
+        Ok(Some(found))
+    }
+
+    pub fn visit(
+        &self,
+        root: &Path,
+        allow_file: bool,
+        report: &mut Report,
+        mut visit: impl FnMut(Entry, &mut Report) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        self.work.check()?;
+        let meta = match fs::symlink_metadata(root) {
+            Ok(m) => m,
+            Err(e) => {
+                report.io_error(root, e);
+                return Ok(());
+            }
+        };
+        let base = match fs::canonicalize(root) {
+            Ok(path) => path,
+            Err(e) => {
+                report.io_error(root, e);
+                return Ok(());
+            }
+        };
+        let is_link = link(&meta);
+        let metadata = if is_link {
+            if !allow_file || !base.is_file() {
+                report.skipped_link(root);
+                report.issue(root, "directory_link");
+                return Ok(());
+            }
+            fs::metadata(&base).map_err(|e| e.to_string())?
+        } else {
+            meta
+        };
+        if base.to_str().is_none() {
+            return Err("Use a UTF-8 path".into());
+        }
+        let mut chain = Vec::new();
+        let candidate = if is_link { root } else { &base };
+        for dir in candidate
+            .ancestors()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            self.rules(dir, &mut chain, report)?;
+        }
+        if !allow_file && !metadata.is_dir() {
+            return Err("Supply an absolute directory path".into());
+        }
+        if self.excluded(candidate, metadata.is_dir(), &chain)
+            || candidate.ancestors().skip(1).any(|p| {
+                (!self.include_hidden && name(p).starts_with('.'))
+                    || self.config.ignored_dirs.iter().any(|n| n == name(p))
+            })
+        {
+            report.exclude(root);
+            return Ok(());
+        }
+        if !metadata.is_dir() {
+            if metadata.is_file() {
+                visit(
+                    Entry {
+                        relative: PathBuf::from(name(root)),
+                        path: base,
+                        metadata,
+                        children: None,
+                    },
+                    report,
+                )?;
+            } else {
+                report.skipped += 1;
+                report.issue(root, "not_regular");
+            }
+            return Ok(());
+        }
+        enum Step {
+            Enter(Entry, usize),
+            Leave(usize),
+        }
+        let mut stack = vec![Step::Enter(
+            Entry {
+                path: base.clone(),
+                relative: PathBuf::new(),
+                metadata,
+                children: None,
+            },
+            0,
+        )];
+        while let Some(step) = stack.pop() {
+            self.work.check()?;
+            let (mut entry, depth) = match step {
+                Step::Leave(n) => {
+                    chain.truncate(n);
+                    continue;
+                }
+                Step::Enter(entry, depth) => (entry, depth),
+            };
+            if !entry.metadata.is_dir() || link(&entry.metadata) {
+                if !visit(entry, report)? {
+                    break;
+                }
+                continue;
+            }
+            if depth == self.max_depth && !self.listing {
+                continue;
+            }
+            if !matches!(fs::canonicalize(&entry.path),Ok(p) if p==entry.path) {
+                report.skipped += 1;
+                report.issue(&entry.path, "directory_changed");
+                continue;
+            }
+            stack.push(Step::Leave(chain.len()));
+            self.rules(&entry.path, &mut chain, report)?;
+            let children = self.children(&entry.path, &base, &chain, report)?;
+            entry.children = children.as_ref().map(Vec::len);
+            if self.listing && depth > 0 && !visit(entry, report)? {
+                break;
+            }
+            if depth < self.max_depth
+                && let Some(children) = children
+            {
+                stack.extend(
+                    children
+                        .into_iter()
+                        .rev()
+                        .map(|child| Step::Enter(child, depth + 1)),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct List {
+    absolute_dir_path: PathBuf,
+    max_depth: Option<usize>,
+    max_entries: Option<usize>,
+    #[serde(default)]
+    include_hidden: bool,
+    respect_gitignore: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Find {
+    absolute_dir_path: PathBuf,
+    pattern: String,
+    #[serde(default)]
+    fuzzy: bool,
+    max_depth: Option<usize>,
+    max_results: Option<usize>,
+    #[serde(default)]
+    include_hidden: bool,
+    respect_gitignore: Option<bool>,
+}
+
+pub enum Query {
+    List(List),
+    Find(Find),
+}
+
+pub struct Page {
+    pub rows: Vec<String>,
+    status: String,
+    clipped: bool,
+}
+
+impl Page {
+    pub fn render(&self, n: usize) -> String {
+        let delivery = if self.clipped || n < self.rows.len() {
+            "clipped retry=narrow_directory"
+        } else {
+            "complete"
+        };
+        let mut text = format!("{} shown={n} delivery={delivery}", self.status);
+        for row in &self.rows[..n] {
+            text.push('\n');
+            text.push_str(row);
+        }
+        text
+    }
+}
+
+pub fn discover(query: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
+    let (path, max_depth, include_hidden, ignore, limit) = match &query {
+        Query::List(q) => (
+            &q.absolute_dir_path,
+            q.max_depth.unwrap_or(1),
+            q.include_hidden,
+            q.respect_gitignore,
+            q.max_entries.unwrap_or(config.max_entries),
+        ),
+        Query::Find(q) => (
+            &q.absolute_dir_path,
+            q.max_depth.unwrap_or(usize::MAX),
+            q.include_hidden,
+            q.respect_gitignore,
+            q.max_results.unwrap_or(config.max_results),
+        ),
+    };
+    validate(path)?;
+    let listing = matches!(query, Query::List(_));
+    if max_depth == 0 || limit == 0 || limit > if listing { 1000 } else { 500 } {
+        return Err("Check depth and result limits against tools/list".into());
+    }
+    let matcher = match &query {
+        Query::Find(q) => {
+            if q.fuzzy && q.pattern.chars().count() > 512 {
+                return Err("Use at most 512 characters for fuzzy filenames".into());
+            }
+            Some((glob(&q.pattern)?, q))
+        }
+        _ => None,
+    };
+    let walk = Walk {
+        config,
+        work,
+        include_hidden,
+        respect_gitignore: ignore.unwrap_or(config.respect_gitignore),
+        listing,
+        max_depth,
+    };
+    let mut report = Report::default();
+    let mut rows = vec![];
+    let mut found = vec![];
+    let mut visited = 0;
+    let mut stop = None;
+    walk.visit(path, false, &mut report, |entry, report| {
+        if visited == if listing { limit } else { config.max_files } {
+            stop = Some(label(&entry.relative));
+            return Ok(false);
+        }
+        visited += 1;
+        let info = &entry.metadata;
+        if let Some((glob, query)) = &matcher {
+            let filename = name(&entry.path);
+            if glob.is_match(filename)
+                || query.fuzzy
+                    && TextDiff::from_chars(&query.pattern, filename).ratio()
+                        >= config.fuzzy_threshold
+            {
+                match info.modified() {
+                    Ok(time) => found.push((time, entry.relative, info.len())),
+                    Err(e) => report.io_error(&entry.path, e),
+                }
+            }
+        } else {
+            let metadata = if link(info) {
+                "type=link".to_owned()
+            } else if info.is_dir() {
+                format!(
+                    "type=dir child_count={}",
+                    entry.children.map_or("unknown".into(), |n| n.to_string())
+                )
+            } else {
+                format!("type=file size_bytes={}", info.len())
+            };
+            rows.push(format!("{:?} {metadata}", display(&entry.relative)));
+        }
+        Ok(true)
+    })?;
+    let complete = stop.is_none() && !report.incomplete();
+    let scope = if complete { "complete" } else { "incomplete" };
+    let mut status = format!("scope={scope} visited={visited} {}", report.summary());
+    if let Some(next) = stop {
+        let reason = if listing { "entry_limit" } else { "file_limit" };
+        status.push_str(&format!(
+            " reason={reason} unchecked={next} narrow_to=subdirectory"
+        ));
+    }
+    let clipped = found.len() > limit;
+    if !listing {
+        if complete {
+            found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            status.push_str(&format!(
+                " total_matches={} order=newest_first",
+                found.len()
+            ));
+        } else {
+            status.push_str(&format!(
+                " observed_matches={} order=traversal",
+                found.len()
+            ));
+        }
+        for (time, relative, size) in found.into_iter().take(limit) {
+            let modified = epoch(time);
+            rows.push(format!(
+                "{:?} size_bytes={size} modified_unix_ns={modified}",
+                path.join(relative)
+            ));
+        }
+    }
+    Ok(Page {
+        rows,
+        status,
+        clipped,
+    })
+}
+
+fn epoch(time: SystemTime) -> i128 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(v) => v.as_nanos() as i128,
+        Err(e) => -(e.duration().as_nanos() as i128),
+    }
+}

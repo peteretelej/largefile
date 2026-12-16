@@ -16,6 +16,10 @@ use crate::server::Work;
 pub const BLOCK: usize = 32 * 1024;
 pub const CHANGED: &str = "File changed during read. Restart without continuation";
 pub const INVALID: &str = "Invalid or incomplete encoded text. Check the file encoding";
+pub const BINARY: &str = "Binary signature detected. Choose a text file";
+pub const AMBIGUOUS: &str = "Binary or ambiguous NUL data. Check the text encoding";
+pub const DENIED: &str = "Permission denied. Check file permissions or locks";
+pub const MISSING: &str = "File not found. Check the path";
 
 pub fn absolute(path: &Path) -> Result<PathBuf, String> {
     if let Ok(suffix) = path.strip_prefix("~") {
@@ -69,7 +73,7 @@ fn identity(file: &File) -> io::Result<[u64; 3]> {
     Ok([info.dev(), info.ino(), 0])
 }
 
-fn regular(path: &Path) -> io::Result<File> {
+pub fn regular(path: &Path, follow: bool) -> io::Result<File> {
     #[cfg(windows)]
     if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
         && matches!(
@@ -81,7 +85,12 @@ fn regular(path: &Path) -> io::Result<File> {
             "Choose a regular file on a drive or UNC share",
         ));
     }
-    if !fs::metadata(path)?.is_file() {
+    let metadata = if follow {
+        fs::metadata(path)?
+    } else {
+        fs::symlink_metadata(path)?
+    };
+    if !metadata.is_file() {
         return Err(io::Error::other("Choose a regular file"));
     }
     let mut options = File::options();
@@ -91,7 +100,20 @@ fn regular(path: &Path) -> io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         // Do not block if a FIFO replaces the checked file before open.
         const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0x800 } else { 4 };
-        options.custom_flags(O_NONBLOCK);
+        const O_NOFOLLOW: i32 = if cfg!(target_os = "macos") {
+            0x100
+        } else if cfg!(target_arch = "aarch64") {
+            0x8000
+        } else {
+            0x20000
+        };
+        options.custom_flags(O_NONBLOCK | if follow { 0 } else { O_NOFOLLOW });
+    }
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
@@ -111,13 +133,31 @@ pub struct Source {
 }
 
 fn access(error: io::Error) -> String {
+    if error.kind() == io::ErrorKind::PermissionDenied
+        || cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
+    {
+        return DENIED.into();
+    }
+    if error.kind() == io::ErrorKind::NotFound {
+        return MISSING.into();
+    }
     format!("Cannot read file. Check the path and permissions. {error}")
 }
 
 impl Source {
     pub fn open(path: &Path, observed_end: Option<u64>) -> Result<Self, String> {
         let path = absolute(path)?;
-        let file = regular(&path).map_err(access)?;
+        let file = regular(&path, true).map_err(access)?;
+        Self::from_file(path, file, observed_end)
+    }
+    pub fn discovered(path: &Path) -> Result<Self, String> {
+        if fs::canonicalize(path).map_err(access)? != path {
+            return Err(CHANGED.into());
+        }
+        let file = regular(path, false).map_err(access)?;
+        Self::from_file(path.to_owned(), file, None)
+    }
+    fn from_file(path: PathBuf, file: File, observed_end: Option<u64>) -> Result<Self, String> {
         let id = identity(&file).map_err(access)?;
         let info = file.metadata().map_err(access)?;
         let size = info.len();
@@ -137,14 +177,14 @@ impl Source {
         let mut sample = vec![0; end.min(8192) as usize];
         source.read_at(0, &mut sample)?;
         if binary(&sample) {
-            return Err("Binary signature detected. Choose a text file".into());
+            return Err(BINARY.into());
         }
         source.sample = sample;
         Ok(source)
     }
 
     pub fn verify(&self, growing: bool) -> Result<(), String> {
-        let mut current = regular(&self.path).map_err(|_| CHANGED)?;
+        let mut current = regular(&self.path, true).map_err(|_| CHANGED)?;
         let info = current.metadata().map_err(access)?;
         let mut sample = vec![0; self.sample.len()];
         current.read_exact(&mut sample).map_err(|_| CHANGED)?;
@@ -203,7 +243,7 @@ impl Source {
                     0,
                 )]);
             }
-            return Err("Binary or ambiguous NUL data. Check the text encoding".into());
+            return Err(AMBIGUOUS.into());
         }
         let mut choices = vec![Codec::Text(UTF_8, 0)];
         if bytes.iter().filter(|b| !b.is_ascii()).count() >= 8

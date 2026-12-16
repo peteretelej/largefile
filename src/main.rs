@@ -2,7 +2,9 @@ mod config;
 mod file;
 mod read;
 mod reply;
+mod search;
 mod server;
+mod walk;
 
 use std::{collections::HashMap, io, sync::Arc};
 

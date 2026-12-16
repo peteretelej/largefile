@@ -102,14 +102,14 @@ impl Page {
 // A line may span any number of chunks. Emit it in pieces, folding endings
 // only for display and keeping a pending LF across block boundaries.
 #[derive(Default)]
-struct Lines {
+pub struct Lines {
     count: u64,
     skip_lf: bool,
     partial: bool,
 }
 
 impl Lines {
-    fn feed(
+    pub fn feed(
         &mut self,
         mut text: &str,
         mut visit: impl FnMut(u64, &str, bool) -> Result<(), String>,
@@ -140,8 +140,12 @@ impl Lines {
         Ok(())
     }
 
-    fn total(&self) -> u64 {
+    pub fn total(&self) -> u64 {
         self.count + u64::from(self.partial)
+    }
+
+    pub fn final_line(&self) -> Option<u64> {
+        self.partial.then_some(self.total())
     }
 }
 
@@ -152,12 +156,23 @@ pub struct Literal {
 
 impl Literal {
     pub fn matches(&mut self, pattern: &str, piece: &str, ends_line: bool) -> bool {
+        self.find(piece, ends_line, pattern.len(), |s| s.find(pattern))
+            .is_some()
+    }
+
+    pub fn find<T>(
+        &mut self,
+        piece: &str,
+        ends_line: bool,
+        overlap: usize,
+        locate: impl FnOnce(&str) -> Option<T>,
+    ) -> Option<T> {
         self.carry.push_str(piece);
-        let found = self.carry.contains(pattern);
-        if ends_line || found {
+        let found = locate(&self.carry);
+        if ends_line || found.is_some() {
             self.carry.clear();
         } else {
-            let mut split = self.carry.len().saturating_sub(pattern.len());
+            let mut split = self.carry.len().saturating_sub(overlap);
             while !self.carry.is_char_boundary(split) {
                 split -= 1;
             }
