@@ -1,6 +1,7 @@
 """Exercise the native binary through its public stdio connection."""
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -137,7 +138,9 @@ def test_discovery_and_concurrent_calls(native_binary, tmp_path, search_inputs):
             by_id = {reply["id"]: reply for reply in replies}
             tools = by_id[1]["result"]["tools"]
             assert all("outputSchema" not in tool for tool in tools)
-            assert tools == []
+            read = next(t for t in tools if t["name"] == "read_content")
+            assert read["annotations"]["readOnlyHint"]
+            assert not read["inputSchema"]["additionalProperties"]
             assert by_id["1"]["error"]["code"] == -32601
             assert "tools/list" in by_id["1"]["error"]["message"]
             retired = by_id[2]["result"]
@@ -231,5 +234,195 @@ def test_impossible_envelope(native_binary, tmp_path):
             assert response["id"] == 1
             assert "raise" in response["error"]["message"].lower()
             assert "budget" in response["error"]["message"]
+
+    asyncio.run(run())
+
+
+async def read_file(process, path, **kwargs):
+    process.stdin.write(call(1, "read_content", absolute_file_path=str(path), **kwargs))
+    reply, size = await receive(process)
+    assert reply["id"] == 1 and size <= 8000
+    result = reply["result"]
+    text = result["content"][0]["text"]
+    assert not result.get("isError"), text
+    header, _, content = text.partition("\n")
+    fields = dict(item.split("=", 1) for item in header.split())
+    if "continuation" in fields:
+        assert content.startswith("delivery=clipped\n")
+        content = content.removeprefix("delivery=clipped\n")
+        assert content
+    return fields, content
+
+
+async def read_error(process, path, **kwargs):
+    process.stdin.write(call(2, "read_content", absolute_file_path=str(path), **kwargs))
+    reply, _ = await receive(process)
+    if "error" in reply:
+        assert reply["error"]["code"] == -32602
+        return reply["error"]["message"]
+    assert reply["result"]["isError"]
+    return reply["result"]["content"][0]["text"]
+
+
+def test_decoded_reads_and_retries(native_binary, tmp_path):
+    async def run():
+        async with server(native_binary, tmp_path) as process:
+            path = tmp_path / "  café 文.log"
+            text = "hello你好🌍\r\nbye\rend"
+            cases = [
+                (b"\xef\xbb\xbf" + text.encode(), text),
+                (b"\xff\xfe" + text.encode("utf-16-le"), text),
+                (b"\xfe\xff" + text.encode("utf-16-be"), text),
+                (b"\xff\xfe\0\0" + text.encode("utf-32-le"), text),
+                (b"\0\0\xfe\xff" + text.encode("utf-32-be"), text),
+                (b"+/v8-" + "你好".encode("utf-7") + b"\n", "你好\n"),
+                (b"plain +- ASCII", "plain +- ASCII"),
+                (b"BM is a string\nMZ", "BM is a string\nMZ"),
+                (b"\x93caf\xe9\x94 \x80", "“café” €"),
+                (b"caf\xe9", "café"),
+                (b"", ""),
+            ]
+            sample = "This is a longer text file without BOM. " * 10
+            sample += "\nMultiple lines help detection.\n" * 5
+            for codec in ("utf-16-le", "utf-16-be"):
+                cases.append((sample.encode(codec), sample))
+            for data, expected in cases:
+                path.write_bytes(data)
+                status, content = await read_file(process, path)
+                lines = expected.replace("\r\n", "\n").replace("\r", "\n")
+                assert content == lines
+                assert status["content_hash"] == hashlib.sha256(data).hexdigest()
+                assert int(status["total_lines"]) == len(lines.splitlines())
+                for mode, index in (("head", 0), ("tail", -1)):
+                    fast, view = await read_file(
+                        process, path, mode=mode, fast=True, limit=1
+                    )
+                    assert view == (lines.splitlines(True)[index] if lines else "")
+                    assert "content_hash" not in fast and "total_lines" not in fast
+            data = b"first\n" + b"x" * 150000 + b"\n\x80"
+            path.write_bytes(data)
+            status, content = await read_file(process, path, offset=3)
+            assert content == "€" and "encoding_warning" in status
+            assert status["content_hash"] == hashlib.sha256(data).hexdigest()
+
+    asyncio.run(run())
+
+
+def test_read_continuation_and_rotation(native_binary, tmp_path):
+    async def run():
+        async with server(native_binary, tmp_path) as process:
+            path = tmp_path / "active.log"
+            for codec, bom in (
+                ("utf-8", b""),
+                ("utf-7", b"+/v8-"),
+                ("utf-16-be", b"\xfe\xff"),
+            ):
+                line = "x" * 20000 + "🙂文" * 8000 + "\n"
+                original = bom + ("skip\n" + line).encode(codec)
+                path.write_bytes(original)
+                for fast in (False, True):
+                    args = {"mode": "tail", "limit": 1, "fast": fast}
+                    parts = []
+                    for _ in range(25):
+                        status, part = await read_file(process, path, **args)
+                        parts.append(part)
+                        if "continuation" not in status:
+                            break
+                        args["continuation"] = status["continuation"]
+                    assert "".join(parts) == line
+                    assert status["slice"] == "complete"
+                    assert "continuation" in args
+                    assert "continuation" in await read_error(
+                        process, path, **(args | {"limit": 2})
+                    )
+                    path.rename(tmp_path / f"rotated-{codec}-{fast}")
+                    path.write_bytes(original)
+                    assert "continuation" in await read_error(process, path, **args)
+            path.write_bytes(b"x" * 20000)
+            status, _ = await read_file(process, path)
+            path.write_bytes(b"y" * 20000)
+            assert "continuation" in await read_error(
+                process, path, continuation=status["continuation"]
+            )
+
+    asyncio.run(run())
+
+
+def test_ranges_and_validation(native_binary, tmp_path):
+    async def run():
+        async with server(native_binary, tmp_path) as process:
+            folder = tmp_path.joinpath(*(["long path " * 5 + "ok"] * 6))
+            folder.mkdir(parents=True)
+            path = folder / "example.txt"
+            path.write_bytes(b"a\r\nb\nc\rd\ne\nf\ng\nA.*z\nend")
+            fields, text = await read_file(process, path, pattern="A.*", limit=6)
+            assert fields["start_line"] == "3" and fields["end_line"] == "8"
+            assert text == "c\nd\ne\nf\ng\nA.*z\n"
+            _, text = await read_file(process, path, pattern="A.*", limit=1)
+            assert text == "A.*z\n"
+            assert "not found" in await read_error(process, path, pattern="a.*")
+            assert "absolute" in await read_error(process, "example.txt")
+            assert "regular file" in await read_error(process, tmp_path)
+            for invalid in [
+                {"fast": True},
+                {"mode": "semantic"},
+                {"offset": 0},
+                {"limit": -1},
+                {"fast": None},
+                {"limit": True},
+                {"extra": False},
+                {"continuation": "bad"},
+            ]:
+                assert await read_error(process, path, **invalid)
+            for data in (
+                b"+/v8-+A",
+                b"+/v8-+2AA-",
+                b"\xff\xfeX",
+                b"\0\0\xfe\xffX",
+                b"GIF89aXYZ",
+                b"%PDF-x",
+                b"\x00\x01\x00\x03",
+            ):
+                path.write_bytes(data)
+                assert await read_error(process, path)
+            if os.name == "nt":
+                import msvcrt
+
+                with path.open("rb+") as locked:
+                    msvcrt.locking(locked.fileno(), msvcrt.LK_NBLCK, 1)
+                    assert "permissions" in await read_error(process, path)
+            elif os.geteuid() != 0:
+                path.chmod(0)
+                try:
+                    assert "ermission" in await read_error(process, path)
+                finally:
+                    path.chmod(0o600)
+
+    asyncio.run(run())
+
+
+def test_growth_and_midline_progress(native_binary, tmp_path):
+    async def run():
+        async with server(native_binary, tmp_path) as process:
+            path = tmp_path / "growing.log"
+            original = "🙂" * 22000
+            for fast in (False, True):
+                path.write_bytes(original.encode())
+                args = {"mode": "head", "fast": fast}
+                fields, text = await read_file(process, path, **args)
+                with path.open("ab") as log:
+                    log.write(b"new data")
+                args["continuation"] = fields["continuation"]
+                if not fast:
+                    assert "continuation" in await read_error(process, path, **args)
+                    continue
+                for _ in range(20):
+                    assert int(fields["next_byte"]) == len(text.encode())
+                    fields, part = await read_file(process, path, **args)
+                    text += part
+                    if "continuation" not in fields:
+                        break
+                    args["continuation"] = fields["continuation"]
+                assert text == original
 
     asyncio.run(run())

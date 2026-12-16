@@ -4,13 +4,14 @@ use rmcp::{
     RoleServer, ServerHandler,
     model::{
         CallToolRequestParams, CallToolResponse, ErrorCode, ErrorData, Implementation,
-        ProtocolVersion, ServerCapabilities, ServerConfig,
+        ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
+        Tool, ToolAnnotations, object,
     },
     service::RequestContext,
 };
 use tokio::sync::Semaphore;
 
-use crate::{config::Config, reply::Budget};
+use crate::{config::Config, read, reply::Budget};
 
 pub struct Server {
     config: Config,
@@ -27,7 +28,7 @@ impl Server {
 }
 
 pub struct Work<'a> {
-    cancelled: &'a dyn Fn() -> bool,
+    pub cancelled: &'a dyn Fn() -> bool,
     pub deadline: Instant,
 }
 
@@ -52,6 +53,21 @@ fn dispatch(
         return budget.text(true, "", |_| reason.into());
     }
     match request.name.as_ref() {
+        "read_content" => {
+            let args = request.arguments.unwrap_or_default();
+            if args.values().any(serde_json::Value::is_null) {
+                return Err(ErrorData::invalid_params("Omit unused arguments instead of null", None));
+            }
+            let query = serde_json::from_value(serde_json::Value::Object(args))
+                .map_err(|e| ErrorData::invalid_params(format!("Check read_content arguments. {e}"), None))?;
+            match read::run(query, work, budget.bytes) {
+                Ok(page) => budget.text(false, &page.text, |n| page.header(n)),
+                Err(reason) => {
+                    let scope = if reason == read::NO_MATCH { "complete" } else { "incomplete" };
+                    budget.text(true, "", |_| format!("scope={scope} slice=incomplete {reason}"))
+                }
+            }
+        }
         "search_content" | "search_directory" => budget.text(
             true,
             "Use search with absolute paths, pattern and mode (literal or regex) on servers that list it.",
@@ -66,6 +82,29 @@ fn dispatch(
 }
 
 impl ServerHandler for Server {
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let schema = object(serde_json::json!({
+            "type": "object", "required": ["absolute_file_path"], "additionalProperties": false,
+            "properties": {
+                "absolute_file_path": {"type": "string"},
+                "offset": {"type": "integer", "minimum": 1, "default": 1},
+                "limit": {"type": "integer", "minimum": 1, "default": 100},
+                "mode": {"type": "string", "enum": ["lines", "head", "tail"], "default": "lines"},
+                "pattern": {"type": "string", "minLength": 1, "description": "Case-sensitive literal in lines mode. Overrides offset and includes up to five preceding lines."},
+                "fast": {"type": "boolean", "default": false, "description": "Head or tail only. Skip full hash and line totals. Distant changes may go undetected."},
+                "continuation": {"type": "string", "description": "Repeat the same arguments with the returned continuation to resume clipped text."}
+            }
+        }));
+        let tool = Tool::new("read_content",
+            "Read text directly by one-based line range, head or tail. Verified by default with raw SHA-256. Returned text uses LF endings.",
+            schema).with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false));
+        Ok(ListToolsResult::with_all_items(vec![tool]))
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(

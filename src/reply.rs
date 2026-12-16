@@ -95,6 +95,9 @@ impl Budget {
                 hi = probe - 1;
             }
         }
+        if lo == 0 && !display.is_empty() && !is_error {
+            return Err(ErrorData::invalid_params(OVER_BUDGET, None));
+        }
         Ok(best.into())
     }
 }
