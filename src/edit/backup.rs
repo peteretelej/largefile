@@ -7,7 +7,10 @@ use std::{
 };
 
 use super::{digest, hex, read_bytes};
-use crate::{file::Source, server::Work};
+use crate::{
+    file::{self, Source},
+    server::Work,
+};
 
 pub struct Backup {
     id: String,
@@ -116,11 +119,21 @@ impl Store {
             Err(e) => return Err(format!("Cannot list backups. {e}")),
         };
         let absolute = std::path::absolute(supplied).map_err(|e| e.to_string())?;
+        // Python collapsed ".." before opening the file. Following a directory
+        // symlink first can put the actual target under a different parent.
         let keys = [
-            legacy(&normalized(&absolute)),
-            legacy(&normalized(target)),
-            legacy(&absolute),
-        ];
+            normalized(&absolute),
+            normalized(target),
+            #[cfg(windows)]
+            absolute,
+        ]
+        .map(|path| {
+            if path.canonicalize().ok().as_deref() == Some(target) {
+                legacy(&path)
+            } else {
+                None
+            }
+        });
         for entry in contents {
             work.check()?;
             let entry = entry.map_err(|e| e.to_string())?;
@@ -153,13 +166,20 @@ impl Store {
                 let Some(time) = stamp(id) else { continue };
                 (id, time, None)
             };
+            if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                continue;
+            }
             let path = entry.path();
-            let Ok(source) = open(&path) else { continue };
+            let file =
+                file::regular(&path, false).map_err(|e| format!("Cannot open backup. {e}"))?;
+            if !super::single_link(&file).map_err(|e| e.to_string())? {
+                continue;
+            }
             store.entries.push(Backup {
                 id: id.to_owned(),
                 path,
                 time,
-                identity: source.id,
+                identity: file::identity(&file).map_err(|e| e.to_string())?,
                 hash,
             });
         }

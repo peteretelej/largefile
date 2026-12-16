@@ -1,6 +1,6 @@
 use std::{borrow::Cow, fmt::Write, ops::Range};
 
-use encodify::utf7::MAIL;
+use encodify::{base64::STANDARD_NO_PAD, utf7::MAIL};
 use encoding_rs::{UTF_8, UTF_16LE};
 use similar::TextDiff;
 
@@ -164,8 +164,17 @@ fn replace(text: &str, spans: &[Span]) -> String {
     result
 }
 
-// UTF-7 permits multiple representations of a shift. Copy untouched runs
-// verbatim and verify the joins with the strict decoder.
+const SHIFT_ERROR: &str = "Cannot preserve UTF-7 shift boundaries. Match the whole shifted run";
+
+// Three UTF-16 units occupy eight Base64 symbols. A different alignment
+// would rewrite the encoded suffix even if it decoded to the same text.
+fn check_alignment(removed: &str, replacement: &str) -> Result<(), String> {
+    if removed.encode_utf16().count() % 3 != replacement.encode_utf16().count() % 3 {
+        return Err(SHIFT_ERROR.into());
+    }
+    Ok(())
+}
+
 fn utf7(
     source: &mut Source,
     text: &str,
@@ -196,25 +205,47 @@ fn utf7(
         if skip <= pos && pending.peek().is_none_or(|s| s.range.start >= end) {
             out.push_str(bytes);
         } else {
+            let shifted = bytes.starts_with('+') && bytes != "+-";
+            let mut run = String::new();
             if token.start() == 0 {
-                out.push_str("+/v8-");
+                run.push('\u{feff}');
             }
             let mut start = pos.max(skip);
+            if shifted && start < end {
+                check_alignment(&text[pos..start], "")?;
+            }
             while let Some(span) = pending.next_if(|s| s.range.start < end) {
-                MAIL.encode_append(&text[start..span.range.start], &mut out);
-                MAIL.encode_append(&span.replacement, &mut out);
+                run.push_str(&text[start..span.range.start]);
+                if shifted {
+                    if span.range.end < end {
+                        check_alignment(&text[span.range.clone()], &span.replacement)?;
+                    }
+                    run.push_str(&span.replacement);
+                } else {
+                    MAIL.encode_append(&span.replacement, &mut run);
+                }
                 start = span.range.end;
                 skip = start;
             }
             if start < end {
-                MAIL.encode_append(&text[start..end], &mut out);
+                run.push_str(&text[start..end]);
+            }
+            if shifted && !run.is_empty() {
+                let units: Vec<_> = run.encode_utf16().flat_map(u16::to_be_bytes).collect();
+                out.push('+');
+                STANDARD_NO_PAD.encode_append(units, &mut out);
+                if bytes.ends_with('-') {
+                    out.push('-');
+                }
+            } else {
+                out.push_str(&run);
             }
         }
         pos = end;
     }
     let decoded = MAIL.decode(out.as_bytes()).map_err(|_| INVALID)?;
-    if decoded.strip_prefix('\u{feff}') != Some(changed) {
-        return Err("Cannot preserve UTF-7 shift boundaries".into());
+    if out.get(..4) != input.get(..4) || decoded.strip_prefix('\u{feff}') != Some(changed) {
+        return Err(SHIFT_ERROR.into());
     }
     Ok(out.into_bytes())
 }

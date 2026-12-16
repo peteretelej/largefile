@@ -616,6 +616,105 @@ def test_edit_fidelity_and_undo(native_binary, tmp_path, encoding, signature):
     asyncio.run(run())
 
 
+def test_edit_utf7_shared_shift(native_binary, tmp_path):
+    path = tmp_path / "file"
+    original = b"+/v8-+AGEAYgBjAGQ-"
+    path.write_bytes(original)
+    args = {"absolute_file_path": str(path)}
+    backups = tmp_path / "backups"
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            await rejected(
+                p, "edit_content", **args, changes=[{"search": "a", "replace": "xy"}]
+            )
+            assert path.read_bytes() == original and not backups.exists()
+            result, _ = await invoke(
+                p, "edit_content", **args, changes=[{"search": "d", "replace": "e"}]
+            )
+            assert path.read_bytes() == b"+/v8-+AGEAYgBjAGU-"
+            assert (backups / result["backup_id"]).read_bytes() == original
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows resolves .. before directory links"
+)
+def test_edit_legacy_parent_after_symlink(native_binary, tmp_path):
+    other = tmp_path / "file"
+    other.write_bytes(b"other")
+    target = tmp_path / "actual" / "file"
+    sub = target.parent / "sub"
+    sub.mkdir(parents=True)
+    target.write_bytes(b"current")
+    link = tmp_path / "link"
+    link.symlink_to(sub, target_is_directory=True)
+    args = {"absolute_file_path": str(link / ".." / "file")}
+    key = hashlib.md5(str(other).encode(), usedforsecurity=False).hexdigest()[:8]
+    legacy = tmp_path / "backups" / f"file.{key}.1630000000"
+    legacy.parent.mkdir()
+    legacy.write_bytes(b"other history")
+
+    async def run():
+        async with server(native_binary, tmp_path, LARGEFILE_MAX_BACKUPS="1") as p:
+            await rejected(p, "revert_edit", **args, backup_id="1630000000")
+            await rejected(p, "revert_edit", **args)
+            assert target.read_bytes() == b"current"
+            await invoke(
+                p,
+                "edit_content",
+                **args,
+                changes=[{"search": "current", "replace": "new"}],
+            )
+            assert target.read_bytes() == b"new"
+            assert other.read_bytes() == b"other"
+            assert legacy.read_bytes() == b"other history"
+
+    asyncio.run(run())
+
+
+def test_edit_unreadable_latest_backup(native_binary, tmp_path):
+    path = tmp_path / "file"
+    path.write_bytes(b"first")
+    args = {"absolute_file_path": str(path)}
+    backups = tmp_path / "backups"
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            history = {}
+            for before, after in [("first", "second"), ("second", "third")]:
+                result, _ = await invoke(
+                    p,
+                    "edit_content",
+                    **args,
+                    changes=[{"search": before, "replace": after}],
+                )
+                latest = backups / result["backup_id"]
+                history[latest] = before.encode()
+            if os.name == "nt":
+                import msvcrt
+
+                with latest.open("rb+") as handle:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    error = await rejected(p, "revert_edit", **args)
+            elif os.geteuid() != 0:
+                latest.chmod(0)
+                try:
+                    error = await rejected(p, "revert_edit", **args)
+                finally:
+                    latest.chmod(0o600)
+            else:
+                pytest.skip("Root can read files with no permission bits")
+            assert "committed=false" in error
+            assert path.read_bytes() == b"third"
+            assert {f: f.read_bytes() for f in backups.iterdir()} == history
+            await invoke(p, "revert_edit", **args)
+            assert path.read_bytes() == b"second"
+
+    asyncio.run(run())
+
+
 def test_edit_legacy_and_hostile_ids(native_binary, tmp_path):
     path = tmp_path / "[id].txt"
     path.write_bytes(b"current")
