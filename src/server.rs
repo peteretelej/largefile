@@ -28,11 +28,19 @@ impl Server {
 }
 
 pub struct Work<'a> {
-    pub cancelled: &'a dyn Fn() -> bool,
+    cancelled: &'a dyn Fn() -> bool,
     pub deadline: Instant,
 }
 
-impl Work<'_> {
+impl<'a> Work<'a> {
+    #[cfg(test)]
+    pub fn for_test(cancelled: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            cancelled,
+            deadline: Instant::now() + std::time::Duration::from_secs(10),
+        }
+    }
+
     pub fn check(&self) -> Result<(), &'static str> {
         if (self.cancelled)() {
             Err("Request cancelled")
@@ -147,16 +155,11 @@ impl ServerHandler for Server {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     #[test]
     fn cancellation_and_expiry_are_distinct() {
-        let mut work = Work {
-            cancelled: &|| false,
-            deadline: Instant::now() + Duration::from_secs(5),
-        };
+        let mut work = Work::for_test(&|| false);
         assert_eq!(work.check(), Ok(()));
         work.deadline = Instant::now();
         assert_eq!(work.check(), Err("Deadline reached. Narrow the request"));

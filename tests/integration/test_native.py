@@ -348,12 +348,55 @@ def test_read_continuation_and_rotation(native_binary, tmp_path):
     asyncio.run(run())
 
 
+def test_fast_head_late_codec_retry(native_binary, tmp_path):
+    async def run():
+        async with server(native_binary, tmp_path) as process:
+            path = tmp_path / "legacy.log"
+            original = b"a" * 40000 + b"\x80"
+            path.write_bytes(original)
+            args = {"mode": "head", "fast": True, "limit": 1}
+            text = ""
+            utf8_pages = 0
+            for _ in range(10):
+                status, part = await read_file(process, path, **args)
+                text += part
+                if "continuation" not in status:
+                    break
+                assert int(status["next_byte"]) == len(text.encode())
+                args["continuation"] = status["continuation"]
+                if status["encoding"] == "UTF-8":
+                    utf8_pages += 1
+                    checkpoint = args.copy()
+            assert text == original.decode("cp1252")
+            assert utf8_pages > 0 and status["slice"] == "complete"
+            assert "continuation" in await read_error(
+                process, path, **(checkpoint | {"limit": 2})
+            )
+            path.write_bytes(original[:32000] + b"x" + original[32001:])
+            assert "continuation" in await read_error(process, path, **checkpoint)
+
+            path.write_bytes("é".encode() + original)
+            del args["continuation"]
+            for _ in range(utf8_pages):
+                status, _ = await read_file(process, path, **args)
+                args["continuation"] = status["continuation"]
+            assert "fast=false" in await read_error(process, path, **args)
+
+    asyncio.run(run())
+
+
 def test_ranges_and_validation(native_binary, tmp_path):
     async def run():
         async with server(native_binary, tmp_path) as process:
             folder = tmp_path.joinpath(*(["long path " * 5 + "ok"] * 6))
             folder.mkdir(parents=True)
             path = folder / "example.txt"
+            for total, data in enumerate((b"", b"a\n")):
+                path.write_bytes(data)
+                fields, text = await read_file(process, path, offset=1000)
+                assert fields["start_line"] == "1000"
+                assert fields["end_line"] == fields["total_lines"] == str(total)
+                assert fields["lines_returned"] == "0" and text == ""
             path.write_bytes(b"a\r\nb\nc\rd\ne\nf\ng\nA.*z\nend")
             fields, text = await read_file(process, path, pattern="A.*", limit=6)
             assert fields["start_line"] == "3" and fields["end_line"] == "8"

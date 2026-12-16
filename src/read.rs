@@ -9,7 +9,7 @@ use crate::{
     server::Work,
 };
 
-const STALE: &str = "Invalid or stale continuation. Repeat the original read without continuation";
+const STALE: &str = "Invalid or stale continuation. Restart without continuation and set fast=false for a verified read";
 pub const NO_MATCH: &str = "Literal pattern not found. Check spelling and case";
 
 #[derive(Default, PartialEq, Deserialize, Serialize)]
@@ -51,7 +51,7 @@ struct Cursor(u64, u64, u64, String);
 pub struct Page {
     pub text: String,
     status: String,
-    start_line: Option<u64>,
+    line_range: Option<(u64, u64)>,
     position: u64,
     end: u64,
     scan: Scan,
@@ -59,22 +59,23 @@ pub struct Page {
 }
 
 impl Page {
-    fn tag(&self, position: u64, scan: &Scan) -> String {
+    fn tag(&self, shown: usize, scan: &Scan) -> String {
         let hash = self
             .binding
             .clone()
+            .chain_update(&self.text.as_bytes()[..shown])
             .chain_update(scan.until.to_le_bytes())
             .chain_update(&scan.hash)
-            .chain_update(position.to_le_bytes())
+            .chain_update((self.position + shown as u64).to_le_bytes())
             .finalize();
         URL_SAFE_NO_PAD.encode(hash)
     }
 
     pub fn header(&self, shown: usize) -> String {
         let mut header = self.status.clone();
-        if let Some(start) = self.start_line {
+        if let Some((start, total)) = self.line_range {
             let count = self.text[..shown].split_inclusive('\n').count() as u64;
-            let end = (start - 1).saturating_add(count);
+            let end = (start - 1).saturating_add(count).min(total);
             header.push_str(&format!(
                 " start_line={start} end_line={end} lines_returned={count}"
             ));
@@ -86,7 +87,7 @@ impl Page {
                 self.end,
                 next,
                 self.scan.until,
-                self.tag(next, &self.scan)
+                self.tag(shown, &self.scan)
             ));
             header.push_str(&format!(
                 " slice=incomplete next_byte={next} continuation={token}"
@@ -229,20 +230,23 @@ fn locate(
     })?;
     let first = if query.mode == Mode::Tail {
         lines.total().saturating_sub(query.limit) + 1
+    } else if let Some(line) = hit {
+        line.saturating_sub(5.min(query.limit - 1)).max(1)
     } else {
-        hit.ok_or(if query.continuation.is_some() {
-            STALE
-        } else {
-            NO_MATCH
-        })?
-        .saturating_sub(5.min(query.limit - 1))
-        .max(1)
+        if query.continuation.is_some() {
+            return Err(STALE.into());
+        }
+        if source.fingerprint(work, start, scan.until)? != scan {
+            return Err(CHANGED.into());
+        }
+        return Err(NO_MATCH.into());
     };
     Ok((first, hit, scan))
 }
 
 struct Slice {
     skip: u64,
+    binding: Sha256,
     first_line: u64,
     text: String,
     budget: usize,
@@ -253,12 +257,15 @@ impl Slice {
         if self.text.len() > self.budget {
             return Ok(());
         }
-        if self.skip >= text.len() as u64 {
-            self.skip -= text.len() as u64;
+        let skip = self.skip.min(text.len() as u64) as usize;
+        if skip > 0 {
+            self.binding.update(&text.as_bytes()[..skip]);
+            self.skip -= skip as u64;
+        }
+        if skip == text.len() {
             return Ok(());
         }
-        let rest = text.get(self.skip as usize..).ok_or(STALE)?;
-        self.skip = 0;
+        let rest = text.get(skip..).ok_or(STALE)?;
         if self.text.is_empty() {
             self.first_line = line;
         }
@@ -345,8 +352,16 @@ fn read(
         1
     };
     let position = cursor.map_or(0, |c| c.1);
+    // A later fast head page may require a different codec. Bind the
+    // delivered UTF-8 prefix so a retry must reproduce it byte for byte.
+    let encoding = (!query.fast || tail).then_some(codec.name());
+    let binding = Sha256::new().chain_update(
+        serde_json::to_vec(&(query, source.id, source.end, start, encoding, first))
+            .map_err(|_| STALE)?,
+    );
     let mut slice = Slice {
         skip: position,
+        binding,
         first_line: first,
         text: String::new(),
         budget: bytes,
@@ -364,19 +379,18 @@ fn read(
         })?;
         Ok(!query.fast || tail || (lines.count < query.limit && slice.text.len() <= bytes))
     })?;
-    if reference.is_some_and(|r| r != scan) {
+    if reference.as_ref().is_some_and(|r| r != &scan) {
         return Err(CHANGED.into());
     }
-    if query.fast {
-        if tail
-            && (tail_start(source, codec, query.limit, work)? != start
-                || start != 0 && lines.total() < query.limit)
-        {
-            return Err(CHANGED.into());
-        }
-        if source.fingerprint(work, start, scan.until)? != scan {
-            return Err(CHANGED.into());
-        }
+    if query.fast
+        && tail
+        && (tail_start(source, codec, query.limit, work)? != start
+            || start != 0 && lines.total() < query.limit)
+    {
+        return Err(CHANGED.into());
+    }
+    if (query.fast || reference.is_none()) && source.fingerprint(work, start, scan.until)? != scan {
+        return Err(CHANGED.into());
     }
     let mut status = format!("encoding={}", codec.name());
     if codec.ambiguous() {
@@ -400,18 +414,14 @@ fn read(
             scan.hash
         ));
     }
-    let binding = Sha256::new().chain_update(
-        serde_json::to_vec(&(query, source.id, source.end, start, codec.name(), first))
-            .map_err(|_| STALE)?,
-    );
     let page = Page {
         status,
         position,
         end: source.end,
         scan,
-        binding,
+        binding: slice.binding,
         text: slice.text,
-        start_line: (!query.fast).then_some(slice.first_line),
+        line_range: (!query.fast).then_some((slice.first_line, lines.total())),
     };
     if let Some(Cursor(_, _, until, tag)) = cursor {
         if position == 0 || slice.skip != 0 || page.text.is_empty() {
@@ -426,7 +436,7 @@ fn read(
         } else {
             return Err(STALE.into());
         };
-        if page.tag(position, checkpoint) != *tag {
+        if page.tag(0, checkpoint) != *tag {
             return Err(STALE.into());
         }
     }
@@ -437,16 +447,13 @@ fn read(
 mod tests {
     use super::*;
     use std::{
+        cell::Cell,
         fs,
-        io::Write,
-        time::{Duration, Instant},
+        io::{Seek, SeekFrom, Write},
     };
 
     fn work() -> Work<'static> {
-        Work {
-            cancelled: &|| false,
-            deadline: Instant::now() + Duration::from_secs(10),
-        }
+        Work::for_test(&|| false)
     }
 
     fn query(path: &Path, mode: Mode) -> Query {
@@ -458,6 +465,39 @@ mod tests {
             pattern: None,
             fast: false,
             continuation: None,
+        }
+    }
+
+    #[test]
+    fn verified_reads_detect_same_size_rewrites_with_restored_timestamp() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("log");
+        for (mode, pattern) in [
+            (Mode::Lines, None),
+            (Mode::Head, None),
+            (Mode::Lines, Some("missing".into())),
+        ] {
+            fs::write(&path, vec![b'a'; BLOCK * 3]).unwrap();
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
+            let mut q = query(&path, mode);
+            q.pattern = pattern;
+            let checks = Cell::new(0);
+            let rewrite = || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 2 {
+                    // Change bytes on both sides of the first block boundary.
+                    let mut file = fs::File::options().write(true).open(&path).unwrap();
+                    for offset in [BLOCK / 2, BLOCK * 2] {
+                        file.seek(SeekFrom::Start(offset as u64)).unwrap();
+                        file.write_all(b"X").unwrap();
+                    }
+                    file.set_modified(modified).unwrap();
+                }
+                false
+            };
+            let result = run(q, &Work::for_test(&rewrite), 8000);
+            assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+            assert_eq!(result.err().as_deref(), Some(CHANGED));
         }
     }
 
