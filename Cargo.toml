@@ -1,0 +1,18 @@
+[package]
+name = "largefile"
+version = "2.0.0-dev"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+description = "Local MCP server for reading, searching and editing large files"
+include = ["src/**/*.rs", "LICENSE"]
+
+[[bin]]
+name = "largefile-mcp"
+path = "src/main.rs"
+
+[dependencies]
+rmcp = { version = "=3.15.0", default-features = false, features = ["server", "transport-io"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+tokio = { version = "=1.54.2", default-features = false, features = ["rt", "io-std", "sync", "time"] }

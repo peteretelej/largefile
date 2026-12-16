@@ -1,0 +1,131 @@
+use std::{sync::Arc, time::Instant};
+
+use rmcp::{
+    RoleServer, ServerHandler,
+    model::{
+        CallToolRequestParams, CallToolResponse, ErrorCode, ErrorData, Implementation,
+        ProtocolVersion, ServerCapabilities, ServerConfig,
+    },
+    service::RequestContext,
+};
+use tokio::sync::Semaphore;
+
+use crate::{config::Config, reply::Budget};
+
+pub struct Server {
+    config: Config,
+    workers: Arc<Semaphore>,
+}
+
+impl Server {
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            workers: Arc::new(Semaphore::new(4)),
+        }
+    }
+}
+
+pub struct Work<'a> {
+    cancelled: &'a dyn Fn() -> bool,
+    pub deadline: Instant,
+}
+
+impl Work<'_> {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if (self.cancelled)() {
+            Err("Request cancelled")
+        } else if Instant::now() >= self.deadline {
+            Err("Deadline reached. Narrow the request")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn dispatch(
+    request: CallToolRequestParams,
+    work: &Work<'_>,
+    budget: &Budget,
+) -> Result<CallToolResponse, ErrorData> {
+    if let Err(reason) = work.check() {
+        return budget.text(true, "", |_| reason.into());
+    }
+    match request.name.as_ref() {
+        "search_content" | "search_directory" => budget.text(
+            true,
+            "Use search with absolute paths, pattern and mode (literal or regex) on servers that list it.",
+            |_| "Retired search tool. Check tools/list.".into(),
+        ),
+        _ => Err(budget.error(ErrorData::new(
+            ErrorCode::METHOD_NOT_FOUND,
+            "Unknown tool. Check tools/list for available names.",
+            None,
+        ))),
+    }
+}
+
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions("Call tools/list for available operations and their arguments.")
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let deadline = self.config.deadline();
+        let budget = Budget {
+            bytes: self.config.output_bytes,
+            legacy: context
+                .protocol_version()
+                .is_none_or(|v| v.as_str() < ProtocolVersion::V_2026_07_28.as_str()),
+            id: context.id,
+        };
+        let Ok(slot) = self.workers.clone().try_acquire_owned() else {
+            return budget.text(true, "", |_| "Server busy. No work started.".into());
+        };
+        let worker_budget = budget.clone();
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            let work = Work {
+                cancelled: &|| context.ct.is_cancelled(),
+                deadline,
+            };
+            dispatch(request, &work, &worker_budget)
+        })
+        .await
+        .map_err(|_| {
+            budget.error(ErrorData::internal_error(
+                "Worker stopped. Verify state before retrying.",
+                None,
+            ))
+        })?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn cancellation_and_expiry_are_distinct() {
+        let mut work = Work {
+            cancelled: &|| false,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        assert_eq!(work.check(), Ok(()));
+        work.deadline = Instant::now();
+        assert_eq!(work.check(), Err("Deadline reached. Narrow the request"));
+        work.cancelled = &|| true;
+        assert_eq!(work.check(), Err("Request cancelled"));
+    }
+}

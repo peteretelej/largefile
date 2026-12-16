@@ -17,3 +17,5 @@ htmlcov/
 
 # Largefile data directories
 .largefile/
+
+/target/
