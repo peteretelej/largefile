@@ -48,6 +48,14 @@ def pypi_files() -> dict:
     return unique([(f["filename"], f["digests"]["sha256"]) for f in files])
 
 
+def wait_for_pypi(expected: dict) -> None:
+    for delay in (0, 5, 10, 20, 40, 60):
+        time.sleep(delay)
+        if not missing(expected, pypi_files()):
+            return
+    raise ValueError("Incomplete PyPI release")
+
+
 def publish_pypi(expected: dict) -> None:
     names = missing(expected, pypi_files())
     if names:
@@ -64,7 +72,7 @@ def publish_pypi(expected: dict) -> None:
             check=True,
             timeout=1200,
         )
-    require(not missing(expected, pypi_files()), "Incomplete PyPI release")
+    wait_for_pypi(expected)
 
 
 def cargo_files() -> dict:

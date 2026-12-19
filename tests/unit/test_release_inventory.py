@@ -387,3 +387,35 @@ def test_no_final_release_before_all_registries_match(monkeypatch, hashes):
     monkeypatch.setattr(publish, "cargo_files", lambda: observed["cargo"])
     publish.github_release(hashes, "abc", True)
     assert updates == [("/releases/1", "PATCH", {"draft": False})]
+
+
+def test_publish_pypi_waits_for_propagation(monkeypatch, tmp_path, hashes):
+    expected = release.inventory(hashes)["pypi"]
+    partial = dict(list(expected.items())[:-1])
+    sleeps = []
+    uploaded = []
+    monkeypatch.setattr(publish, "BUNDLE", tmp_path)
+    monkeypatch.setattr(publish.time, "sleep", sleeps.append)
+    monkeypatch.setattr(
+        publish.subprocess,
+        "run",
+        lambda cmd, **kwargs: uploaded.append(cmd),
+    )
+    responses = iter([{}, partial, expected])
+    monkeypatch.setattr(publish, "pypi_files", lambda: next(responses))
+    publish.publish_pypi(expected)
+    assert len(uploaded) == 1
+    assert sleeps == [0, 5]
+
+    sleeps.clear()
+    monkeypatch.setattr(publish, "pypi_files", lambda: partial)
+    with pytest.raises(ValueError, match="Incomplete PyPI release"):
+        publish.wait_for_pypi(expected)
+    assert sleeps == [0, 5, 10, 20, 40, 60]
+
+    sleeps.clear()
+    name = next(iter(expected))
+    monkeypatch.setattr(publish, "pypi_files", lambda: {name: "0" * 64})
+    with pytest.raises(ValueError, match="conflicting"):
+        publish.wait_for_pypi(expected)
+    assert sleeps == [0]
