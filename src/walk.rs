@@ -312,10 +312,13 @@ impl Kind {
     }
 }
 
-type Children = BTreeMap<(bool, String, String), Kind>;
+type ChildKey = (bool, String, String);
+type Children = BTreeMap<ChildKey, Kind>;
 
-pub enum Traversal {
-    Search,
+const MAX_BATCH: usize = 4096;
+
+pub enum Traversal<'a> {
+    Search(&'a FilenameGlob),
     Find,
     List(usize),
 }
@@ -325,7 +328,7 @@ pub struct Walk<'a> {
     pub work: &'a Work<'a>,
     pub include_hidden: bool,
     pub respect_gitignore: bool,
-    pub traversal: Traversal,
+    pub traversal: Traversal<'a>,
     pub max_depth: usize,
 }
 
@@ -606,36 +609,46 @@ impl Walk<'_> {
         false
     }
 
-    fn children(
+    fn children_batch(
         &self,
-        parent: &mut Entry,
+        dir: &Path,
         depth: usize,
         chain: &Rules,
         report: &mut Report,
-    ) -> Result<Children, String> {
-        let dir = &parent.path;
+        after: Option<&ChildKey>,
+        batch_cap: usize,
+    ) -> Result<(Children, Option<usize>, bool), String> {
+        let first = after.is_none();
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
                 report.io_error(dir, e);
-                return Ok(Children::new());
+                return Ok((Children::new(), None, false));
             }
         };
         let listing = matches!(self.traversal, Traversal::List(_));
         let remaining = match self.traversal {
             Traversal::List(limit) => limit.saturating_sub(report.visited),
             Traversal::Find => self.config.max_files.saturating_sub(report.visited),
-            Traversal::Search => usize::MAX,
+            Traversal::Search(_) => self.config.max_files,
+        };
+        let batch_limit = match self.traversal {
+            Traversal::List(_) => remaining.saturating_add(1).min(batch_cap),
+            Traversal::Find => batch_cap,
+            Traversal::Search(_) => remaining.saturating_add(1).min(batch_cap),
         };
         let mut found = Children::new();
         let mut files = 0;
         let mut count = 0;
+        let mut has_more = false;
         for item in entries {
             self.work.check()?;
             let entry = match item {
                 Ok(entry) => entry,
                 Err(e) => {
-                    report.io_error(dir, e);
+                    if first {
+                        report.io_error(dir, e);
+                    }
                     continue;
                 }
             };
@@ -643,34 +656,63 @@ impl Walk<'_> {
             let metadata = match entry.metadata() {
                 Ok(meta) => meta,
                 Err(e) => {
-                    report.io_error(&path, e);
+                    if first {
+                        report.io_error(&path, e);
+                    }
                     continue;
                 }
             };
             if path.to_str().is_none() {
-                report.skipped += 1;
-                report.issue(dir, "non_utf8_path");
+                if first {
+                    report.skipped += 1;
+                    report.issue(dir, "non_utf8_path");
+                }
                 continue;
             }
             let is_link = link(&metadata);
             let directory = metadata.is_dir() && !is_link;
             if self.excluded(&path, directory, chain) {
-                report.exclude(&path);
+                if first {
+                    report.exclude(&path);
+                }
                 continue;
             }
             if is_link {
-                if !self.respect_gitignore || !matches!(name(&path), ".ignore" | ".gitignore") {
+                if first
+                    && (!self.respect_gitignore || !matches!(name(&path), ".ignore" | ".gitignore"))
+                {
                     report.skipped_link(&path);
                 }
                 if !listing {
                     continue;
                 }
             } else if !directory && !metadata.is_file() {
-                report.skipped += 1;
+                if first {
+                    report.skipped += 1;
+                }
+                continue;
+            } else if !directory
+                && let Traversal::Search(include) = self.traversal
+                && !include.is_match(name(&path))?
+            {
+                if first {
+                    report.exclude(&path);
+                }
                 continue;
             }
-            count += 1;
+            if first {
+                count += 1;
+            }
             if depth == self.max_depth {
+                continue;
+            }
+            let filename = name(&path);
+            let key = (
+                directory != listing,
+                filename.to_lowercase(),
+                filename.to_owned(),
+            );
+            if after.is_some_and(|prev| key <= *prev) {
                 continue;
             }
             let kind = if is_link {
@@ -680,35 +722,53 @@ impl Walk<'_> {
             } else {
                 Kind::file(&metadata)
             };
-            let filename = name(&path);
-            let key = (
-                directory != listing,
-                filename.to_lowercase(),
-                filename.to_owned(),
-            );
             if found.insert(key, kind).is_none() && !directory {
                 files += 1;
             }
             // Keep the first unchecked entry. Find visits files before directories,
             // so only a full file budget plus one file can rule out subtrees.
-            if listing || files > remaining {
-                while found.len() > remaining.saturating_add(1) {
-                    found.pop_last();
-                }
+            let cap = if matches!(self.traversal, Traversal::Find) && files > remaining {
+                remaining.saturating_add(1).min(batch_limit)
+            } else {
+                batch_limit
+            };
+            while found.len() > cap {
+                found.pop_last();
+                has_more = true;
             }
         }
-        parent.children = Some(count);
-        Ok(found)
+        if matches!(self.traversal, Traversal::List(_))
+            && batch_limit == remaining.saturating_add(1)
+        {
+            has_more = false;
+        }
+        if matches!(self.traversal, Traversal::Find)
+            && files > remaining
+            && remaining.saturating_add(1) <= batch_limit
+        {
+            has_more = false;
+        }
+        Ok((found, first.then_some(count), has_more))
     }
 
     pub fn visit(
         &self,
         root: &Path,
         report: &mut Report,
+        visit: impl FnMut(Entry, &mut Report) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        self.visit_with_batch_cap(root, report, MAX_BATCH, visit)
+    }
+
+    fn visit_with_batch_cap(
+        &self,
+        root: &Path,
+        report: &mut Report,
+        batch_cap: usize,
         mut visit: impl FnMut(Entry, &mut Report) -> Result<bool, String>,
     ) -> Result<(), String> {
         self.work.check()?;
-        let allow_file = matches!(self.traversal, Traversal::Search);
+        let allow_file = matches!(self.traversal, Traversal::Search(_));
         let listing = matches!(self.traversal, Traversal::List(_));
         // A trailing slash would resolve a directory symlink before inspection on Unix.
         let meta = match fs::symlink_metadata(root.components().as_path()) {
@@ -764,6 +824,12 @@ impl Walk<'_> {
         }
         if !metadata.is_dir() {
             if metadata.is_file() {
+                if let Traversal::Search(include) = self.traversal
+                    && !include.is_match(name(root))?
+                {
+                    report.exclude(&base);
+                    return Ok(());
+                }
                 visit(
                     Entry {
                         relative: PathBuf::from(name(root)),
@@ -781,21 +847,61 @@ impl Walk<'_> {
         }
         enum Step {
             Root,
-            Children(PathBuf, Children, usize),
+            Children {
+                dir: PathBuf,
+                children: Children,
+                depth: usize,
+                chain_len: usize,
+                last_key: Option<ChildKey>,
+                has_more: bool,
+            },
         }
         let mut stack = vec![Step::Root];
         while let Some(step) = stack.pop() {
             self.work.check()?;
             let (path, kind) = match step {
                 Step::Root => (base.clone(), Kind::Directory),
-                Step::Children(dir, mut children, n) => {
-                    let Some(((_, _, filename), kind)) = children.pop_first() else {
-                        chain.truncate(n);
+                Step::Children {
+                    dir,
+                    mut children,
+                    depth,
+                    chain_len,
+                    mut last_key,
+                    mut has_more,
+                } => {
+                    let next = loop {
+                        if let Some((key, kind)) = children.pop_first() {
+                            let path = dir.join(&key.2);
+                            last_key = Some(key);
+                            stack.push(Step::Children {
+                                dir,
+                                children,
+                                depth,
+                                chain_len,
+                                last_key,
+                                has_more,
+                            });
+                            break Some((path, kind));
+                        }
+                        if !has_more {
+                            chain.truncate(chain_len);
+                            break None;
+                        }
+                        let (batch, _, more) = self.children_batch(
+                            &dir,
+                            depth,
+                            &chain,
+                            report,
+                            last_key.as_ref(),
+                            batch_cap,
+                        )?;
+                        children = batch;
+                        has_more = more;
+                    };
+                    let Some(item) = next else {
                         continue;
                     };
-                    let path = dir.join(filename);
-                    stack.push(Step::Children(dir, children, n));
-                    (path, kind)
+                    item
                 }
             };
             let depth = stack.len();
@@ -837,8 +943,17 @@ impl Walk<'_> {
             }
             let n = chain.len();
             self.rules(&entry.path, &mut chain, report)?;
-            let children = self.children(&mut entry, depth, &chain, report)?;
-            stack.push(Step::Children(entry.path.clone(), children, n));
+            let (children, count, has_more) =
+                self.children_batch(&entry.path, depth, &chain, report, None, batch_cap)?;
+            entry.children = count;
+            stack.push(Step::Children {
+                dir: entry.path.clone(),
+                children,
+                depth,
+                chain_len: n,
+                last_key: None,
+                has_more,
+            });
             if listing && depth > 0 && !visit(entry, report)? {
                 break;
             }
@@ -1047,24 +1162,118 @@ mod tests {
                 traversal,
                 max_depth: 2,
             };
-            let mut parent = Entry {
-                path: dir.path().to_owned(),
-                relative: PathBuf::new(),
-                kind: Kind::Directory,
-                children: None,
-            };
             let mut report = Report {
                 visited: 1,
                 ..Report::default()
             };
-            let children = walk
-                .children(&mut parent, 1, &Rules::new(), &mut report)
+            let (children, count, has_more) = walk
+                .children_batch(dir.path(), 1, &Rules::new(), &mut report, None, MAX_BATCH)
                 .unwrap();
             let retained: Vec<_> = children.keys().map(|(_, _, name)| name.as_str()).collect();
             assert_eq!(retained, expected);
-            assert_eq!(parent.children, Some(5));
+            assert_eq!(count, Some(5));
+            assert!(!has_more);
             assert_eq!(report.excluded, 1);
         }
+    }
+
+    #[test]
+    fn search_batch_retains_only_bounded_candidates_and_filters_include_pattern() {
+        let dir = tempfile::tempdir().unwrap();
+        for filename in [".hidden.rs", "d.rs", "c.txt", "b.rs", "a.txt", "a.rs"] {
+            fs::write(dir.path().join(filename), "").unwrap();
+        }
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        let mut config = Config::from_env();
+        config.ignored_dirs.clear();
+        config.max_files = 1;
+        let work = Work::for_test(&|| false);
+        let include = glob("*.rs").unwrap();
+        let walk = Walk {
+            config: &config,
+            work: &work,
+            include_hidden: false,
+            respect_gitignore: false,
+            traversal: Traversal::Search(&include),
+            max_depth: usize::MAX,
+        };
+        let mut report = Report::default();
+        let (children, count, has_more) = walk
+            .children_batch(dir.path(), 0, &Rules::new(), &mut report, None, MAX_BATCH)
+            .unwrap();
+        let retained: Vec<_> = children.keys().map(|(_, _, name)| name.as_str()).collect();
+        assert_eq!(retained, vec!["a.rs", "b.rs"]);
+        assert_eq!(count, Some(4));
+        assert!(has_more);
+        // .hidden.rs + a.txt + c.txt
+        assert_eq!(report.excluded, 3);
+    }
+
+    #[test]
+    fn batched_directory_traversal_visits_all_entries_in_exact_order_without_duplicate_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
+        for filename in [
+            ".hidden", "f.txt", "e.log", "d.txt", "c.txt", "B.txt", "a.txt",
+        ] {
+            fs::write(root.join(filename), "hit").unwrap();
+        }
+        fs::create_dir(root.join("sub_a")).unwrap();
+        fs::write(root.join("sub_a/1.txt"), "hit").unwrap();
+        fs::write(root.join("sub_a/2.txt"), "hit").unwrap();
+        fs::write(root.join("sub_a/3.txt"), "hit").unwrap();
+        fs::create_dir(root.join("sub_b")).unwrap();
+        fs::write(root.join("sub_b/z.txt"), "hit").unwrap();
+
+        let mut config = Config::from_env();
+        config.ignored_dirs.clear();
+        config.max_files = 100;
+        let work = Work::for_test(&|| false);
+        let include = glob("*.txt").unwrap();
+        let walk = Walk {
+            config: &config,
+            work: &work,
+            include_hidden: false,
+            respect_gitignore: false,
+            traversal: Traversal::Search(&include),
+            max_depth: usize::MAX,
+        };
+
+        let mut full_report = Report::default();
+        let mut full_order = Vec::new();
+        walk.visit(&root, &mut full_report, |entry, _| {
+            full_order.push(display(&entry.relative));
+            Ok(true)
+        })
+        .unwrap();
+
+        let mut batched_report = Report::default();
+        let mut batched_order = Vec::new();
+        walk.visit_with_batch_cap(&root, &mut batched_report, 2, |entry, _| {
+            batched_order.push(display(&entry.relative));
+            Ok(true)
+        })
+        .unwrap();
+
+        assert_eq!(
+            batched_order,
+            vec![
+                "a.txt",
+                "B.txt",
+                "c.txt",
+                "d.txt",
+                "f.txt",
+                "sub_a/1.txt",
+                "sub_a/2.txt",
+                "sub_a/3.txt",
+                "sub_b/z.txt",
+            ]
+        );
+        assert_eq!(batched_order, full_order);
+        // .hidden + e.log, counted exactly once across all batches.
+        assert_eq!(batched_report.excluded, 2);
+        assert_eq!(full_report.excluded, 2);
     }
 
     #[test]

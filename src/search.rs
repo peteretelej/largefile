@@ -485,7 +485,7 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
         work,
         include_hidden: q.include_hidden,
         respect_gitignore: q.respect_gitignore.unwrap_or(config.respect_gitignore),
-        traversal: walk::Traversal::Search,
+        traversal: walk::Traversal::Search(&include),
         max_depth: usize::MAX,
     };
     let mut resume = q.continuation.as_deref().map(Cursor::parse).transpose()?;
@@ -539,10 +539,6 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
     for (index, path) in q.paths.iter().enumerate() {
         let root = index + 1;
         let result = walk.visit(path, &mut report, |entry, report| {
-            if !include.is_match(walk::name(&entry.relative))? {
-                report.exclude(&entry.path);
-                return Ok(true);
-            }
             if q.paths.len() > 1 && !seen.insert(entry.path.clone()) {
                 report.overlaps += 1;
                 return Ok(true);

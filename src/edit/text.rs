@@ -10,12 +10,36 @@ use crate::{
     server::Work,
 };
 
-fn fold(text: &str) -> Cow<'_, str> {
-    if text.contains('\r') {
-        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        Cow::Borrowed(text)
+const MEMORY: &str = "Insufficient memory for edit";
+
+fn try_push_str(out: &mut String, part: &str) -> Result<(), String> {
+    out.try_reserve(part.len()).map_err(|_| MEMORY)?;
+    out.push_str(part);
+    Ok(())
+}
+
+fn fold(text: &str) -> Result<Cow<'_, str>, String> {
+    if !text.contains('\r') {
+        return Ok(Cow::Borrowed(text));
     }
+    let mut out = String::new();
+    out.try_reserve_exact(folded_len(text))
+        .map_err(|_| MEMORY)?;
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            out.push_str(&text[start..i]);
+            out.push('\n');
+            i += 1 + usize::from(bytes.get(i + 1) == Some(&b'\n'));
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[start..]);
+    Ok(Cow::Owned(out))
 }
 
 fn endings(text: &str) -> impl Iterator<Item = &str> {
@@ -91,7 +115,7 @@ struct Span {
 }
 
 fn locate_changes(text: &str, changes: Vec<Change>, work: &Work<'_>) -> Result<Vec<Span>, String> {
-    let view = fold(text);
+    let view = fold(text)?;
     let mut matches = Vec::new();
     for (i, change) in changes.into_iter().enumerate() {
         let needle = &change.search;
@@ -120,13 +144,14 @@ fn locate_changes(text: &str, changes: Vec<Change>, work: &Work<'_>) -> Result<V
             .next()
             .or_else(|| endings(&text[..start]).last())
             .unwrap_or("\n");
+        let folded_replacement = fold(&replacement)?;
         let mut adapted = String::new();
-        for (i, part) in fold(&replacement).split('\n').enumerate() {
+        for (i, part) in folded_replacement.split('\n').enumerate() {
             if i > 0 {
                 eol = old.next().unwrap_or(eol);
                 append(&mut adapted, eol)?;
             }
-            adapted.push_str(part);
+            try_push_str(&mut adapted, part)?;
         }
         spans.push(Span {
             range: start..end,
@@ -145,12 +170,16 @@ fn diff(text: &str, spans: &[Span], work: &Work<'_>) -> Result<String, String> {
         work.check()?;
         line += endings(&text[pos..span.range.start]).count();
         pos = span.range.start;
-        let before = fold(&text[span.range.clone()]);
-        let after = fold(&span.replacement);
-        let _ = writeln!(out, "@@ line {line} @@");
+        let before = fold(&text[span.range.clone()])?;
+        let after = fold(&span.replacement)?;
+        let header = format!("@@ line {line} @@\n");
+        try_push_str(&mut out, &header)?;
         if before.len() + after.len() > 16384 {
             for (tag, part) in [('-', before), ('+', after)] {
                 for line in part.lines() {
+                    work.check()?;
+                    out.try_reserve(line.len().checked_add(2).ok_or(MEMORY)?)
+                        .map_err(|_| MEMORY)?;
                     let _ = writeln!(out, "{tag}{line}");
                 }
             }
@@ -159,6 +188,8 @@ fn diff(text: &str, spans: &[Span], work: &Work<'_>) -> Result<String, String> {
                 .deadline(work.deadline)
                 .diff_lines(before.as_ref(), after.as_ref());
             for change in delta.iter_all_changes() {
+                out.try_reserve(change.value().len().checked_add(1).ok_or(MEMORY)?)
+                    .map_err(|_| MEMORY)?;
                 let _ = write!(out, "{}{change}", change.tag());
             }
         }
@@ -171,12 +202,19 @@ fn append(out: &mut String, part: &str) -> Result<(), String> {
     if out.ends_with('\r') && part.starts_with('\n') {
         return Err("Edit would merge two line endings. Include more context".into());
     }
-    out.push_str(part);
-    Ok(())
+    try_push_str(out, part)
 }
 
 fn replace(text: &str, spans: &[Span]) -> Result<String, String> {
+    let mut total = text.len();
+    for span in spans {
+        total = total
+            .checked_sub(span.range.len())
+            .and_then(|n| n.checked_add(span.replacement.len()))
+            .ok_or(MEMORY)?;
+    }
     let mut result = String::new();
+    result.try_reserve_exact(total).map_err(|_| MEMORY)?;
     let mut start = 0;
     for span in spans {
         append(&mut result, &text[start..span.range.start])?;
@@ -209,6 +247,7 @@ fn utf7(
     let input = std::str::from_utf8(&raw).map_err(|_| INVALID)?;
     let runs = regex::Regex::new(r"\+[a-zA-Z0-9+/]+-?|\+-|[^+]+").map_err(|e| e.to_string())?;
     let mut out = String::new();
+    out.try_reserve(raw.len()).map_err(|_| MEMORY)?;
     let mut pos = 0;
     let mut pending = spans.iter().peekable();
     let mut skip = 0;
@@ -226,42 +265,60 @@ fn utf7(
             return Err(INVALID.into());
         }
         if skip <= pos && pending.peek().is_none_or(|s| s.range.start >= end) {
-            out.push_str(bytes);
+            try_push_str(&mut out, bytes)?;
         } else {
             let shifted = bytes.starts_with('+') && bytes != "+-";
             let mut run = String::new();
             if token.start() == 0 {
-                run.push('\u{feff}');
+                try_push_str(&mut run, "\u{feff}")?;
             }
             let mut start = pos.max(skip);
             if shifted && start < end {
                 check_alignment(&text[pos..start], "")?;
             }
             while let Some(span) = pending.next_if(|s| s.range.start < end) {
-                run.push_str(&text[start..span.range.start]);
+                try_push_str(&mut run, &text[start..span.range.start])?;
                 if shifted {
                     if span.range.end < end {
                         check_alignment(&text[span.range.clone()], &span.replacement)?;
                     }
-                    run.push_str(&span.replacement);
+                    try_push_str(&mut run, &span.replacement)?;
                 } else {
+                    let needed = span
+                        .replacement
+                        .len()
+                        .checked_mul(4)
+                        .and_then(|n| n.checked_add(4))
+                        .ok_or(MEMORY)?;
+                    run.try_reserve(needed).map_err(|_| MEMORY)?;
                     MAIL.encode_append(&span.replacement, &mut run);
                 }
                 start = span.range.end;
                 skip = start;
             }
             if start < end {
-                run.push_str(&text[start..end]);
+                try_push_str(&mut run, &text[start..end])?;
             }
             if shifted && !run.is_empty() {
-                let units: Vec<_> = run.encode_utf16().flat_map(u16::to_be_bytes).collect();
+                let unit_bytes = run.encode_utf16().count().checked_mul(2).ok_or(MEMORY)?;
+                let mut units = Vec::new();
+                units.try_reserve_exact(unit_bytes).map_err(|_| MEMORY)?;
+                for unit in run.encode_utf16() {
+                    units.extend_from_slice(&unit.to_be_bytes());
+                }
+                let encoded = unit_bytes
+                    .checked_mul(4)
+                    .map(|n| n.div_ceil(3))
+                    .and_then(|n| n.checked_add(2))
+                    .ok_or(MEMORY)?;
+                out.try_reserve(encoded).map_err(|_| MEMORY)?;
                 out.push('+');
                 STANDARD_NO_PAD.encode_append(units, &mut out);
                 if bytes.ends_with('-') {
                     out.push('-');
                 }
             } else {
-                out.push_str(&run);
+                try_push_str(&mut out, &run)?;
             }
         }
         pos = end;
@@ -282,52 +339,133 @@ pub fn apply(
     if codec.ambiguous() {
         return Err("Ambiguous encoding is read-only".into());
     }
+    usize::try_from(source.end).map_err(|_| MEMORY)?;
     let mut text = String::new();
     let scan = source.stream(work, codec, 0, |chunk| {
         if chunk.contains('\0') {
             return Err("NUL data is read-only".into());
         }
-        text.try_reserve(chunk.len())
-            .map_err(|_| "Insufficient memory for edit")?;
-        text.push_str(chunk);
+        try_push_str(&mut text, chunk)?;
         Ok(true)
     })?;
     let spans = locate_changes(&text, changes, work)?;
     let changed = replace(&text, &spans)?;
     let preview = diff(&text, &spans, work)?;
     work.check()?;
-    let mut out = source.sample[..codec.bom()].to_vec();
-    match codec {
-        Codec::Text(enc, 0) if enc == UTF_8 => out = changed.into_bytes(),
-        Codec::Text(enc, _) if enc == UTF_8 => out.extend_from_slice(changed.as_bytes()),
+    let bom = codec.bom();
+    let out = match codec {
+        Codec::Utf7 => utf7(source, &text, &spans, &changed, work)?,
+        Codec::Text(enc, 0) if enc == UTF_8 => {
+            drop(spans);
+            drop(text);
+            changed.into_bytes()
+        }
+        Codec::Text(enc, _) if enc == UTF_8 => {
+            drop(spans);
+            drop(text);
+            let total = bom.checked_add(changed.len()).ok_or(MEMORY)?;
+            let mut out = Vec::new();
+            out.try_reserve_exact(total).map_err(|_| MEMORY)?;
+            out.extend_from_slice(&source.sample[..bom]);
+            out.extend_from_slice(changed.as_bytes());
+            out
+        }
         Codec::Text(enc, _) => {
+            drop(spans);
+            drop(text);
+            let total = changed
+                .encode_utf16()
+                .count()
+                .checked_mul(2)
+                .and_then(|n| n.checked_add(bom))
+                .ok_or(MEMORY)?;
+            let mut out = Vec::new();
+            out.try_reserve_exact(total).map_err(|_| MEMORY)?;
+            out.extend_from_slice(&source.sample[..bom]);
             for (i, unit) in changed.encode_utf16().enumerate() {
                 if i.is_multiple_of(BLOCK) {
                     work.check()?;
                 }
-                out.extend(if enc == UTF_16LE {
+                out.extend_from_slice(&if enc == UTF_16LE {
                     unit.to_le_bytes()
                 } else {
                     unit.to_be_bytes()
                 });
             }
+            out
         }
         Codec::Utf32Le | Codec::Utf32Be => {
+            drop(spans);
+            drop(text);
+            let total = changed
+                .chars()
+                .count()
+                .checked_mul(4)
+                .and_then(|n| n.checked_add(bom))
+                .ok_or(MEMORY)?;
+            let mut out = Vec::new();
+            out.try_reserve_exact(total).map_err(|_| MEMORY)?;
+            out.extend_from_slice(&source.sample[..bom]);
             for (i, ch) in changed.chars().enumerate() {
                 if i.is_multiple_of(BLOCK) {
                     work.check()?;
                 }
-                out.extend(if codec == Codec::Utf32Le {
+                out.extend_from_slice(&if codec == Codec::Utf32Le {
                     (ch as u32).to_le_bytes()
                 } else {
                     (ch as u32).to_be_bytes()
                 });
             }
+            out
         }
-        Codec::Utf7 => out = utf7(source, &text, &spans, &changed, work)?,
-    }
+    };
     if Source::detect(&out[..8192.min(out.len())], out.len() as u64)?[0] != codec {
         return Err("Edit would change the encoding signature".into());
     }
     Ok((scan.hash, out, preview))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fold_matches_crlf_cr_and_multibyte_sequences() {
+        for input in [
+            "plain\nlf\n",
+            "a\r\nb\rc\r\r\nd\r",
+            "é\r\n文\r🎉\r\n",
+            "\r\n\r\r\n",
+        ] {
+            let expected = input.replace("\r\n", "\n").replace('\r', "\n");
+            let actual = fold(input).unwrap();
+            assert_eq!(actual.as_ref(), expected);
+            assert_eq!(actual.len(), folded_len(input));
+            assert_eq!(matches!(actual, Cow::Borrowed(_)), !input.contains('\r'));
+        }
+    }
+
+    #[test]
+    fn replace_preserves_exact_length_and_rejects_crlf_merge() {
+        let text = "alpha\r\nbeta\r\ngamma";
+        let spans = vec![
+            Span {
+                range: 0..5,
+                replacement: "ALPHA_LONG".into(),
+            },
+            Span {
+                range: 7..11,
+                replacement: "B".into(),
+            },
+        ];
+        let out = replace(text, &spans).unwrap();
+        assert_eq!(out, "ALPHA_LONG\r\nB\r\ngamma");
+
+        let merge = vec![Span {
+            range: 5..6,
+            replacement: "\r".into(),
+        }];
+        let err = replace("hello\r\nworld", &merge).unwrap_err();
+        assert!(err.contains("merge two line endings"), "{err}");
+    }
 }

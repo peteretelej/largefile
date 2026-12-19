@@ -1,6 +1,8 @@
 mod backup;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 mod text;
 #[cfg(windows)]
 mod windows;
@@ -10,7 +12,6 @@ use std::{
     fs::{self, File, Permissions},
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
 };
 
 use serde::Deserialize;
@@ -23,10 +24,12 @@ use crate::{
     server::Work,
 };
 use backup::Store;
+#[cfg(target_os = "linux")]
+use linux as platform_acl;
+#[cfg(target_os = "macos")]
+use macos as platform_acl;
 #[cfg(windows)]
 use windows::single_link;
-
-pub static MUTATION: Mutex<()> = Mutex::new(());
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,11 +79,12 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 fn read_bytes(source: &mut Source, work: &Work<'_>) -> Result<Vec<u8>, String> {
+    let end = usize::try_from(source.end).map_err(|_| "Insufficient memory for restore")?;
     let mut out = Vec::new();
-    while (out.len() as u64) < source.end {
+    while out.len() < end {
         work.check()?;
         let pos = out.len();
-        let size = BLOCK.min(source.end as usize - pos);
+        let size = BLOCK.min(end - pos);
         out.try_reserve(size)
             .map_err(|_| "Insufficient memory for restore")?;
         out.resize(pos + size, 0);
@@ -94,7 +98,7 @@ pub struct Plan {
     target: PathBuf,
     source: Source,
     permissions: Permissions,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     acl: Option<Vec<u8>>,
     store: Option<Store>,
     bytes: Vec<u8>,
@@ -146,17 +150,19 @@ pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, S
         }
         #[cfg(windows)]
         windows::check_streams(&source.file)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        platform_acl::check_xattrs(&source.file)?;
         let dir = config
             .backup_dir
             .as_deref()
             .ok_or("Set LARGEFILE_BACKUP_DIR")?;
         Some(Store::inspect(dir, &path, &target, work)?)
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let acl = if preview {
         None
     } else {
-        linux::read_acl(&source.file).map_err(|e| format!("Cannot read file ACL. {e}"))?
+        platform_acl::read_acl(&source.file).map_err(|e| format!("Cannot read file ACL. {e}"))?
     };
     let editing = matches!(&query, Query::Edit(_));
     let (before, bytes, diff) = match query {
@@ -194,7 +200,7 @@ pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, S
         target,
         source,
         permissions,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         acl,
         store,
         bytes,
@@ -232,12 +238,11 @@ fn temp(dir: &Path, original: Option<&File>) -> Result<(NamedTempFile, Cleanup),
     #[cfg(windows)]
     windows::permissions(&temp, original)
         .map_err(|e| format!("Cannot preserve file access. {e}"))?;
-    #[cfg(target_os = "linux")]
-    if original.is_none() {
-        linux::clear_acl(temp.as_file()).map_err(|e| format!("Cannot clear backup ACL. {e}"))?;
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
+    #[cfg(unix)]
     let _ = original;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    platform_acl::clear_acl(temp.as_file())
+        .map_err(|e| format!("Cannot clear temporary file ACL. {e}"))?;
     Ok((temp, guard))
 }
 
@@ -283,8 +288,8 @@ impl Plan {
         {
             return Err(CHANGED.into());
         }
-        #[cfg(target_os = "linux")]
-        if linux::read_acl(&self.source.file).map_err(|_| CHANGED)? != self.acl {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if platform_acl::read_acl(&self.source.file).map_err(|_| CHANGED)? != self.acl {
             return Err(CHANGED.into());
         }
         Ok(())
@@ -325,8 +330,8 @@ impl Plan {
                 )
                 .map_err(|e| format!("Cannot preserve ownership. {e}"))?;
             }
-            #[cfg(target_os = "linux")]
-            linux::apply_acl(replacement.as_file(), self.acl.as_deref())
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            platform_acl::apply_acl(replacement.as_file(), self.acl.as_deref())
                 .map_err(|e| format!("Cannot preserve file ACL. {e}"))?;
             replacement
                 .as_file()
@@ -341,8 +346,8 @@ impl Plan {
             {
                 return Err("Cannot preserve file permissions".into());
             }
-            #[cfg(target_os = "linux")]
-            if linux::read_acl(replacement.as_file())
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if platform_acl::read_acl(replacement.as_file())
                 .map_err(|e| format!("Cannot preserve file ACL. {e}"))?
                 != self.acl
             {
@@ -378,6 +383,8 @@ impl Plan {
             verify_path(replacement.path(), replacement.as_file())?;
             #[cfg(windows)]
             windows::check_streams(&self.source.file)?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            platform_acl::check_xattrs(&self.source.file)?;
             // Windows refuses to replace a destination with open handles.
             drop(writable);
             drop(self.source.file);

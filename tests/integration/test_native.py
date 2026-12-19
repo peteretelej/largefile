@@ -1784,6 +1784,7 @@ def test_search_filename_order_and_threshold(native_binary, tmp_path):
         ("typescript/vscode-extension.ts", "function wrap()", 45, 56),
         ("rust/serde-derive.rs", "fn precondition()", 71, 74),
         ("go/docker-daemon.go", "ID()", 158, 160),
+        ("go/docker-daemon.go", "struct Daemon", 99, 155),
         ("java/spring-application.java", "getApplicationName()", 72, 72),
         ("csharp/inventory-service.cs", "Value()", 33, 36),
         ("powershell/deploy-pipeline.ps1", "function Resolve-Target", 5, 8),
@@ -2389,3 +2390,227 @@ def test_linux_posix_acl_preservation(native_binary, tmp_path):
                     assert_no_acl(backup_file)
 
         asyncio.run(run())
+
+
+def test_linux_user_xattr_survives_edit_and_restore_attempts(
+    native_binary: Path, tmp_path: Path
+) -> None:
+    if sys.platform != "linux":
+        pytest.skip("Linux extended attribute test")
+    else:
+        unsupported = {errno.EOPNOTSUPP, errno.ENOTSUP}
+        path = tmp_path / "file"
+        path.write_bytes(b"original")
+        args = {"absolute_file_path": str(path)}
+        backups = tmp_path / "backups"
+
+        async def run() -> None:
+            async with server(native_binary, tmp_path) as p:
+                result, _ = await invoke(
+                    p,
+                    "edit_content",
+                    **args,
+                    changes=[{"search": "original", "replace": "edited"}],
+                )
+                try:
+                    os.setxattr(path, "user.annotation", b"metadata")
+                except OSError as exc:
+                    if exc.errno in unsupported:
+                        pytest.skip("Filesystem lacks user extended attributes")
+                    raise
+                preview, _ = await invoke(
+                    p,
+                    "edit_content",
+                    **args,
+                    preview=True,
+                    changes=[{"search": "edited", "replace": "new"}],
+                )
+                assert preview["committed"] == "false" and preview["preview"] == "true"
+                for tool, options in [
+                    (
+                        "edit_content",
+                        {"changes": [{"search": "edited", "replace": "new"}]},
+                    ),
+                    ("revert_edit", {"backup_id": result["backup_id"]}),
+                ]:
+                    error = await rejected(p, tool, **args, **options)
+                    assert "committed=false" in error and "extended attributes" in error
+                    assert path.read_bytes() == b"edited"
+                    assert os.getxattr(path, "user.annotation") == b"metadata"
+                    assert list(backups.iterdir()) == [backups / result["backup_id"]]
+
+        asyncio.run(run())
+
+
+def test_windows_protected_dacl_preserved(native_binary: Path, tmp_path: Path) -> None:
+    if sys.platform != "win32":
+        pytest.skip("Windows DACL protection test")
+    else:
+        import ctypes
+        from ctypes import wintypes
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi32.GetNamedSecurityInfoW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+        advapi32.SetNamedSecurityInfoW.argtypes = [
+            wintypes.LPWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+        advapi32.GetSecurityDescriptorControl.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.WORD),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetSecurityDescriptorControl.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+
+        se_file_object = 1
+        dacl_info = 0x00000004
+        protected_dacl = 0x80000000
+        unprotected_dacl = 0x20000000
+        se_dacl_protected = 0x1000
+
+        def read_dacl_protected(target: Path) -> bool:
+            sd = ctypes.c_void_p()
+            rc = advapi32.GetNamedSecurityInfoW(
+                str(target),
+                se_file_object,
+                dacl_info,
+                None,
+                None,
+                None,
+                None,
+                ctypes.byref(sd),
+            )
+            assert rc == 0, f"GetNamedSecurityInfoW failed: {rc}"
+            try:
+                control = wintypes.WORD()
+                revision = wintypes.DWORD()
+                ok = advapi32.GetSecurityDescriptorControl(
+                    sd, ctypes.byref(control), ctypes.byref(revision)
+                )
+                assert ok != 0
+                return bool(control.value & se_dacl_protected)
+            finally:
+                kernel32.LocalFree(sd)
+
+        def set_dacl_protected(target: Path, protect: bool) -> None:
+            dacl = ctypes.c_void_p()
+            sd = ctypes.c_void_p()
+            rc = advapi32.GetNamedSecurityInfoW(
+                str(target),
+                se_file_object,
+                dacl_info,
+                None,
+                None,
+                ctypes.byref(dacl),
+                None,
+                ctypes.byref(sd),
+            )
+            assert rc == 0, f"GetNamedSecurityInfoW failed: {rc}"
+            try:
+                flag = protected_dacl if protect else unprotected_dacl
+                rc = advapi32.SetNamedSecurityInfoW(
+                    str(target),
+                    se_file_object,
+                    dacl_info | flag,
+                    None,
+                    None,
+                    dacl,
+                    None,
+                )
+                assert rc == 0, f"SetNamedSecurityInfoW failed: {rc}"
+            finally:
+                kernel32.LocalFree(sd)
+
+        protected_path = tmp_path / "protected.txt"
+        protected_path.write_bytes(b"original\n")
+        set_dacl_protected(protected_path, True)
+        assert read_dacl_protected(protected_path) is True
+
+        unprotected_path = tmp_path / "unprotected.txt"
+        unprotected_path.write_bytes(b"original\n")
+        set_dacl_protected(unprotected_path, False)
+        assert read_dacl_protected(unprotected_path) is False
+
+        async def run() -> None:
+            async with server(native_binary, tmp_path) as p:
+                for target, expected in [
+                    (protected_path, True),
+                    (unprotected_path, False),
+                ]:
+                    edited, _ = await invoke(
+                        p,
+                        "edit_content",
+                        absolute_file_path=str(target),
+                        changes=[{"search": "original", "replace": "edited"}],
+                    )
+                    assert target.read_bytes() == b"edited\n"
+                    assert read_dacl_protected(target) is expected
+
+                    await invoke(
+                        p,
+                        "revert_edit",
+                        absolute_file_path=str(target),
+                        backup_id=edited["backup_id"],
+                    )
+                    assert target.read_bytes() == b"original\n"
+                    assert read_dacl_protected(target) is expected
+
+        asyncio.run(run())
+
+
+def test_rust_and_go_type_outlines(native_binary: Path, tmp_path: Path) -> None:
+    rust_file = tmp_path / "types.rs"
+    rust_file.write_text(
+        "enum Color {\n    Red,\n    Blue,\n}\n\ntrait Runner {\n    fn run(&self) {}\n}\n",
+        encoding="utf-8",
+    )
+    go_file = tmp_path / "types.go"
+    go_file.write_text(
+        "package demo\n\ntype Runner interface {\n    Run() error\n}\n\ntype Box[T any] struct {\n    Value T\n}\n",
+        encoding="utf-8",
+    )
+
+    async def run() -> None:
+        async with server(native_binary, tmp_path) as p:
+            header, rows = await invoke(
+                p, "get_overview", absolute_file_path=str(rust_file)
+            )
+            assert header["outline_status"] == "ok"
+            assert "1-4 enum - enum Color" in rows
+            assert "6-8 trait - trait Runner" in rows
+            enclosing, body = await invoke(
+                p, "read_enclosing", absolute_file_path=str(rust_file), line=2
+            )
+            assert enclosing["span"] == "1-4" and "enum Color" in body
+
+            header, rows = await invoke(
+                p, "get_overview", absolute_file_path=str(go_file)
+            )
+            assert header["outline_status"] == "ok"
+            assert "3-5 interface - interface Runner" in rows
+            assert "7-9 struct - struct Box" in rows
+            enclosing, body = await invoke(
+                p, "read_enclosing", absolute_file_path=str(go_file), line=4
+            )
+            assert enclosing["span"] == "3-5" and "Runner interface" in body
+
+    asyncio.run(run())

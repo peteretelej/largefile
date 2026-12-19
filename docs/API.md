@@ -107,7 +107,7 @@ Supply `absolute_file_path`. Pass the complete native `backup_id` or a 1.1.0 dec
 
 ### Check the outcome of either write
 
-On Windows, edits and restores refuse to replace files with named data streams or files whose streams cannot be checked. Backups contain only the main data stream. You can still read the file and preview an edit.
+On Windows, edits and restores refuse to replace files with named data streams or files whose streams cannot be checked. On Linux and macOS, they refuse to replace files with user extended attributes or resource forks, or files whose attributes cannot be checked. Backups contain only the main file data. You can still read the file and preview an edit.
 
 Check `committed` even on errors. A reply can contain `committed=true` and `sync=failed` or `retention=incomplete` if a later step failed. Other processes can race the last check. On interruption, inspect current bytes, hash and available backups before any further change. Never replay an uncertain write automatically.
 

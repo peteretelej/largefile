@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Instant};
+use std::{future::Future, pin::pin, sync::Arc, task::Poll, time::Instant};
 
 use rmcp::{
     RoleServer, ServerHandler,
@@ -9,13 +9,14 @@ use rmcp::{
     },
     service::RequestContext,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{config::Config, edit, navigation, read, reply::Budget, search, walk};
 
 pub struct Server {
     config: Arc<Config>,
     workers: Arc<Semaphore>,
+    mutation: Arc<Semaphore>,
 }
 
 impl Server {
@@ -23,6 +24,7 @@ impl Server {
         Self {
             config: Arc::new(config),
             workers: Arc::new(Semaphore::new(4)),
+            mutation: Arc::new(Semaphore::new(1)),
         }
     }
 }
@@ -73,13 +75,11 @@ fn arguments<T: serde::de::DeserializeOwned>(
     })
 }
 
-fn mutate(
+fn parse_mutation(
     request: CallToolRequestParams,
-    work: &Work<'_>,
-    budget: &Budget,
     config: &Config,
-) -> Result<CallToolResponse, ErrorData> {
-    let query = if request.name == "edit_content" {
+) -> Result<edit::Query, ErrorData> {
+    if request.name == "edit_content" {
         if let Some(serde_json::Value::Array(changes)) =
             request.arguments.as_ref().and_then(|a| a.get("changes"))
             && (changes.is_empty()
@@ -94,16 +94,47 @@ fn mutate(
                 None,
             ));
         }
-        edit::Query::Edit(arguments(request)?)
+        Ok(edit::Query::Edit(arguments(request)?))
     } else {
-        edit::Query::Revert(arguments(request)?)
-    };
-    let Ok(_guard) = edit::MUTATION.lock() else {
-        return Err(ErrorData::internal_error(
-            "Mutation worker stopped. Verify state before retrying.",
-            None,
-        ));
-    };
+        Ok(edit::Query::Revert(arguments(request)?))
+    }
+}
+
+async fn wait_for_mutation(
+    mutation: Arc<Semaphore>,
+    cancelled: impl Future<Output = ()>,
+    deadline: Instant,
+) -> Result<Result<OwnedSemaphorePermit, &'static str>, ErrorData> {
+    let mut cancelled = pin!(cancelled);
+    let mut sleep = pin!(tokio::time::sleep_until(tokio::time::Instant::from_std(
+        deadline
+    )));
+    let mut acquire = pin!(mutation.acquire_owned());
+    std::future::poll_fn(|cx| {
+        if cancelled.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Ok(Err("Request cancelled")));
+        }
+        if sleep.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Ok(Err("Deadline reached. Narrow the request")));
+        }
+        match acquire.as_mut().poll(cx) {
+            Poll::Ready(Ok(permit)) => Poll::Ready(Ok(Ok(permit))),
+            Poll::Ready(Err(_)) => Poll::Ready(Err(ErrorData::internal_error(
+                "Mutation worker stopped. Verify state before retrying.",
+                None,
+            ))),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
+
+fn mutate(
+    query: edit::Query,
+    work: &Work<'_>,
+    budget: &Budget,
+    config: &Config,
+) -> Result<CallToolResponse, ErrorData> {
     let plan = match edit::prepare(query, config, work) {
         Ok(plan) => plan,
         Err(reason) => return budget.text(true, &reason, |_| "committed=false".into()),
@@ -140,7 +171,6 @@ fn dispatch(
     config: &Config,
 ) -> Result<CallToolResponse, ErrorData> {
     match request.name.as_ref() {
-        "edit_content" | "revert_edit" => mutate(request, work, budget, config),
         "read_content" | "get_overview" | "read_enclosing" => {
             if let Err(reason) = work.check() {
                 return budget.text(true, "", |_| reason.into());
@@ -394,22 +424,57 @@ impl ServerHandler for Server {
                 .is_none_or(|v| v.as_str() < ProtocolVersion::V_2026_07_28.as_str()),
             id: context.id,
         };
+        let mutating = matches!(request.name.as_ref(), "edit_content" | "revert_edit");
+        let work_item = if mutating {
+            let query = parse_mutation(request, &config)?;
+            let permit =
+                match wait_for_mutation(self.mutation.clone(), context.ct.cancelled(), deadline)
+                    .await?
+                {
+                    Ok(permit) => permit,
+                    Err(reason) => return budget.text(true, reason, |_| "committed=false".into()),
+                };
+            Err((query, permit))
+        } else {
+            Ok(request)
+        };
         let Ok(slot) = self.workers.clone().try_acquire_owned() else {
             return budget.text(true, "", |_| "Server busy. No work started.".into());
         };
-        tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             let _slot = slot;
-            let work = Work {
-                cancelled: &|| context.ct.is_cancelled(),
-                deadline,
-                timed: !matches!(request.name.as_ref(), "list_directory" | "find_files"),
-            };
-            dispatch(request, &work, &budget, &config)
+            match work_item {
+                Err((query, _permit)) => {
+                    let work = Work {
+                        cancelled: &|| context.ct.is_cancelled(),
+                        deadline,
+                        timed: true,
+                    };
+                    mutate(query, &work, &budget, &config)
+                }
+                Ok(request) => {
+                    let work = Work {
+                        cancelled: &|| context.ct.is_cancelled(),
+                        deadline,
+                        timed: !matches!(request.name.as_ref(), "list_directory" | "find_files"),
+                    };
+                    dispatch(request, &work, &budget, &config)
+                }
+            }
         })
-        .await
-        .map_err(|_| {
-            ErrorData::internal_error("Worker stopped. Verify state before retrying.", None)
-        })?
+        .await;
+        match result {
+            Ok(response) => response,
+            Err(_) => {
+                if mutating {
+                    self.mutation.close();
+                }
+                Err(ErrorData::internal_error(
+                    "Worker stopped. Verify state before retrying.",
+                    None,
+                ))
+            }
+        }
     }
 }
 
@@ -425,5 +490,61 @@ mod tests {
         assert_eq!(work.check(), Err("Deadline reached. Narrow the request"));
         work.cancelled = &|| true;
         assert_eq!(work.check(), Err("Request cancelled"));
+    }
+
+    #[test]
+    fn mutation_wait_preserves_worker_slots_and_respects_cancellation_and_deadline() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let server = Server::new(Config::from_env());
+            let held = server.mutation.clone().acquire_owned().await.unwrap();
+            let cancel = Arc::new(tokio::sync::Notify::new());
+            let waiter_cancel = cancel.clone();
+            let waiter_mutation = server.mutation.clone();
+            let future_deadline = Instant::now() + std::time::Duration::from_secs(10);
+            let waiting = tokio::spawn(async move {
+                wait_for_mutation(waiter_mutation, waiter_cancel.notified(), future_deadline).await
+            });
+            tokio::task::yield_now().await;
+            assert!(!waiting.is_finished());
+            assert_eq!(server.workers.available_permits(), 4);
+
+            cancel.notify_one();
+            let cancelled = waiting.await.unwrap().unwrap();
+            assert_eq!(cancelled.err(), Some("Request cancelled"));
+
+            let expired = wait_for_mutation(
+                server.mutation.clone(),
+                std::future::pending(),
+                Instant::now() + std::time::Duration::from_millis(10),
+            )
+            .await
+            .unwrap();
+            assert_eq!(expired.err(), Some("Deadline reached. Narrow the request"));
+
+            drop(held);
+            let acquired = wait_for_mutation(
+                server.mutation.clone(),
+                std::future::pending(),
+                Instant::now() + std::time::Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+            assert!(acquired.is_ok());
+            drop(acquired);
+
+            server.mutation.close();
+            let closed = wait_for_mutation(
+                server.mutation.clone(),
+                std::future::pending(),
+                Instant::now() + std::time::Duration::from_secs(10),
+            )
+            .await
+            .unwrap_err();
+            assert!(closed.message.contains("Mutation worker stopped"));
+        });
     }
 }

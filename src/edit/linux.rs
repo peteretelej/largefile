@@ -23,6 +23,7 @@ unsafe extern "C" {
         flags: c_int,
     ) -> c_int;
     fn fremovexattr(fd: c_int, name: *const c_char) -> c_int;
+    fn flistxattr(fd: c_int, list: *mut c_char, size: usize) -> isize;
 }
 
 pub(super) fn read_acl(file: &File) -> io::Result<Option<Vec<u8>>> {
@@ -107,6 +108,64 @@ pub(super) fn apply_acl(file: &File, expected: Option<&[u8]>) -> io::Result<()> 
     Ok(())
 }
 
+pub(super) fn check_xattrs(file: &File) -> Result<(), String> {
+    let fd = file.as_raw_fd();
+    for _ in 0..4 {
+        // SAFETY: `fd` belongs to the open `file`; passing null with size 0
+        // queries the byte length of the NUL-delimited attribute name list.
+        let len = unsafe { flistxattr(fd, std::ptr::null_mut(), 0) };
+        if len < 0 {
+            let err = io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(EOPNOTSUPP) => Ok(()),
+                _ => Err(format!("Cannot check extended attributes. {err}")),
+            };
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        let Ok(size) = usize::try_from(len) else {
+            return Err(
+                "Cannot check extended attributes. Extended attribute list exceeds supported size"
+                    .into(),
+            );
+        };
+        if size > XATTR_SIZE_MAX {
+            return Err(
+                "Cannot check extended attributes. Extended attribute list exceeds supported size"
+                    .into(),
+            );
+        }
+        let mut buf = vec![0u8; size];
+        // SAFETY: `fd` is open and `buf` is writable for `buf.len()` bytes
+        // through the synchronous call.
+        let got = unsafe { flistxattr(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if got < 0 {
+            let err = io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(ERANGE) => continue,
+                Some(EOPNOTSUPP) => return Ok(()),
+                _ => return Err(format!("Cannot check extended attributes. {err}")),
+            }
+        }
+        let Ok(got) = usize::try_from(got) else {
+            return Err("Cannot check extended attributes. Invalid list length".into());
+        };
+        if got > buf.len() {
+            return Err("Cannot check extended attributes. Invalid list length".into());
+        }
+        if buf[..got]
+            .split(|&b| b == 0)
+            .filter(|name| !name.is_empty())
+            .any(|name| name.starts_with(b"user."))
+        {
+            return Err("Cannot replace a file with extended attributes".into());
+        }
+        return Ok(());
+    }
+    Err("Cannot check extended attributes. Extended attributes changed during check".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +208,54 @@ mod tests {
         apply_acl(file, None).unwrap();
         assert_eq!(read_acl(file).unwrap(), None);
         clear_acl(file).unwrap();
+    }
+
+    #[test]
+    fn user_xattr_is_rejected_while_acl_xattr_is_allowed() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        let file = temp.as_file();
+        check_xattrs(file).unwrap();
+
+        let acl = pack_acl(&[
+            (0x01, 6, u32::MAX),
+            (0x02, 4, 65533),
+            (0x04, 0, u32::MAX),
+            (0x10, 4, u32::MAX),
+            (0x20, 0, u32::MAX),
+        ]);
+        if let Err(err) = apply_acl(file, Some(&acl)) {
+            if err.raw_os_error() != Some(EOPNOTSUPP) {
+                panic!("apply_acl failed: {err}");
+            }
+        } else {
+            check_xattrs(file).unwrap();
+        }
+
+        let name = c"user.annotation";
+        let value = b"metadata";
+        // SAFETY: `file` is open, `name` is NUL-terminated, and `value` stays
+        // readable for `value.len()` bytes through the synchronous call.
+        if unsafe {
+            fsetxattr(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        } < 0
+        {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(EOPNOTSUPP) {
+                return;
+            }
+            panic!("fsetxattr failed: {err}");
+        }
+        let err = check_xattrs(file).unwrap_err();
+        assert!(err.contains("extended attributes"), "{err}");
+
+        // SAFETY: `file` is open and `name` is NUL-terminated through the call.
+        assert_eq!(unsafe { fremovexattr(file.as_raw_fd(), name.as_ptr()) }, 0);
+        check_xattrs(file).unwrap();
     }
 }

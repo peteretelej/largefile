@@ -234,7 +234,17 @@ fn definition<'a>(
         }
         "module" => ("module", format!("module {}", title()?)),
         "struct_item" | "struct_declaration" => ("struct", format!("struct {}", title()?)),
-        "enum_declaration" | "enum_statement" => ("enum", format!("enum {}", title()?)),
+        "enum_item" | "enum_declaration" | "enum_statement" => {
+            ("enum", format!("enum {}", title()?))
+        }
+        "type_spec" if ext == "go" => {
+            let kind = match node.child_by_field_name("type").map(|t| t.kind()) {
+                Some("struct_type") => "struct",
+                Some("interface_type") => "interface",
+                _ => return None,
+            };
+            (kind, format!("{kind} {}", title()?))
+        }
         "class_specifier" | "enum_specifier" | "struct_specifier" => {
             node.child_by_field_name("body")?;
             let prefix = match kind {
@@ -247,7 +257,7 @@ fn definition<'a>(
         "namespace_definition" => prefixed_label("namespace", title()),
         "annotation_type_declaration" => ("annotation_type", format!("@interface {}", title()?)),
         "interface_declaration" => ("interface", format!("interface {}", title()?)),
-        "trait_declaration" => ("trait", format!("trait {}", title()?)),
+        "trait_item" | "trait_declaration" => ("trait", format!("trait {}", title()?)),
         "object_declaration" => ("object", format!("object {}", title()?)),
         "record_declaration" => ("record", format!("record {}", title()?)),
         "class_property_definition" | "property_declaration" => {
@@ -268,10 +278,104 @@ fn definition<'a>(
     Some((category, label))
 }
 
-#[test]
-fn cancellation_interrupts_parsing_before_traversal() {
-    let input = "fn sample() {}\n".repeat(2000);
-    let work = Work::for_test(&|| true);
-    let result = outline(&input, "rs", grammar("rs").unwrap(), &work);
-    assert_eq!(result.err(), Some("parse_interrupted"));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_interrupts_parsing_before_traversal() {
+        let input = "fn sample() {}\n".repeat(2000);
+        let work = Work::for_test(&|| true);
+        let result = outline(&input, "rs", grammar("rs").unwrap(), &work);
+        assert_eq!(result.err(), Some("parse_interrupted"));
+    }
+
+    #[test]
+    fn go_structs_and_interfaces_appear_in_outline() {
+        let source = r#"package demo
+
+type Daemon struct {
+    ID string
+}
+
+type Runner interface {
+    Run() error
+}
+
+type (
+    Box[T any] struct {
+        Value T
+    }
+    Closer interface {
+        Close() error
+    }
+    Alias = string
+    Count int
+)
+"#;
+        let work = Work::for_test(&|| false);
+        let symbols = outline(source, "go", grammar("go").unwrap(), &work).unwrap();
+        let summary: Vec<_> = symbols
+            .iter()
+            .map(|s| (s.kind, s.label.as_str(), s.first, s.last))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("struct", "struct Daemon", 3, 5),
+                ("interface", "interface Runner", 7, 9),
+                ("struct", "struct Box", 12, 14),
+                ("interface", "interface Closer", 15, 17),
+            ]
+        );
+
+        let daemon = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/test_data/go/docker-daemon.go"
+        ))
+        .unwrap();
+        let daemon_symbols = outline(&daemon, "go", grammar("go").unwrap(), &work).unwrap();
+        assert!(daemon_symbols.iter().any(|s| s.kind == "struct"
+            && s.label == "struct Daemon"
+            && s.first == 99
+            && s.last == 155));
+    }
+
+    #[test]
+    fn rust_enums_and_traits_appear_in_outline() {
+        let source = r#"enum Color {
+    Red,
+    Blue,
+}
+
+trait Runner {
+    fn run(&self) {
+        let _ = 1;
+    }
+}
+
+struct Worker;
+
+impl Runner for Worker {
+    fn run(&self) {}
+}
+"#;
+        let work = Work::for_test(&|| false);
+        let symbols = outline(source, "rs", grammar("rs").unwrap(), &work).unwrap();
+        let summary: Vec<_> = symbols
+            .iter()
+            .map(|s| (s.kind, s.label.as_str(), s.first, s.last, s.parent))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("enum", "enum Color", 1, 4, None),
+                ("trait", "trait Runner", 6, 10, None),
+                ("function", "fn run()", 7, 9, Some(1)),
+                ("struct", "struct Worker", 12, 12, None),
+                ("impl", "impl block", 14, 16, None),
+                ("function", "fn run()", 15, 15, Some(4)),
+            ]
+        );
+    }
 }
