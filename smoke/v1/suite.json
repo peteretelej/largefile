@@ -1,0 +1,1976 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "read.log-ranges",
+      "input": {
+        "logs/recent events.log": "a\r\nb\nc\rd\ne\nf\ng\nA.*z\nend",
+        "empty": "",
+        "marks.txt": "a\fb\nβ c\nend"
+      },
+      "steps": [
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"a\\\\nb\\\\nc\\\\nd\\\\ne\\\\nf\\\\ng\\\\nA\\.\\*z\\\\nend\",.*\"start_line\": 1,.*\"end_line\": 9,.*\"lines_returned\": 9,.*\"total_lines\": 9,.*\"mode\": \"lines\",.*\"content_hash\": \"624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220\".*\"truncated\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"offset":2,"limit":2},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"b\\\\nc\\\\n\",.*\"start_line\": 2,.*\"end_line\": 3,.*\"lines_returned\": 2,.*\"total_lines\": 9,.*\"mode\": \"lines\",.*\"content_hash\": \"624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220\".*\"truncated\": true"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"mode":"head","limit":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"a\\nb\\n\",\n  \"start_line\": 1,\n  \"end_line\": 2,\n  \"total_lines\": 9,\n  \"content_hash\": \"624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220\",\n  \"mode\": \"head\",\n  \"lines_returned\": 2,\n  \"estimated_tokens\": 48\n}"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {
+            "absolute_file_path": {"path":"logs/recent events.log"},
+            "mode": "tail",
+            "limit": 2,
+            "offset": 4
+          },
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"A.*z\\nend\",\n  \"start_line\": 8,\n  \"end_line\": 9,\n  \"total_lines\": 9,\n  \"content_hash\": \"624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220\",\n  \"mode\": \"tail\",\n  \"lines_returned\": 2,\n  \"estimated_tokens\": 49,\n  \"warnings\": [\n    \"offset ignored in tail mode\"\n  ]\n}"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {
+            "absolute_file_path": {"path":"logs/recent events.log"},
+            "pattern": "A.*",
+            "offset": 7,
+            "limit": 6
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"c\\\\nd\\\\ne\\\\nf\\\\ng\\\\nA\\.\\*z\\\\n\",.*\"start_line\": 3,.*\"end_line\": 8,.*\"lines_returned\": 6,.*\"total_lines\": 9,.*\"mode\": \"lines\",.*\"content_hash\": \"624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220\".*\"truncated\": true.*\"match_line\": 8,.*\"offset ignored"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"offset":99},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"\",.*\"start_line\": 99,.*\"end_line\": 9,.*\"lines_returned\": 0,.*\"total_lines\": 9,.*\"mode\": \"lines\",.*\"content_hash\": \"624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220\".*\"truncated\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"empty"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"\",.*\"start_line\": 1,.*\"end_line\": 0,.*\"lines_returned\": 0,.*\"total_lines\": 0,.*\"mode\": \"lines\",.*\"content_hash\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\".*\"truncated\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"empty"},"mode":"tail","limit":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"\",\n  \"start_line\": 1,\n  \"end_line\": 0,\n  \"total_lines\": 0,\n  \"content_hash\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n  \"mode\": \"tail\",\n  \"lines_returned\": 0\n}"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"marks.txt"},"offset":2,"limit":1},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"β c\\\\n\",.*\"start_line\": 2,.*\"end_line\": 2,.*\"lines_returned\": 1,.*\"total_lines\": 3,.*\"mode\": \"lines\",.*\"content_hash\": \"cc4b2351aed2fbfe6bf8fd36101ac8dbfecddd3b211bba89fad26b34dbf3ae60\".*\"truncated\": true"
+            }
+          }
+        },
+        {
+          "write": {
+            "path": "logs/recent events.log",
+            "value": "a\r\nb\nc\rd\ne\nf\ng\nA.*z\nend\nnew event\n"
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"mode":"tail","limit":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"end\\nnew event\\n\",\n  \"start_line\": 9,\n  \"end_line\": 10,\n  \"total_lines\": 10,\n  \"content_hash\": \"a74113563f9c7274603be275d70f9af829e37f11edbabf3fa6f07fc4d6b0dec7\",\n  \"mode\": \"tail\",\n  \"lines_returned\": 2,\n  \"estimated_tokens\": 51\n}"
+            }
+          }
+        }
+      ],
+      "expect": {"files":{"logs/recent events.log":"a\r\nb\nc\rd\ne\nf\ng\nA.*z\nend\nnew event\n"}}
+    },
+    {
+      "id": "read.invalid-recovery",
+      "input": {
+        "source.py": "rate = 2\n\nclass Invoice:\n    def total(self):\n        return rate\n\n    def tax(self):\n        return 1\n\nfee = 4\n",
+        "blank": ""
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"gone.txt"}},
+          "expect": {"match":{"/content/0/text":"File access failed"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"gone.txt"}},
+          "expect": {"match":{"/content/0/text":"File access failed"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":"relative.txt"},
+          "expect": {"match":{"/content/0/text":"not absolute"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"mode":"invalid"},
+          "expect": {"match":{"/content/0/text":"Invalid mode"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"limit":0},
+          "expect": {"match":{"/content/0/text":"limit must be"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"offset":0},
+          "expect": {"match":{"/content/0/text":"offset"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"pattern":"never-here"},
+          "expect": {"match":{"/content/0/text":"not found"},"isError":true}
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"line":55},
+          "expect": {"match":{"/content/0/text":"beyond end"},"isError":true}
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"blank"},"line":1},
+          "expect": {"match":{"/content/0/text":"beyond end"},"isError":true}
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"line":0},
+          "expect": {"match":{"/content/0/text":"greater than or equal"},"isError":true}
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"line":2,"depth":0},
+          "expect": {"match":{"/content/0/text":"greater than or equal"},"isError":true}
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"line":2,"context_lines":0},
+          "expect": {"match":{"/content/0/text":"greater than or equal"},"isError":true}
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"changed_lines":[[3,2]]},
+          "expect": {"match":{"/content/0/text":"Invalid changed_lines"},"isError":true}
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"changed_lines":[[0,1]]},
+          "expect": {"match":{"/content/0/text":"Invalid changed_lines"},"isError":true}
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"changed_lines":[[1]]},
+          "expect": {"match":{"/content/0/text":"Invalid changed_lines"},"isError":true}
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"changed_lines":[[1,2,"invalid"]]},
+          "expect": {"match":{"/content/0/text":"Invalid changed_lines"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"offset":4,"limit":2},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"    def total\\(self\\):\\\\n        return rate\\\\n\",.*\"start_line\": 4,.*\"end_line\": 5,.*\"lines_returned\": 2,.*\"total_lines\": 10,.*\"mode\": \"lines\",.*\"content_hash\": \"d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18\".*\"truncated\": true"
+            }
+          }
+        }
+      ],
+      "expect": {"files":{"gone.txt":{"absent":true}}}
+    },
+    {
+      "id": "navigation.changed-symbols",
+      "input": {
+        "billing.py": "rate = 2\n\nclass Invoice:\n    def total(self):\n        return rate\n\n    def tax(self):\n        return 1\n\nfee = 4\n",
+        "broken.py": "def broken(:\n    pass\n",
+        "notes.txt": "alpha\nbeta\ngamma\ndelta",
+        "empty.py": ""
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {
+            "absolute_file_path": {"path":"billing.py"},
+            "changed_lines": [[7,8,"removed"],[4,4,"added"],[5,5,"added"]]
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \"class Invoice\",.*\"changes\": \"modified\".*\"name\": \"def total\\(\\)\",.*\"line_number\": 4,.*\"end_line\": 5,.*\"changes\": \"added\".*\"name\": \"def tax\\(\\)\",.*\"changes\": \"removed\".*\"outline_status\": \"ok\",.*\"search_hints\": \\[\\s*\"def \",\\s*\"class \",.*\"changed_symbols\": 3,"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"changed_lines":[[4,4]]},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"class Invoice\".*\"changes\": \"modified\".*\"def total\\(\\)\".*\"changes\": \"modified\".*\"def tax\\(\\)\".*\"changes\": null.*\"changed_symbols\": 2,"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"broken.py"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \"def broken\\(:\".*\"outline_status\": \"parse_failed\""
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"notes.txt"},"changed_lines":[[1,2]]},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"outline_status\": \"unsupported_language\".*\"changed_lines_status\": \"unsupported\""
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"empty.py"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_count\": 0,.*\"file_size\": 0,.*\"outline\": \\[\\],.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"line":5},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"    def total(self):\\n        return rate\",\n  \"start_line\": 4,\n  \"end_line\": 5,\n  \"lines_returned\": 2,\n  \"total_lines\": 10,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"def total()\",\n  \"content_hash\": \"d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18\",\n  \"estimated_tokens\": 67\n}"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"line":4,"depth":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"class Invoice:\\n    def total(self):\\n        return rate\\n\\n    def tax(self):\\n        return 1\",\n  \"start_line\": 3,\n  \"end_line\": 8,\n  \"lines_returned\": 6,\n  \"total_lines\": 10,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"class Invoice\",\n  \"content_hash\": \"d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18\",\n  \"estimated_tokens\": 82\n}"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"line":4,"depth":99},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"class Invoice:\\n    def total(self):\\n        return rate\\n\\n    def tax(self):\\n        return 1\",\n  \"start_line\": 3,\n  \"end_line\": 8,\n  \"lines_returned\": 6,\n  \"total_lines\": 10,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"class Invoice\",\n  \"content_hash\": \"d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18\",\n  \"estimated_tokens\": 82\n}"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"line":1,"context_lines":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"rate = 2\\n\\n\",\n  \"start_line\": 1,\n  \"end_line\": 2,\n  \"lines_returned\": 2,\n  \"total_lines\": 10,\n  \"mode\": \"context_window\",\n  \"enclosing_symbol\": null,\n  \"content_hash\": \"d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18\",\n  \"estimated_tokens\": 59\n}"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"notes.txt"},"line":4,"context_lines":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"gamma\\ndelta\",\n  \"start_line\": 3,\n  \"end_line\": 4,\n  \"lines_returned\": 2,\n  \"total_lines\": 4,\n  \"mode\": \"context_window\",\n  \"enclosing_symbol\": null,\n  \"content_hash\": \"ec2c6ddc0a67adb5f1b9143539983fd9b383923de009da1dd393668c4898f774\",\n  \"estimated_tokens\": 59\n}"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"notes.txt"},"mode":"semantic","offset":1,"limit":1},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"alpha\\\\nbeta\\\\ngamma\\\\ndelta\",.*\"start_line\": 1,.*\"end_line\": 4,.*\"lines_returned\": 4,.*\"total_lines\": 4,.*\"mode\": \"semantic\".*\"content_hash\": \"ec2c6ddc0a67adb5f1b9143539983fd9b383923de009da1dd393668c4898f774\""
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"mode":"semantic","offset":5,"limit":1},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"class Invoice:\\\\n    def total\\(self\\):\\\\n        return rate\\\\n\\\\n    def tax\\(self\\):\",.*\"start_line\": 3,.*\"end_line\": 7,.*\"lines_returned\": 5,.*\"total_lines\": 10,.*\"mode\": \"semantic\".*\"content_hash\": \"d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18\""
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "navigation.markdown",
+      "input": {
+        "guide.md": "Intro\n# C#\n## Setup\nRun ``` now.\n~~~sh\n# example\n~~~\n\n### Verify\nPass\n\n## Notes\nEnd\n",
+        "notes.markdown": "Intro\nNo headings\n",
+        "blank.md": "\n\n",
+        "levels.md": "# Main\n### Child\n  ##\n# End\n"
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {
+            "absolute_file_path": {"path":"guide.md"},
+            "changed_lines": [[9,11,"added"],[13,13,"removed"]]
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \"C#\",.*\"end_line\": 13,.*\"changes\": \"modified\".*\"name\": \"Setup\",.*\"end_line\": 11,.*\"changes\": \"modified\".*\"name\": \"Verify\",.*\"line_number\": 9,.*\"end_line\": 11,.*\"changes\": \"added\".*\"name\": \"Notes\",.*\"line_number\": 12,.*\"changes\": \"removed\".*\"changed_symbols\": 4,"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"blank.md"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_count\": 2,.*\"outline\": \\[\\],.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"levels.md"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \"Main\",.*\"end_line\": 3,.*\"name\": \"Child\",.*\"end_line\": 2,.*\"type\": \"h2\",.*\"line_number\": 3,.*\"end_line\": 3,.*\"name\": \"End\","
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"guide.md"},"line":6},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"## Setup\\nRun ``` now.\\n~~~sh\\n# example\\n~~~\\n\\n### Verify\\nPass\\n\\n\",\n  \"start_line\": 3,\n  \"end_line\": 11,\n  \"lines_returned\": 9,\n  \"total_lines\": 13,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"## Setup\",\n  \"content_hash\": \"93d70eccf65a15e3db3077be159d743cad7790b46bd48066be63f55dce60a0e7\",\n  \"estimated_tokens\": 74\n}"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"guide.md"},"line":9,"depth":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"## Setup\\nRun ``` now.\\n~~~sh\\n# example\\n~~~\\n\\n### Verify\\nPass\\n\\n\",\n  \"start_line\": 3,\n  \"end_line\": 11,\n  \"lines_returned\": 9,\n  \"total_lines\": 13,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"## Setup\",\n  \"content_hash\": \"93d70eccf65a15e3db3077be159d743cad7790b46bd48066be63f55dce60a0e7\",\n  \"estimated_tokens\": 74\n}"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"guide.md"},"line":1,"context_lines":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"Intro\\n# C#\\n\",\n  \"start_line\": 1,\n  \"end_line\": 2,\n  \"lines_returned\": 2,\n  \"total_lines\": 13,\n  \"mode\": \"context_window\",\n  \"enclosing_symbol\": null,\n  \"content_hash\": \"93d70eccf65a15e3db3077be159d743cad7790b46bd48066be63f55dce60a0e7\",\n  \"estimated_tokens\": 59\n}"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"notes.markdown"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"Intro\\nNo headings\\n\",\n  \"start_line\": 1,\n  \"end_line\": 2,\n  \"lines_returned\": 2,\n  \"total_lines\": 2,\n  \"mode\": \"context_window\",\n  \"enclosing_symbol\": null,\n  \"content_hash\": \"a31d056c82f05525ab9f65720464c9e7dbce47b7ad122eab74d3d395a3ec24af\",\n  \"estimated_tokens\": 61\n}"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"levels.md"},"line":2,"depth":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"# Main\\n### Child\\n  ##\",\n  \"start_line\": 1,\n  \"end_line\": 3,\n  \"lines_returned\": 3,\n  \"total_lines\": 4,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"# Main\",\n  \"content_hash\": \"4af31edeed6449d4e6b396d19a9064e6f85d87b8ae1351a3a38ba9eef1d5509e\",\n  \"estimated_tokens\": 61\n}"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"levels.md"},"line":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"  ##\",\n  \"start_line\": 3,\n  \"end_line\": 3,\n  \"lines_returned\": 1,\n  \"total_lines\": 4,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"##\",\n  \"content_hash\": \"4af31edeed6449d4e6b396d19a9064e6f85d87b8ae1351a3a38ba9eef1d5509e\",\n  \"estimated_tokens\": 56\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "navigation.grammars-web-and-services",
+      "input": {
+        "math.py": "def scale(x):\n    return x * 2\n",
+        "web.js": "function scale(x) {\n  return x * 2;\n}\n",
+        "web.ts": "function scale(x: number): number {\n  return x * 2;\n}\n",
+        "view.jsx": "function Item() {\n  return <div/>;\n}\n",
+        "view.tsx": "function Item(n: number) {\n  return <div>{n}</div>;\n}\n",
+        "math.rs": "fn scale(x: i32) -> i32 {\n    x * 2\n}\n",
+        "math.go": "package math\n\nfunc Scale(x int) int {\n    return x * 2\n}\n",
+        "Math.java": "class Math {\n    int scale(int x) {\n        return x * 2;\n    }\n}\n"
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.py"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *def scale\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 1,\\s*\"end_line\": 2,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.py"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"def scale(x):\\n    return x * 2\",\n  \"start_line\": 1,\n  \"end_line\": 2,\n  \"lines_returned\": 2,\n  \"total_lines\": 2,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"def scale()\",\n  \"content_hash\": \"a9b3b76d49a10e662693f39c3dda16a77bc0c3e7fb32b17d1df1d25d1e1201e3\",\n  \"estimated_tokens\": 65\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"web.js"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *function scale\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 1,\\s*\"end_line\": 3,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"web.js"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"function scale(x) {\\n  return x * 2;\\n}\",\n  \"start_line\": 1,\n  \"end_line\": 3,\n  \"lines_returned\": 3,\n  \"total_lines\": 3,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"function scale()\",\n  \"content_hash\": \"2fd8402327896f14bea083b2e1bccd7e8875daf108386781820583a7658bea0a\",\n  \"estimated_tokens\": 68\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"web.ts"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *function scale\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 1,\\s*\"end_line\": 3,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"web.ts"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"function scale(x: number): number {\\n  return x * 2;\\n}\",\n  \"start_line\": 1,\n  \"end_line\": 3,\n  \"lines_returned\": 3,\n  \"total_lines\": 3,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"function scale()\",\n  \"content_hash\": \"8c41df6c66994878fab9d2771f542ebbb45bb4333eb8916aac3cf83b6a5838e7\",\n  \"estimated_tokens\": 72\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"view.jsx"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *function Item\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 1,\\s*\"end_line\": 3,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"view.jsx"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"function Item() {\\n  return <div/>;\\n}\",\n  \"start_line\": 1,\n  \"end_line\": 3,\n  \"lines_returned\": 3,\n  \"total_lines\": 3,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"function Item()\",\n  \"content_hash\": \"642bfd9ead825d8fc90fad219cb5950de152d50a50d8162699ed12794d617cff\",\n  \"estimated_tokens\": 67\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"view.tsx"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *function Item\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 1,\\s*\"end_line\": 3,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"view.tsx"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"function Item(n: number) {\\n  return <div>{n}</div>;\\n}\",\n  \"start_line\": 1,\n  \"end_line\": 3,\n  \"lines_returned\": 3,\n  \"total_lines\": 3,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"function Item()\",\n  \"content_hash\": \"5e16fcf2ac04de758a4418f29809283481cfd0e628ec8a19b577b6d793db129a\",\n  \"estimated_tokens\": 72\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.rs"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *fn scale\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 1,\\s*\"end_line\": 3,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.rs"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"fn scale(x: i32) -> i32 {\\n    x * 2\\n}\",\n  \"start_line\": 1,\n  \"end_line\": 3,\n  \"lines_returned\": 3,\n  \"total_lines\": 3,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"fn scale()\",\n  \"content_hash\": \"b5e708a2e0b0c840b48c4abc52b106611090142b125251f27fb662fc05297fea\",\n  \"estimated_tokens\": 66\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.go"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *func Scale\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 3,\\s*\"end_line\": 5,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.go"},"line":4},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"func Scale(x int) int {\\n    return x * 2\\n}\",\n  \"start_line\": 3,\n  \"end_line\": 5,\n  \"lines_returned\": 3,\n  \"total_lines\": 5,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"func Scale()\",\n  \"content_hash\": \"30efc39260221c7e43d95bd2a16760d9403443a16e0b20e5d9fc689261b0edbb\",\n  \"estimated_tokens\": 68\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"Math.java"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *scale\\(\\)\",\\s*\"type\": \"method\",\\s*\"line_number\": 2,\\s*\"end_line\": 4,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"Math.java"},"line":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"    int scale(int x) {\\n        return x * 2;\\n    }\",\n  \"start_line\": 2,\n  \"end_line\": 4,\n  \"lines_returned\": 3,\n  \"total_lines\": 5,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"scale()\",\n  \"content_hash\": \"326eac8f34b169be4954868c2a14f832ef92f9599da4a5b46a7a9ad08d9c73d0\",\n  \"estimated_tokens\": 69\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "navigation.grammars-scripts-and-native",
+      "input": {
+        "Math.cs": "class Math {\n    int Scale(int x) {\n        return x * 2;\n    }\n}\n",
+        "math.ps1": "function Get-Value {\n    return 7\n}\n",
+        "math.sh": "scale() {\n  echo 7\n}\n",
+        "math.c": "#include <stdio.h>\nint scale(int x) {\n    return x * 2;\n}\n",
+        "math.cpp": "int scale(int x) {\n    return x * 2;\n}\n",
+        "math.rb": "def scale(x)\n  x * 2\nend\n",
+        "math.php": "<?php\nfunction scale($x) {\n    return $x * 2;\n}\n",
+        "math.kt": "fun scale(x: Int): Int {\n    return x * 2\n}\n"
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"Math.cs"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *Scale\\(\\)\",\\s*\"type\": \"method\",\\s*\"line_number\": 2,\\s*\"end_line\": 4,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"Math.cs"},"line":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"    int Scale(int x) {\\n        return x * 2;\\n    }\",\n  \"start_line\": 2,\n  \"end_line\": 4,\n  \"lines_returned\": 3,\n  \"total_lines\": 5,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"Scale()\",\n  \"content_hash\": \"4f04fbcc71a4934395182a25fb6e480b78430dae34f41d745f0ccaff770a48a0\",\n  \"estimated_tokens\": 69\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.ps1"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *function Get-Value\",\\s*\"type\": \"function\",\\s*\"line_number\": 1,\\s*\"end_line\": 3,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.ps1"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"function Get-Value {\\n    return 7\\n}\",\n  \"start_line\": 1,\n  \"end_line\": 3,\n  \"lines_returned\": 3,\n  \"total_lines\": 3,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"function Get-Value\",\n  \"content_hash\": \"01912623777befa76fccb1dba197b40e667c938dc980e0c1ef35dd3617d2833e\",\n  \"estimated_tokens\": 68\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.sh"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *scale\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 1,\\s*\"end_line\": 3,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.sh"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"scale() {\\n  echo 7\\n}\",\n  \"start_line\": 1,\n  \"end_line\": 3,\n  \"lines_returned\": 3,\n  \"total_lines\": 3,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"scale()\",\n  \"content_hash\": \"593aae70378bfd05b207972db65084cf7e76957c73ad03e0feb956afd70d4ce3\",\n  \"estimated_tokens\": 61\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.c"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *scale\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 2,\\s*\"end_line\": 4,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.c"},"line":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"int scale(int x) {\\n    return x * 2;\\n}\",\n  \"start_line\": 2,\n  \"end_line\": 4,\n  \"lines_returned\": 3,\n  \"total_lines\": 4,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"scale()\",\n  \"content_hash\": \"941f7bab6a729110fe3a0c99d58ddbe05c930995a9d7824d2b79ce7c76e52414\",\n  \"estimated_tokens\": 66\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.cpp"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *scale\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 1,\\s*\"end_line\": 3,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.cpp"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"int scale(int x) {\\n    return x * 2;\\n}\",\n  \"start_line\": 1,\n  \"end_line\": 3,\n  \"lines_returned\": 3,\n  \"total_lines\": 3,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"scale()\",\n  \"content_hash\": \"5aca04a7bfaa97a930c1c9cbf1122c3fb7b594b73ef48c374d5db1c35747d2bd\",\n  \"estimated_tokens\": 66\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.rb"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *def scale\",\\s*\"type\": \"method\",\\s*\"line_number\": 1,\\s*\"end_line\": 3,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.rb"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"def scale(x)\\n  x * 2\\nend\",\n  \"start_line\": 1,\n  \"end_line\": 3,\n  \"lines_returned\": 3,\n  \"total_lines\": 3,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"def scale\",\n  \"content_hash\": \"cbe4e138a8ee69475e95fa554f061ca1b075cc4273e40dae2bf541a8d469ba09\",\n  \"estimated_tokens\": 63\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.php"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *function scale\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 2,\\s*\"end_line\": 4,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.php"},"line":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"function scale($x) {\\n    return $x * 2;\\n}\",\n  \"start_line\": 2,\n  \"end_line\": 4,\n  \"lines_returned\": 3,\n  \"total_lines\": 4,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"function scale()\",\n  \"content_hash\": \"22076147348fd7c32504faf5df6b98ab6952331962ec11a3f1853a5df710828b\",\n  \"estimated_tokens\": 69\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.kt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \" *fun scale\\(\\)\",\\s*\"type\": \"function\",\\s*\"line_number\": 1,\\s*\"end_line\": 3,.*\"outline_status\": \"ok\""
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.kt"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"fun scale(x: Int): Int {\\n    return x * 2\\n}\",\n  \"start_line\": 1,\n  \"end_line\": 3,\n  \"lines_returned\": 3,\n  \"total_lines\": 3,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"fun scale()\",\n  \"content_hash\": \"dd3e0e0c39ea93cbcca65bc95a79e63f1538014c609bcebcebffdc07aa912a3e\",\n  \"estimated_tokens\": 68\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "read.encoding-and-hash",
+      "input": {
+        "utf8.txt": "﻿one\r\ncafé ☕\rfinal",
+        "u16le.txt": {"file":"read-data/u16le.bin"},
+        "u16be.txt": {"file":"read-data/u16be.bin"},
+        "u32le.txt": {"file":"read-data/u32le.bin"},
+        "u32be.txt": {"file":"read-data/u32be.bin"},
+        "u7.txt": "+/v8-caf+AOk\n",
+        "cp.txt": {"file":"read-data/cp.bin"},
+        "image.txt": "GIF89aXYZ",
+        "text.txt": "BM is a string\nMZ"
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"utf8.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_count\": 3,.*\"file_size\": 23,.*\"encoding\": \"utf-8\",.*\"content_hash\": \"30099e46318087a434ca6ef8d1713f647a086ced55318b5505859c4196642615\",.*\"is_binary\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"utf8.txt"},"limit":3},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"one\\\\ncafé ☕\\\\nfinal\",.*\"start_line\": 1,.*\"end_line\": 3,.*\"lines_returned\": 3,.*\"total_lines\": 3,.*\"mode\": \"lines\",.*\"content_hash\": \"30099e46318087a434ca6ef8d1713f647a086ced55318b5505859c4196642615\".*\"truncated\": false"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"u16le.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_count\": 3,.*\"file_size\": 36,.*\"encoding\": \"utf-16-le\",.*\"content_hash\": \"5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b\",.*\"is_binary\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16le.txt"},"limit":3},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"one\\\\ncafé ☕\\\\nfinal\",.*\"start_line\": 1,.*\"end_line\": 3,.*\"lines_returned\": 3,.*\"total_lines\": 3,.*\"mode\": \"lines\",.*\"content_hash\": \"5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b\".*\"truncated\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16le.txt"},"mode":"head","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"one\\n\",\n  \"start_line\": 1,\n  \"end_line\": 1,\n  \"total_lines\": 3,\n  \"content_hash\": \"5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b\",\n  \"mode\": \"head\",\n  \"lines_returned\": 1,\n  \"estimated_tokens\": 48\n}"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16le.txt"},"mode":"tail","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"final\",\n  \"start_line\": 3,\n  \"end_line\": 3,\n  \"total_lines\": 3,\n  \"content_hash\": \"5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b\",\n  \"mode\": \"tail\",\n  \"lines_returned\": 1,\n  \"estimated_tokens\": 48\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"u16be.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_count\": 3,.*\"file_size\": 36,.*\"encoding\": \"utf-16-be\",.*\"content_hash\": \"2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9\",.*\"is_binary\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16be.txt"},"limit":3},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"one\\\\ncafé ☕\\\\nfinal\",.*\"start_line\": 1,.*\"end_line\": 3,.*\"lines_returned\": 3,.*\"total_lines\": 3,.*\"mode\": \"lines\",.*\"content_hash\": \"2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9\".*\"truncated\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16be.txt"},"mode":"head","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"one\\n\",\n  \"start_line\": 1,\n  \"end_line\": 1,\n  \"total_lines\": 3,\n  \"content_hash\": \"2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9\",\n  \"mode\": \"head\",\n  \"lines_returned\": 1,\n  \"estimated_tokens\": 48\n}"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16be.txt"},"mode":"tail","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"final\",\n  \"start_line\": 3,\n  \"end_line\": 3,\n  \"total_lines\": 3,\n  \"content_hash\": \"2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9\",\n  \"mode\": \"tail\",\n  \"lines_returned\": 1,\n  \"estimated_tokens\": 48\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"u32le.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_count\": 3,.*\"file_size\": 72,.*\"encoding\": \"utf-32-le\",.*\"content_hash\": \"80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c\",.*\"is_binary\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32le.txt"},"limit":3},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"one\\\\ncafé ☕\\\\nfinal\",.*\"start_line\": 1,.*\"end_line\": 3,.*\"lines_returned\": 3,.*\"total_lines\": 3,.*\"mode\": \"lines\",.*\"content_hash\": \"80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c\".*\"truncated\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32le.txt"},"mode":"head","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"one\\n\",\n  \"start_line\": 1,\n  \"end_line\": 1,\n  \"total_lines\": 3,\n  \"content_hash\": \"80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c\",\n  \"mode\": \"head\",\n  \"lines_returned\": 1,\n  \"estimated_tokens\": 48\n}"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32le.txt"},"mode":"tail","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"final\",\n  \"start_line\": 3,\n  \"end_line\": 3,\n  \"total_lines\": 3,\n  \"content_hash\": \"80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c\",\n  \"mode\": \"tail\",\n  \"lines_returned\": 1,\n  \"estimated_tokens\": 48\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"u32be.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_count\": 3,.*\"file_size\": 72,.*\"encoding\": \"utf-32-be\",.*\"content_hash\": \"31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6\",.*\"is_binary\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32be.txt"},"limit":3},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"one\\\\ncafé ☕\\\\nfinal\",.*\"start_line\": 1,.*\"end_line\": 3,.*\"lines_returned\": 3,.*\"total_lines\": 3,.*\"mode\": \"lines\",.*\"content_hash\": \"31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6\".*\"truncated\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32be.txt"},"mode":"head","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"one\\n\",\n  \"start_line\": 1,\n  \"end_line\": 1,\n  \"total_lines\": 3,\n  \"content_hash\": \"31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6\",\n  \"mode\": \"head\",\n  \"lines_returned\": 1,\n  \"estimated_tokens\": 48\n}"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32be.txt"},"mode":"tail","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"final\",\n  \"start_line\": 3,\n  \"end_line\": 3,\n  \"total_lines\": 3,\n  \"content_hash\": \"31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6\",\n  \"mode\": \"tail\",\n  \"lines_returned\": 1,\n  \"estimated_tokens\": 48\n}"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"u7.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_count\": 1,.*\"file_size\": 13,.*\"encoding\": \"utf-7\",.*\"content_hash\": \"12c72fb92328b860b4e07ac376595c9d4e19b427fa667b62d1f8af7664654e4f\",.*\"is_binary\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u7.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"﻿?café\\\\n\",.*\"total_lines\": 1,.*\"content_hash\": \"12c72fb92328b860b4e07ac376595c9d4e19b427fa667b62d1f8af7664654e4f\""
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"cp.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_count\": 1,.*\"file_size\": 8,.*\"encoding\": \"cp1252\",.*\"content_hash\": \"c5bae5cf31fec8af2614e186c530b6550114d9a0b0564f0f8d6e6cf6d6689deb\",.*\"is_binary\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"cp.txt"},"limit":3},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"“café” €\",.*\"start_line\": 1,.*\"end_line\": 1,.*\"lines_returned\": 1,.*\"total_lines\": 1,.*\"mode\": \"lines\",.*\"content_hash\": \"c5bae5cf31fec8af2614e186c530b6550114d9a0b0564f0f8d6e6cf6d6689deb\".*\"truncated\": false.*\"encoding_warning\": \"[^\"]+"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"image.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_count\": 0,.*\"content_hash\": null,.*\"is_binary\": true,.*\"binary_hint\": \"image\".*\"outline\": \\[\\].*\"warning\": \"Binary file detected"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"text.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"BM is a string\\\\nMZ\",.*\"start_line\": 1,.*\"end_line\": 2,.*\"lines_returned\": 2,.*\"total_lines\": 2,.*\"mode\": \"lines\",.*\"content_hash\": \"0b78e0cd90474772b7967a3b36c0c4205977e8140d3802bed115fe6e141568ee\".*\"truncated\": false"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "read.token-limits",
+      "input": {
+        "long.txt": {"file":"read-data/wide.bin"},
+        "ledger.csv": {"file":"read-data/ledger.bin"},
+        "many.py": {"file":"read-data/many.bin"}
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"long.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"has_long_lines\": true,.*\"count\": 1,.*\"max_length\": 4016,.*\"threshold\": 1000"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"long.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"start界+\\.\\.\\.\",.*\"end_line\": 1,.*\"lines_returned\": 1,.*\"total_lines\": 2,.*\"truncated\": true,.*\"next_offset\": 2,"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"long.txt"},"offset":2},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"end\\\\n\",.*\"start_line\": 2,.*\"end_line\": 2,.*\"lines_returned\": 1,.*\"total_lines\": 2,.*\"mode\": \"lines\",.*\"content_hash\": \"3110c0003a56d6980a13d077032b013c8705af8f89b9623b01ab7dc1525aad64\".*\"truncated\": false"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"ledger.csv"},"limit":160},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"000: x+\\\\n.*152: x+\\\\n\",.*\"end_line\": 153,.*\"lines_returned\": 153,.*\"total_lines\": 160,.*\"truncated\": true,.*\"next_offset\": 154,"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"ledger.csv"},"offset":154},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"content\": \"153: x+\\\\n.*159: x+\\\\n\",.*\"start_line\": 154,.*\"end_line\": 160,.*\"lines_returned\": 7,.*\"truncated\": false"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"many.py"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"name\": \"def item000\\(\\)\".*\"outline_status\": \"ok\".*\"truncated\": true,.*\"outline_truncated\": true"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"many.py"},"line":600},
+          "expect": {
+            "values": {
+              "/content/0/text": "{\n  \"content\": \"def item299():\\n    pass\",\n  \"start_line\": 599,\n  \"end_line\": 600,\n  \"lines_returned\": 2,\n  \"total_lines\": 600,\n  \"mode\": \"enclosing\",\n  \"enclosing_symbol\": \"def item299()\",\n  \"content_hash\": \"72d31eaf96b8411d6709b230fcef6c372a8beb42d7f8f09f58b0ad5342dec259\",\n  \"estimated_tokens\": 65\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "search.lines",
+      "input": {"events.txt":"begin\ncafé 🔎 alert[1] alert[1]\nnext\nALERT[1]\nfinish\n"},
+      "steps": [
+        {
+          "call": "search_content",
+          "arguments": {"absolute_file_path":{"path":"events.txt"},"pattern":"alert[1]","fuzzy":false},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_number\": 2,.*\"match\": \"café 🔎 alert\\[1\\] alert\\[1\\]\".*\"context_before\": \\[\\s*\"begin\"\\s*\\].*\"context_after\": \\[\\s*\"next\",\\s*\"ALERT\\[1\\]\"\\s*\\].*\"line_number\": 4,.*\"match\": \"ALERT\\[1\\]\".*\"total_matches\": 2,"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"events.txt"},
+            "pattern": "alert[1]",
+            "fuzzy": false,
+            "case_sensitive": true,
+            "context_lines": 1
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_number\": 2,.*\"context_after\": \\[\\s*\"next\"\\s*\\].*\"match_type\": \"exact\".*\"total_matches\": 1,"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"events.txt"},
+            "pattern": "alert[1]",
+            "fuzzy": false,
+            "max_results": 1,
+            "context_lines": 0
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_number\": 2,.*\"context_before\": \\[\\],\\s*\"context_after\": \\[\\],.*\"match_type\": \"exact\"\\s*}\\s*\\],\\s*\"total_matches\": 2,"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"events.txt"},
+            "pattern": "alert[1]",
+            "fuzzy": false,
+            "count_only": true,
+            "max_results": 1,
+            "context_lines": 0
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"count\": 2,.*\"max_results ignored in count_only mode\",\\s*\"context_lines ignored in count_only mode\""
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"events.txt"},
+            "pattern": "^ALERT\\[\\d\\]",
+            "fuzzy": true,
+            "regex": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_number\": 4,.*\"match_type\": \"regex\".*\"total_matches\": 1,.*\"fuzzy_enabled\": false,\\s*\"regex_enabled\": true,.*\"fuzzy=true ignored: regex mode active"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"events.txt"},
+            "pattern": "alert[1]",
+            "fuzzy": false,
+            "invert": true,
+            "count_only": true
+          },
+          "expect": {"match":{"/content/0/text":"(?s)^\\{\\s*\"count\": 3,.*\"inverted\": true"}}
+        },
+        {
+          "call": "search_content",
+          "arguments": {"absolute_file_path":{"path":"events.txt"},"pattern":"absent","fuzzy":false},
+          "expect": {"match":{"/content/0/text":"\"results\": \\[\\],\\s*\"total_matches\": 0,"}}
+        },
+        {
+          "call": "search_content",
+          "arguments": {"absolute_file_path":{"path":"events.txt"},"pattern":"[","fuzzy":false,"regex":true},
+          "expect": {"isError":true,"match":{"/content/0/text":"Invalid regex pattern"}}
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"events.txt"},
+            "pattern": "alert[1]",
+            "fuzzy": false,
+            "max_results": 501
+          },
+          "expect": {"isError":true,"match":{"/content/0/text":"max_results"}}
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"events.txt"},
+            "pattern": "alert[1]",
+            "fuzzy": false,
+            "context_lines": 51
+          },
+          "expect": {"isError":true,"match":{"/content/0/text":"context_lines"}}
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"events.txt"},
+            "pattern": "alert[1]",
+            "fuzzy": false,
+            "count_only": true
+          },
+          "expect": {"match":{"/content/0/text":"^\\{\\s*\"count\": 2,"}}
+        }
+      ]
+    },
+    {
+      "id": "search.fuzzy",
+      "input": {
+        "similar.txt": "release manifest\nrelease manifst\ncats\nextra words before release manifest and after\n"
+      },
+      "steps": [
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"similar.txt"},
+            "pattern": "release manifest",
+            "context_lines": 0
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_number\": 1,.*\"line_number\": 2,.*\"match\": \"release manifst\".*\"match_type\": \"fuzzy\".*\"total_matches\": 3,.*\"fuzzy_enabled\": true"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"similar.txt"},
+            "pattern": "release manifest",
+            "invert": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)\"line_number\": 3,.*\"match\": \"cats\".*\"match_type\": \"fuzzy_inverted\".*\"total_matches\": 1,"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"similar.txt"},
+            "pattern": "release manifest",
+            "fuzzy": false,
+            "count_only": true
+          },
+          "expect": {"match":{"/content/0/text":"\"count\": 2,"}}
+        }
+      ]
+    },
+    {
+      "id": "edit.preview-refresh",
+      "input": {"price list.txt":"price=1\r\n"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"price list.txt"},
+            "changes": [{"search":"price=1","replace":"price=2"}],
+            "preview": true
+          },
+          "expect": {
+            "files": {"price list.txt":"price=1\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"preview\": \"@@.*-price=1.*\\+price=2.*\"backup_created\": null"
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"price list.txt"}},
+          "expect": {
+            "files": {"price list.txt":"price=1\r\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"No backups found for this file"}
+          }
+        },
+        {"write":{"path":"price list.txt","value":"price=1\r\nnote=keep\r\n"}},
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"price list.txt"},
+            "changes": [{"search":"price=1","replace":"price=2"}]
+          },
+          "expect": {
+            "files": {"price list.txt":"price=2\r\nnote=keep\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"match_type\": \"exact\".*\"preview\": \"@@.*-price=1.*\\+price=2"
+            }
+          },
+          "capture": {
+            "edit": {
+              "from": "/content/0/text",
+              "match": "\"backup_created\": \"[^\"]+\\.([0-9]+)\"",
+              "group": 1
+            }
+          }
+        },
+        {"restart":true},
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"price list.txt"},"backup_id":{"ref":"edit"}},
+          "expect": {
+            "files": {"price list.txt":"price=1\r\nnote=keep\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          },
+          "capture": {
+            "undo": {
+              "from": "/content/0/text",
+              "match": "\"current_saved_as\": \\{\\s*\"id\": \"([0-9]+)\"",
+              "group": 1
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"price list.txt"},"backup_id":{"ref":"undo"}},
+          "expect": {
+            "files": {"price list.txt":"price=2\r\nnote=keep\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"price list.txt"}},
+          "expect": {
+            "files": {"price list.txt":"price=1\r\nnote=keep\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        }
+      ],
+      "expect": {"files":{"price list.txt":"price=1\r\nnote=keep\r\n"}}
+    },
+    {
+      "id": "edit.atomic-failures",
+      "input": {"app.cfg":"alpha=1\nbeta=2\n"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=10"},{"search":"missing","replace":"x"}],
+            "preview": true,
+            "fuzzy": false
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": false,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 1,.*\"index\": 0,\\s*\"success\": true,.*\"index\": 1,\\s*\"success\": false,.*\"error\": \"Pattern not found\".*\"backup_created\": null"
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=10"},{"search":"missing","replace":"x"}],
+            "fuzzy": false
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"change 1: Pattern not found"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"x"},{"search":"pha=1","replace":"y"}],
+            "fuzzy": false
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"Overlaps with change 0"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=9"},{"search":"alpha=9","replace":"hello"}],
+            "fuzzy": false
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"change 1: Pattern not found"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=1"}],
+            "fuzzy": false
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"Search text and replace text are identical"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"","replace":"x"}],
+            "fuzzy": false
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"Search text cannot be empty"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {"absolute_file_path":{"path":"app.cfg"},"changes":[],"fuzzy":false},
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"Empty changes array"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":7,"replace":"x"}],
+            "fuzzy": false
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"search"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1"}],
+            "fuzzy": false
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"replace"}
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"app.cfg"}},
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"No backups found for this file"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=10"}]
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=10\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"app.cfg"}},
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "edit.utf8-bom-crlf-batch",
+      "input": {"feature flags.txt":"﻿café=oui\r\nflag=old\r\nmode=fast\r\nobsolete\r\nlast"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"feature flags.txt"},
+            "changes": [
+              {"search":"obsolete\n","replace":""},
+              {"search":"flag=old\nmode=fast","replace":"flag=new\nmode=safe\nextra=yes"},
+              {"search":"café=oui","replace":"café=ok"}
+            ],
+            "fuzzy": false
+          },
+          "expect": {
+            "files": {"feature flags.txt":"﻿café=ok\r\nflag=new\r\nmode=safe\r\nextra=yes\r\nlast"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 3,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"feature flags.txt"}},
+          "expect": {
+            "files": {"feature flags.txt":"﻿café=oui\r\nflag=old\r\nmode=fast\r\nobsolete\r\nlast"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          },
+          "capture": {
+            "redo": {
+              "from": "/content/0/text",
+              "match": "\"current_saved_as\": \\{\\s*\"id\": \"([0-9]+)\"",
+              "group": 1
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"feature flags.txt"},"backup_id":{"ref":"redo"}},
+          "expect": {
+            "files": {"feature flags.txt":"﻿café=ok\r\nflag=new\r\nmode=safe\r\nextra=yes\r\nlast"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        }
+      ],
+      "expect": {
+        "files": {"feature flags.txt":"﻿café=ok\r\nflag=new\r\nmode=safe\r\nextra=yes\r\nlast"}
+      }
+    },
+    {
+      "id": "edit.fuzzy-multiline",
+      "input": {"values.txt":"very_long_identifier_name_here = 1\r\nb = 2\r\nc = 3\r\n"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"values.txt"},
+            "changes": [{"search":"very_long_identifier_name_her = 1","replace":"x","fuzzy":false}]
+          },
+          "expect": {
+            "files": {"values.txt":"very_long_identifier_name_here = 1\r\nb = 2\r\nc = 3\r\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"(?s)Pattern not found.*similar at line 1"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"values.txt"},
+            "changes": [
+              {
+                "search": "very_long_identifier_name_here = 1\nb = 9",
+                "replace": "very_long_identifier_name_here = 10\nb = 20"
+              }
+            ],
+            "fuzzy": false
+          },
+          "expect": {
+            "files": {"values.txt":"very_long_identifier_name_here = 1\r\nb = 2\r\nc = 3\r\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"Pattern not found"}
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"values.txt"}},
+          "expect": {
+            "files": {"values.txt":"very_long_identifier_name_here = 1\r\nb = 2\r\nc = 3\r\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"No backups found for this file"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"values.txt"},
+            "changes": [
+              {
+                "search": "very_long_identifier_name_here = 1\nb = 9",
+                "replace": "very_long_identifier_name_here = 10\nb = 20"
+              }
+            ]
+          },
+          "expect": {
+            "files": {"values.txt":"very_long_identifier_name_here = 10\r\nb = 20\r\nc = 3\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)\"success\": true,.*\"line_number\": 1,.*\"match_type\": \"fuzzy\".*\"backup_created\": \"[^\"]+\""
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"values.txt"}},
+          "expect": {
+            "files": {"values.txt":"very_long_identifier_name_here = 1\r\nb = 2\r\nc = 3\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        },
+        {"write":{"path":"values.txt","value":"red red red\n"}},
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"values.txt"},
+            "changes": [{"search":"red","replace":"blue"}]
+          },
+          "expect": {
+            "files": {"values.txt":"blue red red\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"values.txt"}},
+          "expect": {
+            "files": {"values.txt":"red red red\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        }
+      ],
+      "expect": {"files":{"values.txt":"red red red\n"}}
+    },
+    {
+      "id": "restore.path-isolation",
+      "input": {"site one/[id].tsx":"first\n","site two/[id].tsx":"other\n"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"site one/[id].tsx"},
+            "changes": [{"search":"first","replace":"second"}]
+          },
+          "expect": {
+            "files": {"site one/[id].tsx":"second\n","site two/[id].tsx":"other\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          },
+          "capture": {
+            "first": {
+              "from": "/content/0/text",
+              "match": "\"backup_created\": \"[^\"]+\\.([0-9]+)\"",
+              "group": 1
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"site two/[id].tsx"},
+            "changes": [{"search":"other","replace":"separate"}]
+          },
+          "expect": {
+            "files": {"site one/[id].tsx":"second\n","site two/[id].tsx":"separate\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          },
+          "capture": {
+            "other": {
+              "from": "/content/0/text",
+              "match": "\"backup_created\": \"[^\"]+\\.([0-9]+)\"",
+              "group": 1
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"site one/[id].tsx"},
+            "changes": [{"search":"second","replace":"third"}]
+          },
+          "expect": {
+            "files": {"site one/[id].tsx":"third\n","site two/[id].tsx":"separate\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site one/[id].tsx"},"backup_id":{"ref":"other"}},
+          "expect": {
+            "files": {"site one/[id].tsx":"third\n","site two/[id].tsx":"separate\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"not found. Available backups:"}
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site one/[id].tsx"},"backup_id":"9999999999"},
+          "expect": {
+            "files": {"site one/[id].tsx":"third\n","site two/[id].tsx":"separate\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"not found. Available backups:"}
+          }
+        },
+        {"restart":true},
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site one/[id].tsx"},"backup_id":{"ref":"first"}},
+          "expect": {
+            "files": {"site one/[id].tsx":"first\n","site two/[id].tsx":"separate\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site two/[id].tsx"}},
+          "expect": {
+            "files": {"site one/[id].tsx":"first\n","site two/[id].tsx":"other\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site one/[id].tsx"}},
+          "expect": {
+            "files": {"site one/[id].tsx":"third\n","site two/[id].tsx":"other\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site one/[id].tsx"}},
+          "expect": {
+            "files": {"site one/[id].tsx":"first\n","site two/[id].tsx":"other\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "restore.oldest-at-limit",
+      "input": {"versions.txt":"v00"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v00","replace":"v01"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v01"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          },
+          "capture": {
+            "oldest": {
+              "from": "/content/0/text",
+              "match": "\"backup_created\": \"[^\"]+\\.([0-9]+)\"",
+              "group": 1
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v01","replace":"v02"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v02"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v02","replace":"v03"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v03"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v03","replace":"v04"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v04"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v04","replace":"v05"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v05"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v05","replace":"v06"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v06"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v06","replace":"v07"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v07"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v07","replace":"v08"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v08"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v08","replace":"v09"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v09"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v09","replace":"v10"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v10"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,\\s*\"changes_applied\": 1,\\s*\"changes_failed\": 0,.*\"backup_created\": \"[^\"]+\\.[0-9]+\""
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"versions.txt"},"backup_id":{"ref":"oldest"}},
+          "expect": {
+            "files": {"versions.txt":"v00"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"versions.txt"},"backup_id":{"ref":"oldest"}},
+          "expect": {
+            "files": {"versions.txt":"v00"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"not found. Available backups:"}
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"versions.txt"}},
+          "expect": {
+            "files": {"versions.txt":"v10"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"versions.txt"}},
+          "expect": {
+            "files": {"versions.txt":"v00"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^\\{\\s*\"success\": true,.*\"reverted_to\": \\{.*\"current_saved_as\": \\{.*\"available_backups\": \\["
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

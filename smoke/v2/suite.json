@@ -1,0 +1,2466 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "read.log-ranges",
+      "input": {
+        "logs/recent events.log": "a\r\nb\nc\rd\ne\nf\ng\nA.*z\nend",
+        "empty": "",
+        "marks.txt": "a\fb\nβ c\nend"
+      },
+      "steps": [
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"}},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=1 end_line=9 lines_returned=9 slice=complete delivery=complete\na\nb\nc\nd\ne\nf\ng\nA.*z\nend"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"offset":2,"limit":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=2 end_line=3 lines_returned=2 slice=complete delivery=complete\nb\nc\n"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"mode":"head","limit":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\na\nb\n"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {
+            "absolute_file_path": {"path":"logs/recent events.log"},
+            "mode": "tail",
+            "limit": 2,
+            "offset": 4
+          },
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 offset=ignored scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=8 end_line=9 lines_returned=2 slice=complete delivery=complete\nA.*z\nend"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {
+            "absolute_file_path": {"path":"logs/recent events.log"},
+            "pattern": "A.*",
+            "offset": 7,
+            "limit": 6
+          },
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 offset=ignored match_line=8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=3 end_line=8 lines_returned=6 slice=complete delivery=complete\nc\nd\ne\nf\ng\nA.*z\n"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"pattern":"A.*","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 match_line=8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=8 end_line=8 lines_returned=1 slice=complete delivery=complete\nA.*z\n"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"pattern":"a.*"},
+          "expect": {"match":{"/content/0/text":"Literal pattern not found"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {
+            "absolute_file_path": {"path":"logs/recent events.log"},
+            "mode": "head",
+            "fast": true,
+            "limit": 2
+          },
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=window observed_end=23 validation=local-only distant_changes=unchecked slice=complete delivery=complete\na\nb\n"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {
+            "absolute_file_path": {"path":"logs/recent events.log"},
+            "mode": "tail",
+            "fast": true,
+            "limit": 2
+          },
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=window observed_end=23 validation=local-only distant_changes=unchecked slice=complete delivery=complete\nA.*z\nend"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"offset":99},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=99 end_line=9 lines_returned=0 slice=complete delivery=complete"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"empty"}},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=0 content_hash=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 start_line=1 end_line=0 lines_returned=0 slice=complete delivery=complete"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"empty"},"mode":"tail","limit":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=0 content_hash=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 start_line=1 end_line=0 lines_returned=0 slice=complete delivery=complete"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"marks.txt"},"offset":2,"limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=3 content_hash=cc4b2351aed2fbfe6bf8fd36101ac8dbfecddd3b211bba89fad26b34dbf3ae60 start_line=2 end_line=2 lines_returned=1 slice=complete delivery=complete\nβ c\n"
+            }
+          }
+        },
+        {
+          "write": {
+            "path": "logs/recent events.log",
+            "value": "a\r\nb\nc\rd\ne\nf\ng\nA.*z\nend\nnew event\n"
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"mode":"tail","limit":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=10 content_hash=a74113563f9c7274603be275d70f9af829e37f11edbabf3fa6f07fc4d6b0dec7 start_line=9 end_line=10 lines_returned=2 slice=complete delivery=complete\nend\nnew event\n"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {
+            "absolute_file_path": {"path":"logs/recent events.log"},
+            "mode": "tail",
+            "limit": 1,
+            "fast": true
+          },
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=window observed_end=34 validation=local-only distant_changes=unchecked slice=complete delivery=complete\nnew event\n"
+            }
+          }
+        }
+      ],
+      "expect": {"files":{"logs/recent events.log":"a\r\nb\nc\rd\ne\nf\ng\nA.*z\nend\nnew event\n"}}
+    },
+    {
+      "id": "read.invalid-recovery",
+      "input": {
+        "source.py": "rate = 2\n\nclass Invoice:\n    def total(self):\n        return rate\n\n    def tax(self):\n        return 1\n\nfee = 4\n",
+        "blank": ""
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"gone.txt"}},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"gone.txt"}},
+          "expect": {"match":{"/content/0/text":"File not found"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":"relative.txt"},
+          "expect": {"match":{"/content/0/text":"absolute path"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"mode":"invalid"},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"limit":0},
+          "expect": {"match":{"/content/0/text":"positive"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"offset":0},
+          "expect": {"match":{"/content/0/text":"positive"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"pattern":"never-here"},
+          "expect": {"match":{"/content/0/text":"Literal pattern not found"},"isError":true}
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"line":55},
+          "expect": {"match":{"/content/0/text":"beyond end"},"isError":true}
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"blank"},"line":1},
+          "expect": {"match":{"/content/0/text":"beyond end"},"isError":true}
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"line":0},
+          "expect": {"match":{"/content/0/text":"positive"},"isError":true}
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"line":2,"depth":0},
+          "expect": {"match":{"/content/0/text":"positive"},"isError":true}
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"line":2,"context_lines":0},
+          "expect": {"match":{"/content/0/text":"positive"},"isError":true}
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"changed_lines":[[3,2]]},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"changed_lines":[[0,1]]},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"changed_lines":[[1]]},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"changed_lines":[[1,2,"invalid"]]},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"fast":true},
+          "expect": {"match":{"/content/0/text":"fast only"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"mode":"tail","pattern":"rate"},
+          "expect": {"match":{"/content/0/text":"single-line pattern"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"pattern":"a\nb"},
+          "expect": {"match":{"/content/0/text":"single-line pattern"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"continuation":"bad"},
+          "expect": {"match":{"/content/0/text":"continuation"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"limit":true},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"extra":false},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"changed_lines":[[true,1]]},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"source.py"},"offset":4,"limit":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=10 content_hash=d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18 start_line=4 end_line=5 lines_returned=2 slice=complete delivery=complete\n    def total(self):\n        return rate\n"
+            }
+          }
+        }
+      ],
+      "expect": {"files":{"gone.txt":{"absent":true}}}
+    },
+    {
+      "id": "navigation.changed-symbols",
+      "input": {
+        "billing.py": "rate = 2\n\nclass Invoice:\n    def total(self):\n        return rate\n\n    def tax(self):\n        return 1\n\nfee = 4\n",
+        "broken.py": "def broken(:\n    pass\n",
+        "notes.txt": "alpha\nbeta\ngamma\ndelta",
+        "empty.py": ""
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {
+            "absolute_file_path": {"path":"billing.py"},
+            "changed_lines": [[7,8,"removed"],[4,4,"added"],[5,5,"added"]]
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete .*outline_status=ok .*symbols=3 changed_symbols=3 search_hints=\\[\"def \",\"class \",\"import \",\"from \"\\] slice=complete delivery=complete\\n3-8 class modified class Invoice\\n4-5 function added def total\\(\\)\\n7-8 function removed def tax\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"changed_lines":[[4,4]]},
+          "expect": {
+            "match": {
+              "/content/0/text": "changed_symbols=2 .*\\n3-8 class modified class Invoice\\n4-5 function modified def total\\(\\)\\n7-8 function - def tax\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"broken.py"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "outline_status=parse_failed fallback=syntax_error text_fallback=true .*\\n1-1 text - def broken\\(:\\n$"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"notes.txt"},"changed_lines":[[1,2]]},
+          "expect": {
+            "match": {
+              "/content/0/text": "outline_status=unsupported_language .*symbols=0 changed_symbols=0 .*delivery=complete$"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"empty.py"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "total_lines=0 outline_status=ok .*file_size=0 line_count=0 .*symbols=0 .*delivery=complete$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"broken.py"},"line":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=6b8c8a725c23dc076d9a2c185ce4e02435746bc3b4f99906d13de360e56898c7 total_lines=2 mode=context_window fallback=syntax_error span=1-2 start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\ndef broken(:\n    pass\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"line":5},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18 total_lines=10 mode=enclosing enclosing_symbol=\"def total()\" span=4-5 start_line=4 end_line=5 lines_returned=2 slice=complete delivery=complete\n    def total(self):\n        return rate\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"line":4,"depth":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18 total_lines=10 mode=enclosing enclosing_symbol=\"class Invoice\" span=3-8 start_line=3 end_line=8 lines_returned=6 slice=complete delivery=complete\nclass Invoice:\n    def total(self):\n        return rate\n\n    def tax(self):\n        return 1\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"line":4,"depth":99},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18 total_lines=10 mode=enclosing enclosing_symbol=\"class Invoice\" span=3-8 start_line=3 end_line=8 lines_returned=6 slice=complete delivery=complete\nclass Invoice:\n    def total(self):\n        return rate\n\n    def tax(self):\n        return 1\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"line":1,"context_lines":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18 total_lines=10 mode=context_window fallback=top_level span=1-2 start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\nrate = 2\n\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"notes.txt"},"line":4,"context_lines":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=ec2c6ddc0a67adb5f1b9143539983fd9b383923de009da1dd393668c4898f774 total_lines=4 mode=context_window fallback=unsupported_language span=3-4 start_line=3 end_line=4 lines_returned=2 slice=complete delivery=complete\ngamma\ndelta"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"notes.txt"},"mode":"semantic","offset":1,"limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=ec2c6ddc0a67adb5f1b9143539983fd9b383923de009da1dd393668c4898f774 total_lines=4 mode=context_window fallback=unsupported_language span=1-4 start_line=1 end_line=4 lines_returned=4 slice=complete delivery=complete\nalpha\nbeta\ngamma\ndelta"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"mode":"semantic","offset":5,"limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18 total_lines=10 mode=semantic enclosing_symbol=\"def total()\" span=4-5 start_line=4 end_line=5 lines_returned=2 slice=complete delivery=complete\n    def total(self):\n        return rate\n"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"billing.py"},"mode":"semantic","pattern":"def tax("},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=d6d813e2faa7fe0a7b892d5a01910b19ceb4851f5a452b1bdfdf28d32a57cb18 total_lines=10 match_line=7 mode=semantic enclosing_symbol=\"def tax()\" span=7-8 start_line=7 end_line=8 lines_returned=2 slice=complete delivery=complete\n    def tax(self):\n        return 1\n"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "navigation.markdown",
+      "input": {
+        "guide.md": "Intro\n# C#\n## Setup\nRun ``` now.\n~~~sh\n# example\n~~~\n\n### Verify\nPass\n\n## Notes\nEnd\n",
+        "notes.markdown": "Intro\nNo headings\n",
+        "blank.md": "\n\n",
+        "levels.md": "# Main\n### Child\n  ##\n# End\n"
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {
+            "absolute_file_path": {"path":"guide.md"},
+            "changed_lines": [[9,11,"added"],[13,13,"removed"]]
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "outline_status=ok .*symbols=4 changed_symbols=4 .*delivery=complete\\n2-13 h1 modified C#\\n3-11 h2 modified Setup\\n9-11 h3 added Verify\\n12-13 h2 removed Notes\\n$"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"blank.md"}},
+          "expect": {
+            "match": {"/content/0/text":"total_lines=2 outline_status=ok .*symbols=0 .*delivery=complete$"}
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"levels.md"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "symbols=4 .*\\n1-3 h1 - Main\\n2-2 h3 - Child\\n3-3 h2 - h2\\n4-4 h1 - End\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"guide.md"},"mode":"semantic","pattern":"## Notes"},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=93d70eccf65a15e3db3077be159d743cad7790b46bd48066be63f55dce60a0e7 total_lines=13 match_line=12 mode=semantic enclosing_symbol=\"## Notes\" span=12-13 start_line=12 end_line=13 lines_returned=2 slice=complete delivery=complete\n## Notes\nEnd\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"guide.md"},"line":6},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=93d70eccf65a15e3db3077be159d743cad7790b46bd48066be63f55dce60a0e7 total_lines=13 mode=enclosing enclosing_symbol=\"## Setup\" span=3-11 start_line=3 end_line=11 lines_returned=9 slice=complete delivery=complete\n## Setup\nRun ``` now.\n~~~sh\n# example\n~~~\n\n### Verify\nPass\n\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"guide.md"},"line":9,"depth":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=93d70eccf65a15e3db3077be159d743cad7790b46bd48066be63f55dce60a0e7 total_lines=13 mode=enclosing enclosing_symbol=\"## Setup\" span=3-11 start_line=3 end_line=11 lines_returned=9 slice=complete delivery=complete\n## Setup\nRun ``` now.\n~~~sh\n# example\n~~~\n\n### Verify\nPass\n\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"guide.md"},"line":1,"context_lines":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=93d70eccf65a15e3db3077be159d743cad7790b46bd48066be63f55dce60a0e7 total_lines=13 mode=context_window fallback=preamble span=1-2 start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\nIntro\n# C#\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"notes.markdown"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=a31d056c82f05525ab9f65720464c9e7dbce47b7ad122eab74d3d395a3ec24af total_lines=2 mode=context_window fallback=preamble span=1-2 start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\nIntro\nNo headings\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"levels.md"},"line":2,"depth":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=4af31edeed6449d4e6b396d19a9064e6f85d87b8ae1351a3a38ba9eef1d5509e total_lines=4 mode=enclosing enclosing_symbol=\"# Main\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\n# Main\n### Child\n  ##\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"levels.md"},"line":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=4af31edeed6449d4e6b396d19a9064e6f85d87b8ae1351a3a38ba9eef1d5509e total_lines=4 mode=enclosing enclosing_symbol=\"##\" span=3-3 start_line=3 end_line=3 lines_returned=1 slice=complete delivery=complete\n  ##\n"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "navigation.grammars-web-and-services",
+      "input": {
+        "math.py": "def scale(x):\n    return x * 2\n",
+        "web.js": "function scale(x) {\n  return x * 2;\n}\n",
+        "web.ts": "function scale(x: number): number {\n  return x * 2;\n}\n",
+        "view.jsx": "function Item() {\n  return <div/>;\n}\n",
+        "view.tsx": "function Item(n: number) {\n  return <div>{n}</div>;\n}\n",
+        "math.rs": "fn scale(x: i32) -> i32 {\n    x * 2\n}\n",
+        "math.go": "package math\n\nfunc Scale(x int) int {\n    return x * 2\n}\n",
+        "Math.java": "class Math {\n    int scale(int x) {\n        return x * 2;\n    }\n}\n"
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.py"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-2 function - def scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.py"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=a9b3b76d49a10e662693f39c3dda16a77bc0c3e7fb32b17d1df1d25d1e1201e3 total_lines=2 mode=enclosing enclosing_symbol=\"def scale()\" span=1-2 start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\ndef scale(x):\n    return x * 2\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"web.js"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-3 function - function scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"web.js"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=2fd8402327896f14bea083b2e1bccd7e8875daf108386781820583a7658bea0a total_lines=3 mode=enclosing enclosing_symbol=\"function scale()\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\nfunction scale(x) {\n  return x * 2;\n}\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"web.ts"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-3 function - function scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"web.ts"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=8c41df6c66994878fab9d2771f542ebbb45bb4333eb8916aac3cf83b6a5838e7 total_lines=3 mode=enclosing enclosing_symbol=\"function scale()\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\nfunction scale(x: number): number {\n  return x * 2;\n}\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"view.jsx"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-3 function - function Item\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"view.jsx"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=642bfd9ead825d8fc90fad219cb5950de152d50a50d8162699ed12794d617cff total_lines=3 mode=enclosing enclosing_symbol=\"function Item()\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\nfunction Item() {\n  return <div/>;\n}\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"view.tsx"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-3 function - function Item\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"view.tsx"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=5e16fcf2ac04de758a4418f29809283481cfd0e628ec8a19b577b6d793db129a total_lines=3 mode=enclosing enclosing_symbol=\"function Item()\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\nfunction Item(n: number) {\n  return <div>{n}</div>;\n}\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.rs"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-3 function - fn scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.rs"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=b5e708a2e0b0c840b48c4abc52b106611090142b125251f27fb662fc05297fea total_lines=3 mode=enclosing enclosing_symbol=\"fn scale()\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\nfn scale(x: i32) -> i32 {\n    x * 2\n}\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.go"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n3-5 function - func Scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.go"},"line":4},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=30efc39260221c7e43d95bd2a16760d9403443a16e0b20e5d9fc689261b0edbb total_lines=5 mode=enclosing enclosing_symbol=\"func Scale()\" span=3-5 start_line=3 end_line=5 lines_returned=3 slice=complete delivery=complete\nfunc Scale(x int) int {\n    return x * 2\n}\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"Math.java"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n2-4 method - scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"Math.java"},"line":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=326eac8f34b169be4954868c2a14f832ef92f9599da4a5b46a7a9ad08d9c73d0 total_lines=5 mode=enclosing enclosing_symbol=\"scale()\" span=2-4 start_line=2 end_line=4 lines_returned=3 slice=complete delivery=complete\n    int scale(int x) {\n        return x * 2;\n    }\n"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "navigation.grammars-scripts-and-native",
+      "input": {
+        "Math.cs": "class Math {\n    int Scale(int x) {\n        return x * 2;\n    }\n}\n",
+        "math.ps1": "function Get-Value {\n    return 7\n}\n",
+        "math.sh": "scale() {\n  echo 7\n}\n",
+        "math.c": "#include <stdio.h>\nint scale(int x) {\n    return x * 2;\n}\n",
+        "math.cpp": "int scale(int x) {\n    return x * 2;\n}\n",
+        "math.rb": "def scale(x)\n  x * 2\nend\n",
+        "math.php": "<?php\nfunction scale($x) {\n    return $x * 2;\n}\n",
+        "math.kt": "fun scale(x: Int): Int {\n    return x * 2\n}\n"
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"Math.cs"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n2-4 method - Scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"Math.cs"},"line":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=4f04fbcc71a4934395182a25fb6e480b78430dae34f41d745f0ccaff770a48a0 total_lines=5 mode=enclosing enclosing_symbol=\"Scale()\" span=2-4 start_line=2 end_line=4 lines_returned=3 slice=complete delivery=complete\n    int Scale(int x) {\n        return x * 2;\n    }\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.ps1"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-3 function - function Get-Value\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.ps1"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=01912623777befa76fccb1dba197b40e667c938dc980e0c1ef35dd3617d2833e total_lines=3 mode=enclosing enclosing_symbol=\"function Get-Value\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\nfunction Get-Value {\n    return 7\n}\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.sh"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-3 function - scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.sh"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=593aae70378bfd05b207972db65084cf7e76957c73ad03e0feb956afd70d4ce3 total_lines=3 mode=enclosing enclosing_symbol=\"scale()\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\nscale() {\n  echo 7\n}\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.c"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n2-4 function - scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.c"},"line":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=941f7bab6a729110fe3a0c99d58ddbe05c930995a9d7824d2b79ce7c76e52414 total_lines=4 mode=enclosing enclosing_symbol=\"scale()\" span=2-4 start_line=2 end_line=4 lines_returned=3 slice=complete delivery=complete\nint scale(int x) {\n    return x * 2;\n}\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.cpp"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-3 function - scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.cpp"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=5aca04a7bfaa97a930c1c9cbf1122c3fb7b594b73ef48c374d5db1c35747d2bd total_lines=3 mode=enclosing enclosing_symbol=\"scale()\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\nint scale(int x) {\n    return x * 2;\n}\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.rb"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-3 method - def scale\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.rb"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=cbe4e138a8ee69475e95fa554f061ca1b075cc4273e40dae2bf541a8d469ba09 total_lines=3 mode=enclosing enclosing_symbol=\"def scale\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\ndef scale(x)\n  x * 2\nend\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.php"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n2-4 function - function scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.php"},"line":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=22076147348fd7c32504faf5df6b98ab6952331962ec11a3f1853a5df710828b total_lines=4 mode=enclosing enclosing_symbol=\"function scale()\" span=2-4 start_line=2 end_line=4 lines_returned=3 slice=complete delivery=complete\nfunction scale($x) {\n    return $x * 2;\n}\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"math.kt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-3 function - fun scale\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.kt"},"line":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=dd3e0e0c39ea93cbcca65bc95a79e63f1538014c609bcebcebffdc07aa912a3e total_lines=3 mode=enclosing enclosing_symbol=\"fun scale()\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\nfun scale(x: Int): Int {\n    return x * 2\n}\n"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "read.encoding-and-hash",
+      "input": {
+        "utf8.txt": "﻿one\r\ncafé ☕\rfinal",
+        "u16le.txt": {"file":"read-data/u16le.bin"},
+        "u16be.txt": {"file":"read-data/u16be.bin"},
+        "u32le.txt": {"file":"read-data/u32le.bin"},
+        "u32be.txt": {"file":"read-data/u32be.bin"},
+        "u7.txt": "+/v8-caf+AOk\n",
+        "cp.txt": {"file":"read-data/cp.bin"},
+        "no16.txt": {"file":"read-data/no16.bin"},
+        "image.txt": "GIF89aXYZ",
+        "text.txt": "BM is a string\nMZ",
+        "partial.txt": {"file":"read-data/partial.bin"}
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"utf8.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete encoding=UTF-8 content_hash=30099e46318087a434ca6ef8d1713f647a086ced55318b5505859c4196642615 total_lines=3 .*is_binary=false file_size=23 line_count=3 "
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"utf8.txt"},"limit":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=3 content_hash=30099e46318087a434ca6ef8d1713f647a086ced55318b5505859c4196642615 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\none\ncafé ☕\nfinal"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"u16le.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete encoding=UTF-16LE content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b total_lines=3 .*is_binary=false file_size=36 line_count=3 "
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16le.txt"},"limit":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-16LE scope=complete total_lines=3 content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\none\ncafé ☕\nfinal"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16le.txt"},"mode":"head","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-16LE scope=complete total_lines=3 content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16le.txt"},"mode":"tail","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-16LE scope=complete total_lines=3 content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b start_line=3 end_line=3 lines_returned=1 slice=complete delivery=complete\nfinal"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"u16be.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete encoding=UTF-16BE content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 total_lines=3 .*is_binary=false file_size=36 line_count=3 "
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16be.txt"},"limit":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-16BE scope=complete total_lines=3 content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\none\ncafé ☕\nfinal"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16be.txt"},"mode":"head","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-16BE scope=complete total_lines=3 content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16be.txt"},"mode":"tail","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-16BE scope=complete total_lines=3 content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 start_line=3 end_line=3 lines_returned=1 slice=complete delivery=complete\nfinal"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"u32le.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete encoding=UTF-32LE content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c total_lines=3 .*is_binary=false file_size=72 line_count=3 "
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32le.txt"},"limit":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-32LE scope=complete total_lines=3 content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\none\ncafé ☕\nfinal"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32le.txt"},"mode":"head","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-32LE scope=complete total_lines=3 content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32le.txt"},"mode":"tail","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-32LE scope=complete total_lines=3 content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c start_line=3 end_line=3 lines_returned=1 slice=complete delivery=complete\nfinal"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"u32be.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete encoding=UTF-32BE content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 total_lines=3 .*is_binary=false file_size=72 line_count=3 "
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32be.txt"},"limit":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-32BE scope=complete total_lines=3 content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\none\ncafé ☕\nfinal"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32be.txt"},"mode":"head","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-32BE scope=complete total_lines=3 content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u32be.txt"},"mode":"tail","limit":1},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-32BE scope=complete total_lines=3 content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 start_line=3 end_line=3 lines_returned=1 slice=complete delivery=complete\nfinal"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"u7.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete encoding=UTF-7 content_hash=12c72fb92328b860b4e07ac376595c9d4e19b427fa667b62d1f8af7664654e4f total_lines=1 .*is_binary=false file_size=13 line_count=1 "
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u7.txt"},"limit":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-7 scope=complete total_lines=1 content_hash=12c72fb92328b860b4e07ac376595c9d4e19b427fa667b62d1f8af7664654e4f start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\ncafé\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"cp.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete encoding=windows-1252 content_hash=c5bae5cf31fec8af2614e186c530b6550114d9a0b0564f0f8d6e6cf6d6689deb total_lines=1 .*is_binary=false file_size=8 line_count=1 "
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"cp.txt"},"limit":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=windows-1252 encoding_warning=inferred-read-only scope=complete total_lines=1 content_hash=c5bae5cf31fec8af2614e186c530b6550114d9a0b0564f0f8d6e6cf6d6689deb start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\n“café” €"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"no16.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete encoding=UTF-16LE content_hash=c77a652e3741ba49a1c938b9f8c2cf3a390230b260900e6ff34d2a0e27b43f62 total_lines=12 .*is_binary=false file_size=864 line_count=12 "
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"no16.txt"},"limit":3},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-16LE encoding_warning=inferred-read-only scope=complete total_lines=12 content_hash=c77a652e3741ba49a1c938b9f8c2cf3a390230b260900e6ff34d2a0e27b43f62 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\nA long test line without signature.\nA long test line without signature.\nA long test line without signature.\n"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"image.txt"}},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=sample is_binary=true binary_hint=signature file_size=9 encoding=unknown line_count=unknown outline_status=unsupported_language slice=complete delivery=complete"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"image.txt"}},
+          "expect": {"match":{"/content/0/text":"(?i)binary"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"partial.txt"}},
+          "expect": {"match":{"/content/0/text":"(?i)decod|encoding"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"text.txt"}},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=2 content_hash=0b78e0cd90474772b7967a3b36c0c4205977e8140d3802bed115fe6e141568ee start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\nBM is a string\nMZ"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16le.txt"},"mode":"tail","limit":1,"fast":true},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-16LE scope=window observed_end=36 validation=local-only distant_changes=unchecked slice=complete delivery=complete\nfinal"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "read.unicode-continuation",
+      "input": {"long.txt":{"file":"read-data/wide.bin"}},
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"long.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "content_hash=0f795237a004c9b2eab1a7d3229fe17282cbb5fef39a4432208b917a57289b38 .*file_size=8108 line_count=1 has_long_lines=true long_lines=1 max_length=2108 threshold=1000 "
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"long.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": " start_line=1 end_line=1 lines_returned=1 slice=incomplete next_byte=7[0-9]{3} continuation=[A-Za-z0-9_-]+\\ndelivery=clipped\\nstart🙂+界+$"
+            }
+          },
+          "capture": {
+            "page": {"from":"/content/0/text","match":" continuation=([A-Za-z0-9_-]+)\\n","group":1}
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"long.txt"},"continuation":{"ref":"page"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "content_hash=0f795237a004c9b2eab1a7d3229fe17282cbb5fef39a4432208b917a57289b38 start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\\n界+end$"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"long.txt"},"continuation":{"ref":"page"},"offset":2},
+          "expect": {"match":{"/content/0/text":"continuation"},"isError":true}
+        },
+        {"write":{"path":"long.txt","value":"rotated\n"}},
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"long.txt"},"continuation":{"ref":"page"}},
+          "expect": {"match":{"/content/0/text":"continuation"},"isError":true}
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"long.txt"}},
+          "expect": {
+            "values": {
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=1 content_hash=dcc0366721e7f48bbab60fec60e1504898812604ceadd3d21852d64b8e3b6320 start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\nrotated\n"
+            }
+          }
+        }
+      ],
+      "expect": {"files":{"long.txt":"rotated\n"}}
+    },
+    {
+      "id": "navigation.continuation",
+      "input": {"wide.py":{"file":"read-data/wide-code.bin"},"many.py":{"file":"read-data/many.bin"}},
+      "steps": [
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"wide.py"},"line":2},
+          "expect": {
+            "match": {
+              "/content/0/text": " enclosing_symbol=\"def wide\\(\\)\" span=1-2 .*slice=incomplete next_byte=7[0-9]{3} continuation=[A-Za-z0-9_-]+\\ndelivery=clipped\\ndef wide\\(\\):\\n    return \"start🙂+界*$"
+            }
+          },
+          "capture": {
+            "method": {"from":"/content/0/text","match":" continuation=([A-Za-z0-9_-]+)\\n","group":1}
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"wide.py"},"continuation":{"ref":"method"},"line":2},
+          "expect": {
+            "match": {
+              "/content/0/text": " span=1-2 start_line=2 end_line=2 lines_returned=1 slice=complete delivery=complete\\n🙂*界+end\"\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"wide.py"},"mode":"semantic","offset":2},
+          "expect": {
+            "match": {
+              "/content/0/text": " enclosing_symbol=\"def wide\\(\\)\" span=1-2 .*slice=incomplete next_byte=7[0-9]{3} continuation=[A-Za-z0-9_-]+\\ndelivery=clipped\\ndef wide\\(\\):\\n    return \"start🙂+界*$"
+            }
+          },
+          "capture": {
+            "semantic": {"from":"/content/0/text","match":" continuation=([A-Za-z0-9_-]+)\\n","group":1}
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {
+            "absolute_file_path": {"path":"wide.py"},
+            "continuation": {"ref":"semantic"},
+            "mode": "semantic",
+            "offset": 2
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": " span=1-2 start_line=2 end_line=2 lines_returned=1 slice=complete delivery=complete\\n🙂*界+end\"\\n$"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"many.py"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "symbols=300 changed_symbols=0 .*slice=incomplete .*continuation=[A-Za-z0-9_-]+\\ndelivery=clipped\\n1-2 function - def item000\\(\\)\\n3-4 function - def item001\\(\\)\\n"
+            }
+          },
+          "capture": {
+            "outline": {"from":"/content/0/text","match":" continuation=([A-Za-z0-9_-]+)\\n","group":1}
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"many.py"},"continuation":{"ref":"outline"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)symbols=300 changed_symbols=0 .*slice=complete delivery=complete\\n.*597-598 function - def item298\\(\\)\\n599-600 function - def item299\\(\\)\\n$"
+            }
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {
+            "absolute_file_path": {"path":"many.py"},
+            "continuation": {"ref":"outline"},
+            "changed_lines": [[1,1]]
+          },
+          "expect": {"errorCode":-32602}
+        }
+      ]
+    },
+    {
+      "id": "search.lines",
+      "input": {
+        "events.txt": "begin\ncafé 🔎 alert[1] alert[1]\nnext\nALERT[1]\nfinish\n",
+        "other.txt": "alert[1]\n"
+      },
+      "steps": [
+        {
+          "call": "search",
+          "arguments": {"paths":[{"path":"events.txt"}],"pattern":"alert[1]","mode":"literal"},
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=2 files_searched=1 .* shown=2 delivery=complete\\n\\[1\\] \"events.txt\"\\n1- begin\\n2:8 café 🔎 alert\\[1\\] alert\\[1\\]\\n3- next\\n4:1 ALERT\\[1\\]\\n5- finish$"
+            }
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "alert[1]",
+            "mode": "literal",
+            "case_sensitive": true,
+            "context_lines": 1
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=1 .* shown=1 delivery=complete\\n\\[1\\] \"events.txt\"\\n1- begin\\n2:8 café 🔎 alert\\[1\\] alert\\[1\\]\\n3- next$"
+            }
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "^ALERT\\[\\d\\]",
+            "mode": "regex",
+            "context_lines": 0
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=1 .*\\n\\[1\\] \"events.txt\"\\n4:1 ALERT\\[1\\]$"
+            }
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "alert[1]",
+            "mode": "literal",
+            "invert": true,
+            "locations_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=3 .*\\n\\[1\\] \"events.txt\"\\n1:1\\n3:1\\n5:1$"
+            }
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"},{"path":"other.txt"},{"path":"events.txt"}],
+            "pattern": "alert[1]",
+            "mode": "literal",
+            "count_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=3 files_searched=2 .*overlaps=1 owner=first_eligible_root .* shown=2 delivery=complete\\n\\[1\\] \"events.txt\" matches=2\\n\\[2\\] \"other.txt\" matches=1$"
+            }
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"},{"path":"other.txt"}],
+            "pattern": "alert[1]",
+            "mode": "literal",
+            "include_pattern": "other.*"
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=1 files_searched=1 excluded=1 .*\\n\\[2\\] \"other.txt\"\\n1:1 alert\\[1\\]$"
+            }
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {"paths":[{"path":"events.txt"}],"pattern":"absent","mode":"literal"},
+          "expect": {
+            "match": {"/content/0/text":"^scope=complete total_matches=0 .* shown=0 delivery=complete$"}
+          }
+        }
+      ]
+    },
+    {
+      "id": "search.resume",
+      "input": {"events.txt":"begin\ncafé 🔎 alert[1] alert[1]\nnext\nALERT[1]\nfinish\n"},
+      "steps": [
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "alert[1]",
+            "mode": "literal",
+            "max_results": 1,
+            "locations_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=2 .* shown=1 delivery=clipped continuation=\\S+\\n\\[1\\] \"events.txt\"\\n2:8$"
+            }
+          },
+          "capture": {"cursor":{"from":"/content/0/text","match":" continuation=(\\S+)","group":1}}
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "next",
+            "mode": "literal",
+            "max_results": 1,
+            "locations_only": true,
+            "continuation": {"ref":"cursor"}
+          },
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "alert[1]",
+            "mode": "literal",
+            "max_results": 1,
+            "locations_only": true,
+            "continuation": {"ref":"cursor"}
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=suffix observed_matches=1 .* shown=1 delivery=complete\\n\\[1\\] \"events.txt\"\\n4:1$"
+            }
+          }
+        },
+        {"write":{"path":"events.txt","value":"rotated\n"}},
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "alert[1]",
+            "mode": "literal",
+            "max_results": 1,
+            "locations_only": true,
+            "continuation": {"ref":"cursor"}
+          },
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {"paths":[{"path":"events.txt"}],"pattern":"alert[1]","mode":"literal"},
+          "expect": {
+            "match": {"/content/0/text":"^scope=complete total_matches=0 .* shown=0 delivery=complete$"}
+          }
+        }
+      ],
+      "expect": {"files":{"events.txt":"rotated\n"}}
+    },
+    {
+      "id": "search.invalid",
+      "input": {"events.txt":"alert[1]\n"},
+      "steps": [
+        {
+          "call": "search",
+          "arguments": {"paths":[{"path":"events.txt"}],"pattern":"x"},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {"paths":[{"path":"events.txt"}],"pattern":"alert[1]","mode":"unknown"},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {"paths":[],"pattern":"alert[1]","mode":"literal"},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {"paths":[{"path":"events.txt"}],"pattern":"[","mode":"regex"},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {"paths":[{"path":"events.txt"}],"pattern":"(?=alert)","mode":"regex"},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {"paths":[{"path":"events.txt"}],"pattern":"","mode":"literal"},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {"paths":[{"path":"events.txt"}],"pattern":"alert[1]","mode":"literal","fuzzy":true},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "alert[1]",
+            "mode": "literal",
+            "count_only": true,
+            "locations_only": true
+          },
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "alert[1]",
+            "mode": "literal",
+            "context_lines": -1
+          },
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "alert[1]",
+            "mode": "literal",
+            "max_results": 501
+          },
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "alert[1]",
+            "mode": "literal",
+            "continuation": "invalid"
+          },
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search",
+          "arguments": {"paths":[{"path":"events.txt"}],"pattern":"alert[1]","mode":"literal"},
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=1 .*\\n\\[1\\] \"events.txt\"\\n1:1 alert\\[1\\]$"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "search.interrupted",
+      "input": {"events.txt":{"file":"search-data/overlong.bin"}},
+      "steps": [
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "hit",
+            "mode": "regex",
+            "max_results": 1,
+            "context_lines": 0
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=incomplete observed_matches=2 files_searched=0 .*reason=regex_line_limit unchecked_root=1 .*evidence=provisional checked_lines=1-8 restart_line=9 .*omitted_line=5 .*delivery=clipped.*\\n\\[1\\] \"events.txt\"\\n1:1 hit one$"
+            }
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"events.txt"},"offset":5,"limit":1},
+          "expect": {
+            "match": {
+              "/content/0/text": "^encoding=UTF-8 scope=complete total_lines=9 .*start_line=5 end_line=5 .*\\nhit five\\n?$"
+            }
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"events.txt"}],
+            "pattern": "hit",
+            "mode": "literal",
+            "max_results": 4,
+            "context_lines": 0,
+            "locations_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=3 .*shown=3 delivery=complete\\n\\[1\\] \"events.txt\"\\n1:1\\n5:1\\n9:262146$"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "search.literal-braces.plain",
+      "input": {
+        ".gitignore": "file{1,2}.txt\n",
+        "file1.txt": "hit\n",
+        "file2.txt": "hit\n",
+        "file{1,2}.txt": "hit\n"
+      },
+      "steps": [
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"file1.txt"},{"path":"file2.txt"},{"path":"file{1,2}.txt"}],
+            "pattern": "hit",
+            "mode": "literal",
+            "locations_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=2 files_searched=2 excluded=1 .*shown=2 delivery=complete\\n\\[1\\] \"file1.txt\"\\n1:1\\n\\[2\\] \"file2.txt\"\\n1:1$"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "search.literal-braces.mixed",
+      "input": {
+        ".gitignore": "file{1,2}.txt\n?.log\n",
+        "file1.txt": "hit\n",
+        "file2.txt": "hit\n",
+        "file{1,2}.txt": "hit\n"
+      },
+      "steps": [
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"file1.txt"},{"path":"file2.txt"},{"path":"file{1,2}.txt"}],
+            "pattern": "hit",
+            "mode": "literal",
+            "locations_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=2 files_searched=2 excluded=1 .*shown=2 delivery=complete\\n\\[1\\] \"file1.txt\"\\n1:1\\n\\[2\\] \"file2.txt\"\\n1:1$"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "edit.preview-conflict",
+      "input": {"price list.txt":"price=1\r\n"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"price list.txt"},
+            "changes": [{"search":"price=1","replace":"price=2"}],
+            "preview": true
+          },
+          "expect": {
+            "files": {"price list.txt":"price=1\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=false preview=true content_hash=ba55ca14d0af77a2ea447a1539abd1a1f2f9c272b6efbcf76e7b7744f3661686 proposed_hash=4102546eed465c3af1d9b4b78d640f276de33d8453df33b94dd1c86cac380b8d\\n@@ line 1 @@\\n-price=1\\n\\+price=2\\n?$"
+            }
+          },
+          "capture": {
+            "stale": {
+              "from": "/content/0/text",
+              "match": "^committed=false preview=true content_hash=(\\S+) ",
+              "group": 1
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"price list.txt"}},
+          "expect": {
+            "files": {"price list.txt":"price=1\r\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nNo matching backup\\. Available IDs: *$"}
+          }
+        },
+        {"write":{"path":"price list.txt","value":"price=1\r\nnote=keep\r\n"}},
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"price list.txt"},
+            "changes": [{"search":"price=1","replace":"price=2"}],
+            "expected_hash": {"ref":"stale"}
+          },
+          "expect": {
+            "files": {"price list.txt":"price=1\r\nnote=keep\r\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {
+              "/content/0/text": "^committed=false\\nStale expected_hash\\. Read again\\. content_hash=8d5e2068e84d8fa93a920e668a88977b2f6b02e236c0c8698f58faec9c0a0a10$"
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"price list.txt"},
+            "changes": [{"search":"price=1","replace":"price=2"}],
+            "preview": true
+          },
+          "expect": {
+            "files": {"price list.txt":"price=1\r\nnote=keep\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=false preview=true content_hash=8d5e2068e84d8fa93a920e668a88977b2f6b02e236c0c8698f58faec9c0a0a10 proposed_hash=fde7360a6c1a33c14afb2d0407d63182e91d70e237a69c8eef8be22b60b4e6df\\n@@ line 1 @@\\n-price=1\\n\\+price=2\\n?$"
+            }
+          },
+          "capture": {
+            "fresh": {
+              "from": "/content/0/text",
+              "match": "^committed=false preview=true content_hash=(\\S+) ",
+              "group": 1
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"price list.txt"}},
+          "expect": {
+            "files": {"price list.txt":"price=1\r\nnote=keep\r\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nNo matching backup\\. Available IDs: *$"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"price list.txt"},
+            "changes": [{"search":"price=1","replace":"price=2"}],
+            "expected_hash": {"ref":"fresh"}
+          },
+          "expect": {
+            "files": {"price list.txt":"price=2\r\nnote=keep\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=fde7360a6c1a33c14afb2d0407d63182e91d70e237a69c8eef8be22b60b4e6df\\n@@ line "
+            }
+          },
+          "capture": {
+            "edit": {"from":"/content/0/text","match":"^committed=true backup_id=(lf2\\.\\S+) ","group":1}
+          }
+        },
+        {"restart":true},
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"price list.txt"},"backup_id":{"ref":"edit"}},
+          "expect": {
+            "files": {"price list.txt":"price=1\r\nnote=keep\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=8d5e2068e84d8fa93a920e668a88977b2f6b02e236c0c8698f58faec9c0a0a10$"
+            }
+          },
+          "capture": {
+            "undo": {"from":"/content/0/text","match":"^committed=true backup_id=(lf2\\.\\S+) ","group":1}
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"price list.txt"},"backup_id":{"ref":"undo"}},
+          "expect": {
+            "files": {"price list.txt":"price=2\r\nnote=keep\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=fde7360a6c1a33c14afb2d0407d63182e91d70e237a69c8eef8be22b60b4e6df$"
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"price list.txt"}},
+          "expect": {
+            "files": {"price list.txt":"price=1\r\nnote=keep\r\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=8d5e2068e84d8fa93a920e668a88977b2f6b02e236c0c8698f58faec9c0a0a10$"
+            }
+          }
+        }
+      ],
+      "expect": {"files":{"price list.txt":"price=1\r\nnote=keep\r\n"}}
+    },
+    {
+      "id": "edit.atomic-failures",
+      "input": {"app.cfg":"alpha=1\nbeta=2\n"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=10"},{"search":"missing","replace":"x"}],
+            "preview": true
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChange 2 has no exact match"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"x"},{"search":"pha=1","replace":"y"}],
+            "preview": true
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChanges overlap near UTF-8 offset 2"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=9"},{"search":"alpha=9","replace":"hello"}],
+            "preview": true
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChange 2 has no exact match"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=1"}],
+            "preview": true
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChange 1 has identical search and replacement"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"a","replace":""}],
+            "preview": true
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChange 1 matches at UTF-8 offsets 0 and 4"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"","replace":"x"}],
+            "preview": true
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nUse nonempty searches"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=10"},{"search":"missing","replace":"x"}]
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChange 2 has no exact match"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"x"},{"search":"pha=1","replace":"y"}]
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChanges overlap near UTF-8 offset 2"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=9"},{"search":"alpha=9","replace":"hello"}]
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChange 2 has no exact match"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=1"}]
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChange 1 has identical search and replacement"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {"absolute_file_path":{"path":"app.cfg"},"changes":[{"search":"a","replace":""}]},
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChange 1 matches at UTF-8 offsets 0 and 4"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {"absolute_file_path":{"path":"app.cfg"},"changes":[{"search":"","replace":"x"}]},
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nUse nonempty searches"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {"absolute_file_path":{"path":"app.cfg"},"changes":[]},
+          "expect": {"files":{"app.cfg":"alpha=1\nbeta=2\n"},"errorCode":-32602}
+        },
+        {
+          "call": "edit_content",
+          "arguments": {"absolute_file_path":{"path":"app.cfg"},"changes":[{"search":7,"replace":"x"}]},
+          "expect": {"files":{"app.cfg":"alpha=1\nbeta=2\n"},"errorCode":-32602}
+        },
+        {
+          "call": "edit_content",
+          "arguments": {"absolute_file_path":{"path":"app.cfg"},"changes":[{"search":"alpha=1"}]},
+          "expect": {"files":{"app.cfg":"alpha=1\nbeta=2\n"},"errorCode":-32602}
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"x","fuzzy":false}]
+          },
+          "expect": {"files":{"app.cfg":"alpha=1\nbeta=2\n"},"errorCode":-32602}
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"x"}],
+            "fuzzy": false
+          },
+          "expect": {"files":{"app.cfg":"alpha=1\nbeta=2\n"},"errorCode":-32602}
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"app.cfg"}},
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nNo matching backup\\. Available IDs: *$"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"app.cfg"},
+            "changes": [{"search":"alpha=1","replace":"alpha=10"}]
+          },
+          "expect": {
+            "files": {"app.cfg":"alpha=10\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=2362403de165f648e0f30ed2493819f74835f14104ea4b469fedb69989953af7\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"app.cfg"}},
+          "expect": {
+            "files": {"app.cfg":"alpha=1\nbeta=2\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=5d4f0c6a7441ec3302dfd4b081759ea6bc0dbfaa02edd450b962b8b302e2d5fb$"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "edit.utf8-bom-crlf-batch",
+      "input": {"feature flags.txt":"﻿café=oui\r\nflag=old\r\nmode=fast\r\nobsolete\r\nlast"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"feature flags.txt"},
+            "changes": [
+              {"search":"obsolete\n","replace":""},
+              {"search":"flag=old\nmode=fast","replace":"flag=new\nmode=safe\nextra=yes"},
+              {"search":"café=oui","replace":"café=ok"}
+            ]
+          },
+          "expect": {
+            "files": {"feature flags.txt":"﻿café=ok\r\nflag=new\r\nmode=safe\r\nextra=yes\r\nlast"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=29f90a86722ee271b5b50b8626f8e3e566ed348246d246fcb7d491440b2aeca4\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"feature flags.txt"}},
+          "expect": {
+            "files": {"feature flags.txt":"﻿café=oui\r\nflag=old\r\nmode=fast\r\nobsolete\r\nlast"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=08b0578628f1a4800df72808c2a782c794a9e3ecaedac3b37ab6a86a95f736b8$"
+            }
+          },
+          "capture": {
+            "redo": {"from":"/content/0/text","match":"^committed=true backup_id=(lf2\\.\\S+) ","group":1}
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"feature flags.txt"},"backup_id":{"ref":"redo"}},
+          "expect": {
+            "files": {"feature flags.txt":"﻿café=ok\r\nflag=new\r\nmode=safe\r\nextra=yes\r\nlast"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=29f90a86722ee271b5b50b8626f8e3e566ed348246d246fcb7d491440b2aeca4$"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "files": {"feature flags.txt":"﻿café=ok\r\nflag=new\r\nmode=safe\r\nextra=yes\r\nlast"}
+      }
+    },
+    {
+      "id": "edit.line-ending-guards",
+      "input": {"mixed.txt":"a\rX\nb"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {"absolute_file_path":{"path":"mixed.txt"},"changes":[{"search":"X","replace":""}]},
+          "expect": {
+            "files": {"mixed.txt":"a\rX\nb"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nEdit would merge two line endings"}
+          }
+        },
+        {"write":{"path":"mixed.txt","value":"one\ntwo"}},
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"mixed.txt"},
+            "changes": [{"search":"one\r\ntwo","replace":"bad"}]
+          },
+          "expect": {
+            "files": {"mixed.txt":"one\ntwo"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChange 1 has no exact match"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"mixed.txt"},
+            "changes": [{"search":"one\rtwo","replace":"bad"}]
+          },
+          "expect": {
+            "files": {"mixed.txt":"one\ntwo"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nChange 1 has no exact match"}
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"mixed.txt"}},
+          "expect": {
+            "files": {"mixed.txt":"one\ntwo"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nNo matching backup\\. Available IDs: *$"}
+          }
+        },
+        {"write":{"path":"mixed.txt","value":"old\r\nend"}},
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"mixed.txt"},
+            "changes": [{"search":"old\r\nend","replace":"new\nend"}]
+          },
+          "expect": {
+            "files": {"mixed.txt":"new\r\nend"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=792cf9078b2b7957aa6741ec9a1a1d3085c3c4533139e5591bcc1294774e9c00\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"mixed.txt"},
+            "changes": [{"search":"new\r\n","replace":"new\n"}]
+          },
+          "expect": {
+            "files": {"mixed.txt":"new\r\nend"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nEdit would leave the file unchanged"}
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"mixed.txt"}},
+          "expect": {
+            "files": {"mixed.txt":"old\r\nend"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=779a429a07db18fb6ca21cf04f38c7690f44f2a57c71912852a71950c52f6b00$"
+            }
+          }
+        }
+      ],
+      "expect": {"files":{"mixed.txt":"old\r\nend"}}
+    },
+    {
+      "id": "restore.path-isolation",
+      "input": {"site one/[id].tsx":"first\n","site two/[id].tsx":"other\n"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"site one/[id].tsx"},
+            "changes": [{"search":"first","replace":"second"}]
+          },
+          "expect": {
+            "files": {"site one/[id].tsx":"second\n","site two/[id].tsx":"other\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=480c2336b410f1ad5f8bf1b28944490255804b65350c527787e74ebdd511e3a4\\n@@ line "
+            }
+          },
+          "capture": {
+            "first": {"from":"/content/0/text","match":"^committed=true backup_id=(lf2\\.\\S+) ","group":1}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"site two/[id].tsx"},
+            "changes": [{"search":"other","replace":"separate"}]
+          },
+          "expect": {
+            "files": {"site one/[id].tsx":"second\n","site two/[id].tsx":"separate\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=14ed3f586fd77345f11fc5815eee0a61f346c399f62b751487c7418f604ceac9\\n@@ line "
+            }
+          },
+          "capture": {
+            "other": {"from":"/content/0/text","match":"^committed=true backup_id=(lf2\\.\\S+) ","group":1}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"site one/[id].tsx"},
+            "changes": [{"search":"second","replace":"third"}]
+          },
+          "expect": {
+            "files": {"site one/[id].tsx":"third\n","site two/[id].tsx":"separate\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=5eef8098ed6ec0a16249fc7c12422027fc9fd75b16130cc9382cf09102014796\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site one/[id].tsx"},"backup_id":{"ref":"other"}},
+          "expect": {
+            "files": {"site one/[id].tsx":"third\n","site two/[id].tsx":"separate\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nNo matching backup\\. Available IDs: lf2\\."}
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site one/[id].tsx"},"backup_id":"9999999999"},
+          "expect": {
+            "files": {"site one/[id].tsx":"third\n","site two/[id].tsx":"separate\n"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nNo matching backup\\. Available IDs: lf2\\."}
+          }
+        },
+        {"restart":true},
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site one/[id].tsx"},"backup_id":{"ref":"first"}},
+          "expect": {
+            "files": {"site one/[id].tsx":"first\n","site two/[id].tsx":"separate\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=b640e840b19d378660b32fb51ae18d67dccb4a8596a29e7bd72c1b2ae5928f41$"
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site two/[id].tsx"}},
+          "expect": {
+            "files": {"site one/[id].tsx":"first\n","site two/[id].tsx":"other\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=7e4fa2eb8c7ac089739d5defc4489fad68a100d92082ca35c6b40a4524821f87$"
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site one/[id].tsx"}},
+          "expect": {
+            "files": {"site one/[id].tsx":"third\n","site two/[id].tsx":"other\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=5eef8098ed6ec0a16249fc7c12422027fc9fd75b16130cc9382cf09102014796$"
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"site one/[id].tsx"}},
+          "expect": {
+            "files": {"site one/[id].tsx":"first\n","site two/[id].tsx":"other\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=b640e840b19d378660b32fb51ae18d67dccb4a8596a29e7bd72c1b2ae5928f41$"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "restore.oldest-at-limit",
+      "input": {"versions.txt":"v00"},
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v00","replace":"v01"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v01"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=a5aa6eef0a16cabeb9ce64fe6f4566253c12ed3be220cf21b8acf6daab1fcb4e\\n@@ line "
+            }
+          },
+          "capture": {
+            "oldest": {"from":"/content/0/text","match":"^committed=true backup_id=(lf2\\.\\S+) ","group":1}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v01","replace":"v02"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v02"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=8b78e0c0e8e1a57621e43c68c5bf2ad8276f513fc519e037734bc769f551a135\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v02","replace":"v03"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v03"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=464d68e5f4b236cf8a1977c7ba203add0a0bbc4d6ba099cdbe3b46654672af6f\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v03","replace":"v04"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v04"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=6707f1f24135b20294ee49dfb46291f83853506fb24345e02fbffa0d51c3d83c\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v04","replace":"v05"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v05"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=9b6a774bf68e25d40dc297ed913daa2f1354e461333558ec890604cd712ee1b3\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v05","replace":"v06"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v06"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=4b500ba032f16705aef342d38763261573d2bf3b5f3cd0ee60378fd4c5031269\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v06","replace":"v07"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v07"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=b25f9b0dfc1ec8050ebcddcea1cbe120719a7b69e72af241e3e89587d8219661\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v07","replace":"v08"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v08"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=3c1df98f548ff792f5967e686dcabc8541f630b401f963bed2e34abdf82019d4\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v08","replace":"v09"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v09"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=c621a496ac2f5f423a89b7e249b33184eb16dea926c743539fb6b69ad01b7f13\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"versions.txt"},
+            "changes": [{"search":"v09","replace":"v10"}]
+          },
+          "expect": {
+            "files": {"versions.txt":"v10"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=ce9ad9e64710577437be7e6c3a5aba1737bd69d314cdabcd078e5356c64daf81\\n@@ line "
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"versions.txt"},"backup_id":{"ref":"oldest"}},
+          "expect": {
+            "files": {"versions.txt":"v00"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=a858dfd2c4e968c6b5f91e4513b96a5421f343bc9bb9ab1f979d72cbc26978bf$"
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"versions.txt"},"backup_id":{"ref":"oldest"}},
+          "expect": {
+            "files": {"versions.txt":"v00"},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nNo matching backup\\. Available IDs: lf2\\."}
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"versions.txt"}},
+          "expect": {
+            "files": {"versions.txt":"v10"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=ce9ad9e64710577437be7e6c3a5aba1737bd69d314cdabcd078e5356c64daf81$"
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"versions.txt"}},
+          "expect": {
+            "files": {"versions.txt":"v00"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=a858dfd2c4e968c6b5f91e4513b96a5421f343bc9bb9ab1f979d72cbc26978bf$"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
