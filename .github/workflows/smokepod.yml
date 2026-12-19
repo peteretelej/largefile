@@ -2,9 +2,9 @@ name: Smokepod
 
 on:
   pull_request:
-    branches: [main, rust-core]
+    branches: [main]
   push:
-    branches: [main, rust-core]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

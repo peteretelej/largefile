@@ -60,7 +60,7 @@ Keep host-specific checks for live Windows locks, named streams, symlinks, histo
 
 ## Continuous integration
 
-[Smokepod gate](../.github/workflows/smokepod.yml) runs on pull requests and pushes targeting `main` and `rust-core`, and by manual dispatch. Each Linux and Windows x64 job installs a fresh Python wheel with locked runtime dependencies, or builds the native executable when the candidate contains `Cargo.toml`. It records the target hash before launch. For Python, the launcher depends on the environment and imported code, so the job also records the wheel hash.
+[Smokepod gate](../.github/workflows/smokepod.yml) runs on pull requests and pushes targeting `main`, and by manual dispatch. Each Linux and Windows x64 job installs a fresh Python wheel with locked runtime dependencies, or builds the native executable when the candidate contains `Cargo.toml`. It records the target hash before launch. For Python, the launcher depends on the environment and imported code, so the job also records the wheel hash.
 
 The collector requires both platform reports for the chosen suite and both jobs to succeed. A failed directory check, missing report, wrong digest or partial selection fails the gate. Use **Smokepod gate** as the required status check in repository rules.
 
