@@ -1,29 +1,37 @@
 # Largefile MCP tools
 
-Run `largefile-mcp` over standard input and output. Send `initialize`, then `notifications/initialized` and `tools/list`. Check the server version and rediscover the tools after changing versions. Each tool describes its input schema. Six are read-only. `edit_content` and `revert_edit` can modify files. None declares an `outputSchema`.
+Run `largefile-mcp` over standard input and output. Send `initialize`, check `result.serverInfo.version`, then send `notifications/initialized` and `tools/list`. Rediscover the tools after changing versions. Each tool describes its input schema. Six are read-only. Only [`edit_content`](#edit_content) and [`revert_edit`](#revert_edit) can modify files.
 
-Use `tools/call` with a name and arguments. Supply absolute paths on the server host. Omit unused options. Unknown fields and explicit nulls can cause argument errors. Positions, inclusive line ranges and root numbers start at one. Check JSON-RPC errors and the tool result's `isError` flag. Display the text in `content`. Successful replies can still report partial work.
+Pass a `name` and `arguments` to `tools/call`. Use absolute paths on the server host. Lines, columns and root numbers start at one. Line ranges include both endpoints. Omit unused options. Unknown fields and explicit null arguments fail validation.
+
+See the [worked examples](examples.md) for calls to all eight tools and [migrating saved requests](#migrating-saved-requests) for changes since 1.1.0.
 
 ## Reading status
 
-The first line gives status followed by text or grouped rows. Quoted paths and labels can include spaces. Ordinary replies have a [serialized byte budget](configuration.md). Discovery has a separate size.
+Check for a JSON-RPC `error` first. If a result arrived, inspect `result.isError` and read `result.content[0].text`. No tool declares an `outputSchema`. A successful call can return partial results.
+
+The first line contains status fields. Quoted paths and labels can include spaces. Check what the server examined (`scope`), how much of the requested read it returned (`slice`) and what fit in the [reply budget](configuration.md#reply-size) (`delivery`).
 
 | Evidence | Meaning | What to do |
 | --- | --- | --- |
 | `scope=complete` | The requested scan finished within its selection rules | Check exclusions and delivery before using the evidence |
 | `scope=incomplete` | Work remains unchecked | Inspect the reason, counts and unchecked path or root. Resolve access errors, narrow the scope or follow a continuation |
-| `scope=suffix` | A resumed search finished from its cursor | Use only the suffix counts. Pages may overlap the previous scan |
+| `scope=suffix` | A resumed search finished from its cursor | Counts cover the remainder. Do not add them to earlier counts |
 | `scope=window` or `scope=sample` | Only local evidence is available | Request a verified text read if whole-file identity matters |
 | `slice=complete` | The requested read slice was delivered | More lines may exist outside it |
-| `delivery=clipped` | Requested evidence did not fit | Repeat the same arguments with the returned `continuation`, or follow the narrowing advice |
+| `delivery=clipped` | Some text or rows did not fit | Follow a continuation if present, or narrow the request |
 
-Keep continuation strings opaque. On a stale token, restart without it. A read can place the clipped marker on its own line before the body. Append just the returned body, preserving whitespace. A page can end inside a line. `next_byte` counts UTF-8 bytes in the normalized slice, independent of the file's on-disk encoding. A client can impose additional display limits.
+### Continue a page
+
+`read_content`, `get_overview`, `read_enclosing` and `search` accept `continuation`. Copy the returned token unchanged into the same arguments. On a stale token, restart without it. For a search, check for a token even when `delivery=complete`. A file can remain unchecked after all observed matches have been delivered.
+
+A clipped read puts `delivery=clipped` on a separate line between the status and body. Join only the bodies, preserving whitespace. A page may end inside a line. `next_byte` counts UTF-8 bytes in the normalized slice, independent of on-disk encoding. A client may impose additional display limits.
 
 ## read_content
 
-Require `absolute_file_path`. Use a positive `offset` (default 1) and `limit` (default 100). A direct read needs no prior overview.
+Supply `absolute_file_path`. Use a positive `offset` (default 1) and `limit` (default 100). A direct read needs no prior overview.
 
-- `mode="lines"` reads from the offset. A nonempty single-line `pattern` instead selects the first case-sensitive literal match, with up to five preceding lines.
+- `mode="lines"` (default) reads from the offset. A nonempty single-line `pattern` overrides the offset and selects the first case-sensitive literal match. The limit includes up to five preceding lines. Use `limit=1` for just the matching line.
 - `mode="head"` or `"tail"` reads the first or last lines, ignoring offset. Use `fast=true` only here. A fast window is bounded by the observed end and reports local validation. Whole-file hash, total lines and absolute numbering are unavailable. A distant modification can escape the local fingerprint.
 - `mode="semantic"` selects the definition or Markdown section at the offset or literal match. It ignores limit and falls back to a centered window of up to 21 lines.
 
@@ -31,19 +39,19 @@ Verified reads return `content_hash` (SHA-256 over raw bytes) and line metadata.
 
 ## get_overview
 
-Require `absolute_file_path`. Inspect encoding, size, line count, long lines, search hints and the outline. Text includes the raw hash. Binary sampling can report a signature with unknown encoding and line count. Pass `changed_lines` as inclusive ranges such as `[[5,9],[14,14,"added"]]`. Types are `added`, `modified` (default) and `removed`. These ranges come from the caller.
+Supply `absolute_file_path` to inspect encoding, size, line count, long lines, search hints and the outline. Text includes the raw hash. Binary sampling can report a signature with unknown encoding and line count. To mark affected symbols, pass `changed_lines` as inclusive ranges such as `[[5,9],[14,14,"added"]]`. Types are `added`, `modified` (default) and `removed`. The caller supplies these ranges.
 
 Outline rows give the range, type, change and symbol name. Inspect `outline_status` and fallback information. Syntax analysis is limited to 2 MiB of decoded, LF-normalized UTF-8 and 50,000 symbols. Text fallback can miss definitions. Use `continuation` to resume clipped outlines.
 
 ## read_enclosing
 
-Require `absolute_file_path` and a positive `line`. `depth` defaults to 1 for the innermost definition or Markdown section. Increase it to request a parent. `context_lines` defaults to 40 for a centered fallback. The span describes the whole region. Page line numbers describe delivered text. Repeat with `continuation` when clipped.
+Supply `absolute_file_path` and a positive `line`. `depth` defaults to 1 for the innermost definition or Markdown section. Increase it to request a parent. If the server cannot identify the requested region, it returns `mode=context_window` and a centered excerpt (`context_lines` defaults to 40). The `span` describes the whole region. Page line numbers describe delivered text. Repeat with `continuation` when clipped.
 
 Tree-sitter covers Python, JavaScript and JSX, TypeScript and TSX, Rust, Go, Java, C#, PowerShell, Bash, C, C++, Ruby, PHP and Kotlin. Markdown heading navigation skips fenced code.
 
 ## search
 
-Require a nonempty array of absolute `paths`, a `pattern` of 1 to 8,192 characters and an explicit `mode`. Combine files and directories in one request. Use `literal` for exact punctuation or `regex` for Rust regular expressions. Backreferences and look-around are unsupported. Invalid expressions fail even on empty trees. A decoded regex line over 256 KiB can interrupt coverage. Use literal search or a direct read there.
+Supply a nonempty array of absolute `paths`, a `pattern` of 1 to 8,192 characters and an explicit `mode`. Combine files and directories in one request. Use `literal` for exact punctuation or `regex` for Rust regular expressions. Backreferences and look-around are unsupported. Invalid expressions fail even on empty trees. A decoded line over 256 KiB can interrupt a regex search. Use literal search or a direct read there.
 
 | Option | Behavior |
 | --- | --- |
@@ -57,9 +65,15 @@ Require a nonempty array of absolute `paths`, a `pattern` of 1 to 8,192 characte
 | `include_hidden`, `respect_gitignore` | Use the directory selection rules below |
 | `continuation` | Resume omitted rows or an unchecked file |
 
-Groups identify the input root by number and show a relative path. Locations use line and character column. A matching line counts once even with repeated hits. Overlapping paths do not widen the search to a common parent. Inspect overlap and skip counters. A shortened snippet can omit surrounding text even when all rows fit.
+### Read counts and locations
 
-`total_matches=7 shown=4` indicates seven matching lines in a complete scan with four rows shown. `observed_matches=4` with incomplete coverage cannot establish a total. A timeout can restart the current file. Verified cursors check the file and query, but the directory tree remains live. Do not add resumed counts to previously reported totals.
+Groups identify the input root by number and show a relative path. Locations use line and character column. A matching line counts once even with repeated hits. Overlapping inputs use the first selected path. Inspect `overlaps`, `excluded` and the skip counters. A shortened snippet can omit surrounding text even when all rows fit.
+
+For example, `total_matches=7` and `shown=4` indicate seven matching lines in a complete scan with four rows shown. In `count_only` mode, each row represents a file with matches. In other modes, each row represents one matching line.
+
+### Recover from incomplete coverage
+
+`observed_matches=4` with incomplete coverage cannot establish a total. A timeout can restart the current file. Verified cursors check the file and query, but the directory tree remains live. Do not add resumed counts to previously reported totals.
 
 If a file changes during verification, `issue=changed` indicates incomplete coverage. If a line exceeds the regex limit, `evidence=provisional` marks observations from completed lines of the interrupted file. `checked_lines` gives their range or `none`. The file contributes to `observed_matches` but stays out of `files_searched`. Use a literal search or read from `restart_line` to inspect the unchecked portion.
 
@@ -73,15 +87,15 @@ In filename globs and ignore rules, `?` matches one Unicode character. In `find_
 
 ### list_directory
 
-Require `absolute_dir_path`. `max_depth` defaults to 1. Set `max_entries` from 1 to 1,000 (default 200). Lists directories first, with types, child counts or sizes. For incomplete or clipped listings, narrow to a subdirectory.
+Supply `absolute_dir_path`. `max_depth` defaults to 1. Set `max_entries` from 1 to 1,000 (default 200). The listing shows directories first, with child counts for directories and sizes for files. For incomplete or clipped listings, narrow to a subdirectory.
 
 ### find_files
 
-Require `absolute_dir_path` and a filename glob `pattern` (1 to 8,192 characters). Optional `fuzzy=true` also accepts similar filenames with a pattern up to 512 characters. Omit `max_depth` for recursive discovery. `max_results` is 1 to 500 (default 100). Complete scans sort newest first using `modified_unix_ns`. Partial scans use traversal order. Narrow the directory or pattern for missing rows.
+Supply `absolute_dir_path` and a filename glob `pattern` (1 to 8,192 characters). Optional `fuzzy=true` also accepts similar filenames with a pattern up to 512 characters. Omit `max_depth` for recursive discovery. `max_results` is 1 to 500 (default 100). Complete scans sort newest first using `modified_unix_ns`. Partial scans use traversal order. Narrow the directory or pattern for missing rows.
 
 ## edit_content
 
-Require `absolute_file_path` and a nonempty `changes` array of objects with `search` and `replace` strings. Every nonempty search must occur exactly once in the original file. No overlaps or cascading changes. Use an empty replacement for deletion. Identical search and replacement strings, unchanged output, unsupported conversions, ambiguous matches and stale preconditions fail the batch.
+Supply `absolute_file_path` and a nonempty `changes` array of objects with `search` and `replace` strings. Each search must be nonempty and occur exactly once in the original file. No overlaps or cascading changes. Use an empty replacement for deletion. Identical search and replacement strings, unchanged output, unsupported conversions, ambiguous matches and stale preconditions fail the batch.
 
 Use LF to match the normalized read view. A search containing CR must match the original line endings exactly. LF in a replacement adapts to local endings. If joining fragments would merge two line breaks, the edit fails. Include more surrounding text in the change and preview again.
 
@@ -89,10 +103,24 @@ Set `preview=true` for a dry run. Compare the diff and use the original `content
 
 ## revert_edit
 
-Require `absolute_file_path`. Pass the complete native `backup_id` or a 1.1.0 decimal timestamp string. Omit the ID only when the most recent available backup is intended. Restore saves the current bytes as a new backup. Retention applies per target, including after restore. Keep backups private and use the original path and store.
+Supply `absolute_file_path`. Pass the complete native `backup_id` or a 1.1.0 decimal timestamp string. Omit the ID only when the most recent available backup is intended. Restore saves the current bytes as a new backup. Retention applies per target, including after restore. Keep backups private and use the original path and store.
 
-Check `committed` even on errors. Directory sync or retention can fail after replacement. Other processes can race the last check. On interruption, inspect current bytes, hash and available backups before any further change. Never replay an uncertain write automatically.
+### Check the outcome of either write
+
+On Windows, edits and restores refuse to replace files with named data streams or files whose streams cannot be checked. Backups contain only the main data stream. You can still read the file and preview an edit.
+
+Check `committed` even on errors. A reply can contain `committed=true` and `sync=failed` or `retention=incomplete` if a later step failed. Other processes can race the last check. On interruption, inspect current bytes, hash and available backups before any further change. Never replay an uncertain write automatically.
 
 ## Migrating saved requests
 
-In 1.1.0, `search_content` accepted a file and `search_directory` accepted a directory. Replace either with `search`, wrap the old target in `paths` and choose an explicit mode. Content search and read positioning have no fuzzy mode. Remove `fuzzy` even when false from edits and individual changes. Replace scripts that parse the old JSON text, line-only `next_offset` or `backup_created` path with handling for status, continuations and backup IDs. See [upgrade and rollback](../README.md#upgrade-from-110).
+| 1.1.0 | 2.0 |
+| --- | --- |
+| `search_content` with `absolute_file_path` | Call `search` and put the file path in the `paths` array |
+| `search_directory` with `absolute_dir_path` | Call `search` and put the directory in `paths`. Set `context_lines=2` to retain the old directory default |
+| `regex` boolean or fuzzy content match | Replace the boolean with `mode="literal"` or `mode="regex"`. Remove `fuzzy`. Only `find_files` supports fuzzy matching |
+| `read_content` with `pattern` | Use case-sensitive literal text in `lines` or `semantic` mode |
+| Ordered or fuzzy edits | Match each change once against the original. Remove `fuzzy` and `replace_all`, even when false, from the request and individual changes |
+| JSON text and `next_offset` | Read [status and text](#reading-status) and resume with `continuation`, including for a split line |
+| `backup_created` path | Save the new `backup_id` for [restore](examples.md#restore-saved-bytes) |
+
+See [upgrade and rollback](../README.md#upgrade-from-110) for installation and backup compatibility.

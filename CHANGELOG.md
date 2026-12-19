@@ -5,11 +5,17 @@ Notable changes to the Largefile MCP Server are documented here. For versions
 
 ## 2.0.0 (unreleased)
 
-- Native Rust server for standard input and output. The Cargo package, native archive and platform wheels use the same `largefile-mcp` command. Python sources remain available for comparison.
-- Breaking change. Reconnect for eight tools. Replace `search_content` and `search_directory` with `search`, absolute `paths` and required `literal` or `regex` mode. Read positioning is case-sensitive and literal.
-- Compact text reports scan coverage, slice completion and clipped delivery separately. Verified reads retain raw SHA-256 identity. Optional fast windows have local validation only.
-- Ordinary replies default to 8,000 serialized bytes. A configured token limit wins over an exact byte limit. See [configuration](docs/configuration.md).
-- Edits require unique exact matches against the original file. Remove obsolete fuzzy options. Use the original hash for a write precondition and retain backup IDs. Python cannot restore native backups. Keep a native executable for [recovery after rollback](docs/examples.md#restore-saved-bytes).
+- Run `largefile-mcp` as a native Rust executable without a Python runtime. Native ZIPs, platform wheels and Cargo provide the same command.
+- Start and complete the first verified read in a median 9.7 ms, down from 1,011 ms in 24 paired Windows x64 runs. See the [performance comparison with 1.1.0](docs/performance.md) for search, memory and cases where 1.1.0 was faster.
+- Search files and directories together. Get matching line counts or locations, check which paths were scanned and continue where the reply stopped.
+- Read the head or tail of a growing log with `fast=true` for local checks only. Default reads still verify the whole file and return its raw SHA-256 hash.
+- Preview exact edits, guard the write with `expected_hash` and undo by `backup_id`. Restoring a backup also saves the displaced bytes.
+
+### Breaking changes
+
+[Reconnect and refresh the eight tools](README.md#upgrade-from-110). Replace `search_content` and `search_directory` with `search`, absolute `paths` and an explicit `literal` or `regex` mode. Read positioning uses case-sensitive literal text. Edits require one exact match per change. Remove fuzzy and replace-all options.
+
+[Tool replies](docs/API.md#reading-status) now use compact text and continuations. The [default budget](docs/configuration.md#reply-size) is 8,000 serialized bytes. Keep a native executable for [recovery after rollback](docs/examples.md#restore-saved-bytes). Python cannot restore native backups.
 
 ## 1.1.0 (2026-12-14)
 

@@ -2,17 +2,19 @@
 
 ## Build and test
 
-Install Rust with Cargo, rustfmt and Clippy, Git, Bash, uv, and Python 3.11 or later. The native parsers need a C and C++ toolchain. Use Visual Studio with the matching MSVC tools and Windows SDK, Xcode command line tools on macOS, or GCC and G++ on Linux. Enable symlink creation on Windows and use Git Bash. Run permission tests as an ordinary user.
+To build the native server, install Rust with Cargo and a C/C++ toolchain for the parsers. Use Visual Studio with the matching MSVC tools and Windows SDK, Xcode command line tools on macOS, or GCC and G++ on Linux.
+
+For development, also install rustfmt, Clippy, Git, Bash, uv and Python 3.11 or later. Enable symlink creation on Windows and use Git Bash. Run permission tests as an ordinary user. Start in a checkout of the 2.0 source.
 
 ```bash
-git clone https://github.com/peteretelej/largefile.git
-cd largefile
 cargo build --locked
 uv sync --dev
 bash scripts/pre-push
 ```
 
-The script runs Rust formatting, a locked build, Clippy, Rust tests, uv lock and sync checks, Ruff, mypy for the host and Windows, and pytest with coverage. Use a disposable backup directory when running individual tests. The Python implementation and its dependencies remain available for comparison. The current server is the Rust executable.
+The script runs Rust formatting, a locked build, Clippy, Rust tests, uv lock and sync checks, Ruff, mypy for the host and Windows, and pytest with coverage. It uses a fresh backup directory even if you set `LARGEFILE_BACKUP_DIR` and removes that directory on exit. The Python implementation and its dependencies remain available for comparison.
+
+When running individual tests, set your own disposable backup directory.
 
 ```bash
 export LARGEFILE_BACKUP_DIR="$(mktemp -d)"
@@ -21,7 +23,13 @@ uv run pytest tests/integration/test_native.py
 uv run pytest tests/unit/test_release_inventory.py -q
 ```
 
-For a clean package check, use a disposable checkout, one host wheel in `dist`, and a directory containing only the matching published maturin 1.16.0 wheel verified against the SHA-256 in [the inventory](../scripts/release_inventory.py). Set `builders` to that directory and `baseline` to the original [1.1.0 wheel](https://pypi.org/project/largefile/1.1.0/#files) with SHA-256 `5544f25f6544410d7dc47da916dc781a83d5852ddd8b3dbed0734554c25ca9ff`. On Linux use the matching `MATURIN_PEP517_ARGS` from the matrix. Set `MACOSX_DEPLOYMENT_TARGET=11.0` on macOS.
+## Check local packages
+
+Use a disposable checkout with a clean `dist` directory. The build below should produce one wheel for the host.
+
+1. Set `builders` to a directory containing only the matching published maturin 1.16.0 wheel. Verify its SHA-256 against [the inventory](../scripts/release_inventory.py).
+2. Set `baseline` to the original [1.1.0 wheel](https://pypi.org/project/largefile/1.1.0/#files) with SHA-256 `5544f25f6544410d7dc47da916dc781a83d5852ddd8b3dbed0734554c25ca9ff`.
+3. On Linux, export the matching `MATURIN_PEP517_ARGS` from the matrix. On macOS, export `MACOSX_DEPLOYMENT_TARGET=11.0`.
 
 ```bash
 cargo clean
@@ -44,12 +52,15 @@ Open an issue for major changes, use a feature branch and describe the effect an
 
 The [CI workflow](../.github/workflows/ci.yml) tests Python 3.11 through 3.14 and requires the following native builds on main and on release tags. The release workflow calls the same CI workflow at the tagged commit. A pull request run or cross-build alone cannot qualify a release.
 
-| Host | Toolchain | Wheel platform |
+| Host | Native ZIP target | Wheel platform |
 | --- | --- | --- |
-| Windows x64 and ARM64 | Native MSVC | win_amd64, win_arm64 |
-| macOS Intel and Apple silicon | Clang | macosx_11_0_x86_64, macosx_11_0_arm64 |
-| Linux x64 and ARM64 | GCC, glibc | manylinux_2_35_x86_64, manylinux_2_35_aarch64 |
-| Linux x64 | GCC, musl | musllinux_1_2_x86_64 |
+| Windows x64 | `x86_64-pc-windows-msvc` | `win_amd64` |
+| Windows ARM64 | `aarch64-pc-windows-msvc` | `win_arm64` |
+| macOS Intel | `x86_64-apple-darwin` | `macosx_11_0_x86_64` |
+| macOS Apple silicon | `aarch64-apple-darwin` | `macosx_11_0_arm64` |
+| Linux x64, glibc | `x86_64-unknown-linux-gnu` | `manylinux_2_35_x86_64` |
+| Linux ARM64, glibc | `aarch64-unknown-linux-gnu` | `manylinux_2_35_aarch64` |
+| Linux x64, musl | `x86_64-unknown-linux-musl` | `musllinux_1_2_x86_64` |
 
 Native jobs require Rust 1.98.0, Python 3.13 and uv 0.9.24. CI builds the Cargo archive once and each native job installs that archive. All seven receipts must match the SHA-256 of the archive in the release bundle.
 
@@ -71,6 +82,7 @@ uv run python -m scripts.release_inventory compare manifest.json observed.json
 
 Review the missing names per destination. Stop for conflicting hashes, yanked files, incomplete responses, changed source, expired artifacts or unexpected members. Resolve the discrepancy with the registry before authorizing recovery. If the original build cannot be authenticated, plan a separate version.
 
-- Re-run **failed jobs** on the original run. Check that the same digest and approval gates apply. GitHub staging and PyPI each skip matching files and upload only missing ones. One existing wheel leaves the other wheels pending. A failed registry does not erase a completed sibling.
+- Re-run **failed jobs** on the original run. Check that the same digest and approval gates apply. PyPI skips matching wheels and uploads only missing ones. A failed registry does not erase a completed sibling.
+- GitHub staging uploads missing assets only to a draft. For a public release, staging succeeds without writes only when GitHub, PyPI and Cargo all match. If any files are missing, inspect the release and original bundle before planning recovery. Repeating staging cannot repair a public release.
 - After a Cargo timeout, check the registry and allow the index to catch up. Re-runs poll without resubmitting. A matching checksum completes the job. If the registry independently confirms that submission never succeeded, authorize one new attempt by setting the protected cargo environment variable `CARGO_RETRY` to `<run-id>/<next-attempt>/<crate-sha256>` before re-running failed jobs. Clear it afterwards. A digest mismatch requires investigation.
 - If only final publication failed, re-run that job after verifying all three inventories. A complete repeat should request no uploads. Keep the receipts and verification results with the release record.

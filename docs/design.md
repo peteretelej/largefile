@@ -2,29 +2,29 @@
 
 ## Process and protocol
 
-The native ZIP, Cargo package and platform wheel deliver a single Rust executable. The comparison sources and their Python dependencies are development-only. The server runs locally and inherits the launching user's filesystem access. Restrict its privileges and protect the backup store. Ignore rules are selection options and provide no security boundary.
+The native ZIP, Cargo package and platform wheel provide the same Rust command, `largefile-mcp`. The Python implementation and its dependencies remain available for [performance comparisons](performance.md) and migration tests. The server runs locally and inherits the launching user's filesystem access. Restrict its privileges and protect the backup store. Ignore rules filter directory walks and provide no security boundary.
 
-`main.rs` connects standard input and output to the Rust MCP SDK. Protocol frames use standard output. `server.rs` owns discovery, validation, dispatch and cancellation. The transport allows 16 in-flight requests through reply flush. Up to four workers run blocking operations. Excess work can receive a busy error. Send distinct request IDs and correlate replies by ID.
+[`main.rs`](../src/main.rs) connects standard input and output to the Rust MCP SDK. Standard output carries only protocol messages. [`server.rs`](../src/server.rs) handles discovery, validation, dispatch and cancellation. The transport allows 16 in-flight requests and holds a slot until the reply is sent. Up to four workers run blocking operations. Excess work can receive a busy error. Send distinct request IDs and correlate replies by ID.
 
-`reply.rs` measures serialized results with their envelope. A status line distinguishes coverage from delivery. Rows are delivered whole where possible. Text can end on a UTF-8 boundary within a line. The server keeps no search index or paging session. A continuation carries enough information to repeat the request and check its position. See the [tool reference](API.md) for retry semantics.
+[`reply.rs`](../src/reply.rs) measures serialized results with their envelope. A status line distinguishes coverage from delivery. Rows are delivered whole where possible. Text can end on a UTF-8 boundary within a line. The server keeps no search index or paging session. A continuation carries enough information to repeat the request and check its position. See [how to continue a page](API.md#continue-a-page).
 
 ## Reading and navigation
 
-`file.rs` owns regular file access, encoding detection and streaming. A verified text read identifies the complete raw bytes by SHA-256. Line processing folds CRLF and CR to LF, handles unterminated final lines and preserves split characters across fragments. Binary signatures can produce sample-only metadata.
+[`file.rs`](../src/file.rs) handles regular file access, encoding detection and streaming. A verified text read identifies the complete raw bytes by SHA-256. Line processing folds CRLF and CR to LF, handles unterminated final lines and preserves split characters across fragments. Binary signatures can produce sample-only metadata.
 
-`read.rs` selects a slice and computes continuation positions in normalized UTF-8. A fast head or tail can skip distant bytes. The reader binds a window to the observed end so appended data does not silently extend the request. Local verification can miss a distant rewrite. Some encodings or long lines can still require substantial work.
+[`read.rs`](../src/read.rs) selects a slice and computes continuation positions in normalized UTF-8. A fast head or tail can skip distant bytes. The reader binds a window to the observed end so appended data does not silently extend the request. Local verification can miss a distant rewrite. Some encodings or long lines can still require substantial work.
 
-`navigation.rs` invokes language parsers for syntax requests and treats Markdown headings separately. Syntax size and symbol limits constrain parsing. Unsupported languages, limits and parser failures can yield text fallback. Change marks are computed from caller-supplied ranges.
+[`navigation.rs`](../src/navigation.rs) invokes language parsers for syntax requests and treats Markdown headings separately. Syntax size and symbol limits constrain parsing. Unsupported languages, limits and parser failures can yield text fallback. Change marks are computed from caller-supplied ranges.
 
 ## Traversal and evidence
 
-`walk.rs` applies directory exclusions, hidden entry policy and ignore rules. `search.rs` processes the specified roots in order. Overlaps use the first selected path. Counts refer to matching lines. A complete scan may show only a few rows under the byte or result limit. A file cap, unreadable input or timeout can instead leave coverage incomplete.
+[`walk.rs`](../src/walk.rs) applies directory exclusions, hidden entry policy and ignore rules. [`search.rs`](../src/search.rs) processes the specified roots in order. Overlaps use the first selected path. Counts refer to matching lines. A complete scan may show only a few rows under the byte or result limit. A file cap, unreadable input or timeout can leave coverage incomplete.
 
 A verified search cursor binds the query and position to file identity and bytes. A restart at an unchecked file cannot verify it in advance. Other paths can change between pages. Narrow the scope or repeat the scan when conclusions require a stable tree.
 
 ## Mutation and recovery
 
-`edit.rs` serializes edits and restores within one server. The edit engine buffers decoded text and replacement bytes in memory. It checks every match against the original, validates optional hash preconditions and rejects ambiguous conversions. A preview stops before commit.
+[`edit.rs`](../src/edit.rs) serializes edits and restores within one server. The edit engine buffers decoded text and replacement bytes in memory. It checks every match against the original, validates optional hash preconditions and rejects ambiguous conversions. A preview stops before commit.
 
 For a write the server reserves room for the outcome and undo ID, saves the original bytes, checks the target again and replaces it using a same-directory temporary file. A direct edit through a symlink targets the resolved file. External writers and other server processes can race the final replacement. The filesystem and operating system determine durability. An interrupted response cannot establish that a write failed.
 
