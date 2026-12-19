@@ -2,7 +2,17 @@
 # Pre-push script to validate code quality
 # This script runs the same checks as CI to catch issues early
 
-set -e
+set -euo pipefail
+unset LARGEFILE_TEST_BINARY
+
+test_backups=$(mktemp -d)
+trap 'rm -rf -- "${test_backups:?}"' EXIT
+export LARGEFILE_BACKUP_DIR="$test_backups"
+
+cargo fmt --check
+cargo build --locked
+cargo clippy --locked --all-targets
+cargo test --locked
 
 echo "🔍 Running pre-push validation..."
 

@@ -579,13 +579,19 @@ wheels = [
 
 [[package]]
 name = "largefile"
-version = "1.1.0"
-source = { editable = "." }
-dependencies = [
+version = "2.0.0"
+source = { virtual = "." }
+
+[package.dev-dependencies]
+dev = [
     { name = "chardet" },
-    { name = "mcp" },
+    { name = "mcp", extra = ["cli"] },
+    { name = "mypy" },
     { name = "pathspec" },
+    { name = "pytest" },
+    { name = "pytest-cov" },
     { name = "rapidfuzz" },
+    { name = "ruff" },
     { name = "tree-sitter" },
     { name = "tree-sitter-bash" },
     { name = "tree-sitter-c" },
@@ -603,21 +609,18 @@ dependencies = [
     { name = "tree-sitter-typescript" },
 ]
 
-[package.dev-dependencies]
-dev = [
-    { name = "mcp", extra = ["cli"] },
-    { name = "mypy" },
-    { name = "pytest" },
-    { name = "pytest-cov" },
-    { name = "ruff" },
-]
-
 [package.metadata]
-requires-dist = [
+
+[package.metadata.requires-dev]
+dev = [
     { name = "chardet", specifier = ">=5.0.0" },
-    { name = "mcp", specifier = ">=1.7.0,<2.0.0" },
+    { name = "mcp", extras = ["cli"], specifier = ">=1.7.0,<2.0.0" },
+    { name = "mypy", specifier = ">=1.16.1" },
     { name = "pathspec", specifier = ">=1.1" },
+    { name = "pytest", specifier = ">=8.4.1" },
+    { name = "pytest-cov", specifier = ">=6.2.1" },
     { name = "rapidfuzz", specifier = ">=3.0.0" },
+    { name = "ruff", specifier = ">=0.12.2" },
     { name = "tree-sitter", specifier = ">=0.25.0" },
     { name = "tree-sitter-bash", specifier = ">=0.25.1" },
     { name = "tree-sitter-c", specifier = ">=0.24.2" },
@@ -633,15 +636,6 @@ requires-dist = [
     { name = "tree-sitter-ruby", specifier = ">=0.23.1" },
     { name = "tree-sitter-rust", specifier = ">=0.21.0" },
     { name = "tree-sitter-typescript", specifier = ">=0.21.0" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "mcp", extras = ["cli"] },
-    { name = "mypy", specifier = ">=1.16.1" },
-    { name = "pytest", specifier = ">=8.4.1" },
-    { name = "pytest-cov", specifier = ">=6.2.1" },
-    { name = "ruff", specifier = ">=0.12.2" },
 ]
 
 [[package]]

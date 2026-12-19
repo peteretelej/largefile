@@ -2,149 +2,88 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
 
 permissions:
   contents: read
 
+concurrency:
+  group: largefile-release
+  cancel-in-progress: false
+
 jobs:
-  test-release:
-    runs-on: ubuntu-latest
-
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v7
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@v10.4.2
-      with:
-        enable-cache: true
-        cache-dependency-glob: "uv.lock"
-
-    - name: Set up Python 3.11
-      uses: actions/setup-python@v7
-      with:
-        python-version: "3.11"
-
-    - name: Check uv.lock is up to date
-      run: uv lock --check
-
-    - name: Install dependencies
-      run: uv sync --dev
-
-    - name: Run tests
-      run: uv run pytest -v --tb=short
-
-    - name: Run type checking
-      run: uv run mypy src
-
-    - name: Run linting
-      run: uv run ruff check .
-
-    - name: Check formatting
-      run: uv run ruff format --check
-
   build:
-    runs-on: ubuntu-latest
-    needs: test-release
+    if: github.repository == 'peteretelej/largefile' && github.ref_type == 'tag' && !github.event.deleted
+    uses: ./.github/workflows/ci.yml
+
+  stage:
+    needs: build
+    environment: github-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: write
-
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verified-${{ github.sha }}
+          path: bundle
+      - run: python3 -m scripts.publish stage
+        env:
+          APPROVED_DIGEST: ${{ needs.build.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
 
-    - name: Install uv
-      uses: astral-sh/setup-uv@v10.4.2
-      with:
-        enable-cache: true
-        cache-dependency-glob: "uv.lock"
-
-    - name: Set up Python
-      run: uv python install 3.11
-
-    - name: Validate tag matches pyproject.toml and server.json versions
-      env:
-        TAG_VERSION: ${{ github.ref_name }}
-      run: |
-        uv run --no-project --python 3.11 python -c '
-        import json, os, sys, tomllib
-        from pathlib import Path
-
-        tag = os.environ["TAG_VERSION"].removeprefix("v")
-        pyproject_ver = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-        server = json.loads(Path("server.json").read_text(encoding="utf-8"))
-        server_ver = server["version"]
-        pkg_ver = server["packages"][0]["version"]
-
-        mismatches = [
-            f"{name}={val}"
-            for name, val in (
-                ("pyproject.toml", pyproject_ver),
-                ("server.json:version", server_ver),
-                ("server.json:packages[0].version", pkg_ver),
-            )
-            if val != tag
-        ]
-        if mismatches:
-            sys.exit(f"Version mismatch against tag {tag}: " + ", ".join(mismatches))
-        print(f"Version validation passed: {tag}")
-        '
-
-    - name: Build package
-      run: uv build
-
-    - name: Upload build artifacts
-      uses: actions/upload-artifact@v7
-      with:
-        name: dist
-        path: dist/
-
-    - name: Create GitHub Release
-      uses: softprops/action-gh-release@v3
-      with:
-        files: dist/*
-        generate_release_notes: true
-
-  publish-pypi:
-    runs-on: ubuntu-latest
-    needs: build
-    environment:
-      name: pypi
-      url: https://pypi.org/project/largefile/
-
+  publish:
+    needs: [build, stage]
+    strategy:
+      fail-fast: false
+      matrix:
+        registry: [pypi, cargo]
+    environment: ${{ matrix.registry }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
+      contents: read
       id-token: write
-
     steps:
-    - name: Check if version exists on PyPI
-      id: pypi_check
-      run: |
-        VERSION=${GITHUB_REF#refs/tags/v}
-        STATUS=$(curl -s -o /dev/null -w "%{http_code}" --retry 3 "https://pypi.org/pypi/largefile/${VERSION}/json")
-        if [ "$STATUS" = "200" ]; then
-          echo "Version $VERSION already exists on PyPI, skipping publish"
-          echo "exists=true" >> "$GITHUB_OUTPUT"
-        elif [ "$STATUS" = "404" ]; then
-          echo "Version $VERSION not found on PyPI, will publish"
-          echo "exists=false" >> "$GITHUB_OUTPUT"
-        else
-          echo "::warning::Unexpected status $STATUS from PyPI for version $VERSION, attempting publish anyway"
-          echo "exists=false" >> "$GITHUB_OUTPUT"
-        fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verified-${{ github.sha }}
+          path: bundle
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: matrix.registry == 'pypi'
+        with:
+          version: "0.9.24"
+          enable-cache: false
+      - run: python3 -m scripts.publish "$REGISTRY"
+        env:
+          APPROVED_DIGEST: ${{ needs.build.outputs.digest }}
+          REGISTRY: ${{ matrix.registry }}
+          CARGO_RETRY: ${{ vars.CARGO_RETRY }}
+          GH_TOKEN: ${{ github.token }}
 
-    - name: Download build artifacts
-      if: steps.pypi_check.outputs.exists == 'false'
-      uses: actions/download-artifact@v8
-      with:
-        name: dist
-        path: dist/
-
-    - name: Install uv
-      if: steps.pypi_check.outputs.exists == 'false'
-      uses: astral-sh/setup-uv@v10.4.2
-
-    - name: Publish to PyPI
-      if: steps.pypi_check.outputs.exists == 'false'
-      run: uv publish dist/* --trusted-publishing automatic
+  finish:
+    needs: [build, publish]
+    environment: github-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verified-${{ github.sha }}
+          path: bundle
+      - run: python3 -m scripts.publish finish
+        env:
+          APPROVED_DIGEST: ${{ needs.build.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}

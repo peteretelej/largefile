@@ -3,6 +3,20 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
+## 2.0.0 (unreleased)
+
+- Run `largefile-mcp` as a native Rust executable without a Python runtime. Native ZIPs, platform wheels and Cargo provide the same command.
+- Start and complete the first verified read in a median 9.7 ms, down from 1,011 ms in 24 paired Windows x64 runs. See the [performance comparison with 1.1.0](docs/performance.md) for search, memory and cases where 1.1.0 was faster.
+- Search files and directories together. Get matching line counts or locations, check which paths were scanned and continue where the reply stopped.
+- Read the head or tail of a growing log with `fast=true` for local checks only. Default reads still verify the whole file and return its raw SHA-256 hash.
+- Preview exact edits, guard the write with `expected_hash` and undo by `backup_id`. Restoring a backup also saves the displaced bytes.
+
+### Breaking changes
+
+[Reconnect and refresh the eight tools](README.md#upgrade-from-110). Replace `search_content` and `search_directory` with `search`, absolute `paths` and an explicit `literal` or `regex` mode. Read positioning uses case-sensitive literal text. Edits require one exact match per change. Remove fuzzy and replace-all options.
+
+[Tool replies](docs/API.md#reading-status) now use compact text and continuations. The [default budget](docs/configuration.md#reply-size) is 8,000 serialized bytes. Keep a native executable for [recovery after rollback](docs/examples.md#restore-saved-bytes). Python cannot restore native backups.
+
 ## 1.1.0 (2026-12-14)
 
 ### Features
