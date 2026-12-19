@@ -5,11 +5,9 @@
 set -euo pipefail
 unset LARGEFILE_TEST_BINARY
 
-if [[ -z ${LARGEFILE_BACKUP_DIR:-} ]]; then
-    LARGEFILE_BACKUP_DIR=$(mktemp -d)
-    export LARGEFILE_BACKUP_DIR
-    trap 'rmdir "$LARGEFILE_BACKUP_DIR" 2>/dev/null || true' EXIT
-fi
+test_backups=$(mktemp -d)
+trap 'rm -rf -- "${test_backups:?}"' EXIT
+export LARGEFILE_BACKUP_DIR="$test_backups"
 
 cargo fmt --check
 cargo build --locked

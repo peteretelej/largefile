@@ -311,16 +311,16 @@ impl Line {
             }
         } else if self.hit.is_none() {
             self.chars += piece.chars().count();
-            let overlap = m.query.pattern.len() * 4 + m.chars.min(4096) * 4;
+            // Retain the leading context plus either a split pattern or a pending snippet.
+            let overlap = (m.chars / 2 + m.query.pattern.len().max(m.chars)) * 4;
             self.hit = self.carry.find(piece, end, overlap, |window| {
                 let at = m.locate(window)?;
+                if !end && window[at..].chars().nth(m.chars).is_none() {
+                    return None;
+                }
                 let column = self.chars - window[at..].chars().count() + 1;
                 let prior = column - 1 > window[..at].chars().count();
-                let mut evidence = snippet(window, at, m.chars, prior);
-                if !end && !evidence.ends_with('…') {
-                    evidence.push('…');
-                }
-                Some((column, evidence))
+                Some((column, snippet(window, at, m.chars, prior)))
             });
             if (m.context > 0 || m.query.invert) && self.text.len() <= m.chars * 4 {
                 self.text.extend(piece.chars().take(m.chars + 1));
@@ -834,6 +834,32 @@ mod tests {
             } else {
                 assert_eq!(expected, "1:1");
             }
+        }
+    }
+
+    #[test]
+    fn literal_snippets_mark_only_omitted_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let mut config = Config::from_env();
+        config.ignored_dirs.clear();
+        config.snippet_chars = 6;
+        let work = Work::for_test(&|| false);
+        let prefix = format!("{}\n", "x".repeat(file::BLOCK - 6));
+        for (before, after, expected) in [
+            ("", "", "1:1 alpha"),
+            (prefix.as_str(), "\n", "2:1 alpha"),
+            (prefix.as_str(), "🌎", "2:1 alpha🌎"),
+            (prefix.as_str(), "🌎!", "2:1 alpha🌎…"),
+        ] {
+            fs::write(&path, format!("{before}alpha{after}")).unwrap();
+            let query = serde_json::from_value(json!({
+                "paths":[path], "pattern":"alpha", "mode":"literal", "context_lines":0,
+                "include_hidden":true, "respect_gitignore":false
+            }))
+            .unwrap();
+            let page = run(query, &work, &config).unwrap();
+            assert_eq!(page.rows[0].detail, expected);
         }
     }
 

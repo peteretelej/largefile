@@ -78,6 +78,21 @@ pub fn regular(path: &Path, follow: bool) -> io::Result<File> {
 }
 
 pub fn open_regular(path: &Path, follow: bool, writable: bool) -> io::Result<File> {
+    open_with(path, follow, File::options().read(true).write(writable))
+}
+
+pub fn inspect_regular(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // A data read can conflict with an exclusive handle even when metadata is available.
+        open_with(path, false, File::options().access_mode(0))
+    }
+    #[cfg(unix)]
+    regular(path, false)
+}
+
+fn open_with(path: &Path, follow: bool, options: &mut fs::OpenOptions) -> io::Result<File> {
     #[cfg(windows)]
     if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
         && matches!(
@@ -97,8 +112,6 @@ pub fn open_regular(path: &Path, follow: bool, writable: bool) -> io::Result<Fil
     if !metadata.is_file() {
         return Err(io::Error::other("Choose a regular file"));
     }
-    let mut options = File::options();
-    options.read(true).write(writable);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

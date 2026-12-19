@@ -308,6 +308,40 @@ def test_cargo_rejection_in_success_response_revokes_token(monkeypatch):
     assert calls == ["GET", "POST", "PUT", "DELETE"]
 
 
+def test_staging_never_uploads_to_a_public_release(monkeypatch, hashes, tmp_path):
+    observed = release.inventory(hashes)
+    current = {"id": 1, "tag_name": release.TAG, "draft": False}
+    present = hashes.copy()
+    monkeypatch.setattr(publish, "pages", lambda path: [current])
+    monkeypatch.setattr(publish, "assets", lambda release_id: present)
+    monkeypatch.setattr(publish, "pypi_files", lambda: observed["pypi"])
+    monkeypatch.setattr(publish, "cargo_files", lambda: observed["cargo"])
+    monkeypatch.setattr(publish, "BUNDLE", tmp_path)
+    monkeypatch.setenv("GH_TOKEN", "test")
+    uploads = []
+
+    def upload(url, method, **kwargs):
+        assert method == "POST"
+        uploads.append(url)
+        present[release.SUMS] = hashlib.sha256(kwargs["data"]).hexdigest()
+
+    monkeypatch.setattr(publish, "request", upload)
+    publish.github_release(hashes, "abc", False)
+    for registry in ("cargo", "pypi"):
+        with monkeypatch.context() as patch:
+            patch.setattr(publish, f"{registry}_files", lambda: {})
+            with pytest.raises(ValueError, match="missing registry files"):
+                publish.github_release(hashes, "abc", False)
+    del present[release.SUMS]
+    with pytest.raises(ValueError, match="public release"):
+        publish.github_release(hashes, "abc", False)
+    assert not uploads
+
+    current["draft"] = True
+    publish.github_release(hashes, "abc", False)
+    assert len(uploads) == 1 and uploads[0].endswith(f"?name={release.SUMS}")
+
+
 def test_no_final_release_before_all_registries_match(monkeypatch, hashes):
     observed = release.inventory(hashes)
     monkeypatch.setattr(

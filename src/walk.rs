@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     fs::{self, Metadata},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -14,7 +15,7 @@ use similar::TextDiff;
 use crate::{config::Config, file, server::Work};
 
 #[cfg(windows)]
-fn normcase(text: &str) -> Result<String, String> {
+pub(crate) fn normcase(text: &str) -> Result<String, String> {
     use std::{ffi::c_void, ptr};
 
     #[link(name = "kernel32")]
@@ -324,6 +325,67 @@ enum IgnoreRules {
     },
 }
 
+// Globset treats braces as alternatives. Escape them outside classes only,
+// since a backslash inside a class is itself a member.
+fn escape_ignore_braces(line: &str) -> Cow<'_, str> {
+    if !line.contains(['{', '}']) {
+        return Cow::Borrowed(line);
+    }
+    let mut quoted = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    let mut classes = true;
+    while let Some(c) = chars.next() {
+        if matches!(c, '{' | '}') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+        if c == '\\' {
+            quoted.extend(chars.next());
+        } else if c == '[' && classes {
+            let tail = chars.as_str();
+            if let Some(end) = ignore_class_end(tail) {
+                quoted.push_str(&tail[..end]);
+                chars = tail[end..].chars();
+            } else {
+                // An unclosed '[' is literal. Avoid rescanning the tail.
+                classes = false;
+            }
+        }
+    }
+    Cow::Owned(quoted)
+}
+
+fn ignore_class_end(tail: &str) -> Option<usize> {
+    let body = tail.strip_prefix(['!', '^']).unwrap_or(tail);
+    let mut chars = body.chars();
+    let mut first = true;
+    let mut in_range = false;
+    while let Some(c) = chars.next() {
+        if c == ']' && !first {
+            return Some(tail.len() - chars.as_str().len());
+        }
+        // Globset consumes [:name:] as one member unless '[' ends a range.
+        if c == '['
+            && !in_range
+            && let Some(name) = chars.as_str().strip_prefix(':')
+        {
+            let n = name
+                .bytes()
+                .take(9)
+                .take_while(u8::is_ascii_lowercase)
+                .count();
+            if n <= 8
+                && let Some(rest) = name[n..].strip_prefix(":]")
+            {
+                chars = rest.chars();
+            }
+        }
+        in_range = c == '-' && !first && !in_range;
+        first = false;
+    }
+    None
+}
+
 impl IgnoreRules {
     fn compile(text: &str, work: &Work<'_>) -> Result<Self, String> {
         // Gitignore matches bytes. Only '?' and classes need character boundaries.
@@ -331,7 +393,9 @@ impl IgnoreRules {
             let mut builder = GitignoreBuilder::new(".");
             for line in text.lines() {
                 work.check()?;
-                builder.add_line(None, line).map_err(|e| e.to_string())?;
+                builder
+                    .add_line(None, &escape_ignore_braces(line))
+                    .map_err(|e| e.to_string())?;
             }
             return builder.build().map(Self::Simple).map_err(|e| e.to_string());
         }
@@ -374,7 +438,7 @@ impl IgnoreRules {
             if glob.ends_with("/**") {
                 glob.push_str("/*");
             }
-            let glob = GlobBuilder::new(&glob)
+            let glob = GlobBuilder::new(&escape_ignore_braces(&glob))
                 .literal_separator(true)
                 .backslash_escape(true)
                 .allow_unclosed_class(true)
@@ -386,7 +450,7 @@ impl IgnoreRules {
                 negated,
             };
             // GlobSet indexes literals but can send other globs to one large regex.
-            if !pattern.contains(['?', '[', '*', '{']) {
+            if !pattern.contains(['?', '[', '*']) {
                 literals.add(glob);
                 literal_rules.push(rule);
                 continue;
@@ -523,20 +587,23 @@ impl Walk<'_> {
 
     fn children(
         &self,
-        dir: &Path,
+        parent: &mut Entry,
+        depth: usize,
         base: &Path,
         chain: &Rules,
         report: &mut Report,
-    ) -> Result<Option<Vec<Entry>>, String> {
+    ) -> Result<Vec<Entry>, String> {
+        let dir = &parent.path;
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
                 report.io_error(dir, e);
-                return Ok(None);
+                return Ok(Vec::new());
             }
         };
         let listing = matches!(self.traversal, Traversal::List(_));
         let mut found = Vec::new();
+        let mut count = 0;
         for item in entries {
             self.work.check()?;
             let entry = match item {
@@ -574,6 +641,10 @@ impl Walk<'_> {
                 report.skipped += 1;
                 continue;
             }
+            count += 1;
+            if depth == self.max_depth {
+                continue;
+            }
             let relative = path
                 .strip_prefix(base)
                 .map_err(|_| "Directory path changed")?
@@ -585,12 +656,15 @@ impl Walk<'_> {
                 children: None,
             });
         }
-        found.sort_by_cached_key(|entry| {
-            let dir = entry.metadata.is_dir() && !link(&entry.metadata);
-            let filename = name(&entry.path);
-            (dir != listing, filename.to_lowercase(), filename.to_owned())
-        });
-        Ok(Some(found))
+        parent.children = Some(count);
+        if depth < self.max_depth {
+            found.sort_by_cached_key(|entry| {
+                let dir = entry.metadata.is_dir() && !link(&entry.metadata);
+                let filename = name(&entry.path);
+                (dir != listing, filename.to_lowercase(), filename.to_owned())
+            });
+        }
+        Ok(found)
     }
 
     pub fn visit(
@@ -721,21 +795,16 @@ impl Walk<'_> {
             }
             stack.push(Step::Leave(chain.len()));
             self.rules(&entry.path, &mut chain, report)?;
-            let children = self.children(&entry.path, &base, &chain, report)?;
-            entry.children = children.as_ref().map(Vec::len);
+            let children = self.children(&mut entry, depth, &base, &chain, report)?;
             if listing && depth > 0 && !visit(entry, report)? {
                 break;
             }
-            if depth < self.max_depth
-                && let Some(children) = children
-            {
-                stack.extend(
-                    children
-                        .into_iter()
-                        .rev()
-                        .map(|child| Step::Enter(child, depth + 1)),
-                );
-            }
+            stack.extend(
+                children
+                    .into_iter()
+                    .rev()
+                    .map(|child| Step::Enter(child, depth + 1)),
+            );
         }
         Ok(())
     }
@@ -911,5 +980,77 @@ fn epoch(time: SystemTime) -> i128 {
     match time.duration_since(UNIX_EPOCH) {
         Ok(v) => v.as_nanos() as i128,
         Err(e) => -(e.duration().as_nanos() as i128),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignore_braces_are_literal_with_and_without_unicode_wildcards() {
+        let rules = r"file{1,2}.txt
+{doc}.txt
+open{
+}close
+escaped\{a,b\}
+\!{root}
+*.tmp
+!keep{1,2}.tmp
+/packages/{win,unix}/**/result*.csv
+cache{1,2}/";
+        for extra in ["", "\n?.log"] {
+            let text = format!("{rules}{extra}");
+            let rules = IgnoreRules::compile(&text, &Work::for_test(&|| false)).unwrap();
+            for (name, expected) in [
+                ("file{1,2}.txt", Some(true)),
+                ("sub/file{1,2}.txt", Some(true)),
+                ("file1.txt", None),
+                ("file2.txt", None),
+                ("{doc}.txt", Some(true)),
+                ("doc.txt", None),
+                ("open{", Some(true)),
+                ("}close", Some(true)),
+                ("escaped{a,b}", Some(true)),
+                ("!{root}", Some(true)),
+                ("keep1.tmp", Some(true)),
+                ("keep{1,2}.tmp", Some(false)),
+                ("packages/{win,unix}/pkg/result.csv", Some(true)),
+                ("packages/unix/pkg/result.csv", None),
+                ("sub/packages/{win,unix}/pkg/result.csv", None),
+                ("cache{1,2}/note", Some(true)),
+                ("cache1/note", None),
+            ] {
+                assert_eq!(rules.excluded(Path::new(name), false), expected, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn ignore_braces_preserve_classes_and_escaped_brackets() {
+        let text = r"range[z-}]{x,y}
+set[]{}]{x,y}
+exclude[!{}]{x}
+\[{a,b}]
+文?{a,b}
+named[[:digit:]z-}]{a,b}
+id[A-[:digit:]{1,2}[.]txt";
+        let rules = IgnoreRules::compile(text, &Work::for_test(&|| false)).unwrap();
+        for name in [
+            "range|{x,y}",
+            "set]{x,y}",
+            "set{{x,y}",
+            "excludeé{x}",
+            "[{a,b}]",
+            "文ø{a,b}",
+            "named7{a,b}",
+            "named|{a,b}",
+            "idA{1,2}.txt",
+        ] {
+            assert_eq!(rules.excluded(Path::new(name), false), Some(true), "{name}");
+        }
+        for name in ["range|x", "set}y", "exclude}{x}", "[a]", "文øb", "idA1.txt"] {
+            assert_eq!(rules.excluded(Path::new(name), false), None, "{name}");
+        }
     }
 }

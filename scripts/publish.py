@@ -245,6 +245,10 @@ def github_release(hashes: dict, commit: str, final: bool) -> None:
             )
         require(assets(current["id"]) == hashes, "Incomplete published release")
         return
+    if current and not current["draft"]:
+        require(not pending["github"], "Cannot stage assets on a public release")
+        require(not any(pending.values()), "Public release missing registry files")
+        return
     if not current:
         current = github(
             "/releases",

@@ -140,6 +140,8 @@ pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, S
         if permissions.readonly() {
             return Err(file::DENIED.into());
         }
+        #[cfg(windows)]
+        windows::check_streams(&source.file)?;
         let dir = config
             .backup_dir
             .as_deref()
@@ -344,6 +346,8 @@ impl Plan {
             self.verify(work)?;
             verify_path(&path, &saved)?;
             verify_path(replacement.path(), replacement.as_file())?;
+            #[cfg(windows)]
+            windows::check_streams(&self.source.file)?;
             // Windows refuses to replace a destination with open handles.
             drop(writable);
             drop(self.source.file);

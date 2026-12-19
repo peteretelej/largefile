@@ -49,6 +49,52 @@ pub(super) fn single_link(file: &File) -> io::Result<bool> {
     Ok(data[2] as u32 == 1)
 }
 
+pub(super) fn check_streams(file: &File) -> Result<(), String> {
+    const FILE_STREAM_INFO: i32 = 7;
+    const UNNAMED: &str = "::$DATA";
+    #[repr(C, align(8))]
+    struct StreamInfo {
+        next: u32,
+        name_bytes: u32,
+        size: i64,
+        allocated: i64,
+        name: [u16; 512],
+    }
+    let mut info = StreamInfo {
+        next: 0,
+        name_bytes: 0,
+        size: 0,
+        allocated: 0,
+        name: [0; 512],
+    };
+    // SAFETY: The live handle and aligned buffer cover the entire synchronous
+    // query. Only the first record matters since backups store one stream.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_STREAM_INFO,
+            std::ptr::from_mut(&mut info).cast(),
+            size_of::<StreamInfo>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "Cannot check file streams. {}",
+            io::Error::last_os_error()
+        ));
+    }
+    if info.next != 0
+        || info.name_bytes as usize != UNNAMED.len() * size_of::<u16>()
+        || !info.name[..UNNAMED.len()]
+            .iter()
+            .copied()
+            .eq(UNNAMED.encode_utf16())
+    {
+        return Err("Cannot replace a file with named streams".into());
+    }
+    Ok(())
+}
+
 pub(super) fn permissions(temp: &NamedTempFile, original: Option<&File>) -> io::Result<()> {
     const WRITE_DAC: u32 = 0x40000;
     const GENERIC_READ: u32 = 0x80000000;

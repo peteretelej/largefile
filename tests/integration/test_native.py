@@ -575,6 +575,36 @@ def test_edit_exact_batch(native_binary, tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows named streams")
+def test_named_stream_survives_edit_and_restore_attempts(native_binary, tmp_path):
+    path = tmp_path / "file"
+    path.write_bytes(b"original")
+    stream = Path(f"{path}:annotation")
+    args = {"absolute_file_path": str(path)}
+    backups = tmp_path / "backups"
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            result, _ = await invoke(
+                p,
+                "edit_content",
+                **args,
+                changes=[{"search": "original", "replace": "edited"}],
+            )
+            stream.write_bytes(b"metadata")
+            for tool, options in [
+                ("edit_content", {"changes": [{"search": "edited", "replace": "new"}]}),
+                ("revert_edit", {"backup_id": result["backup_id"]}),
+            ]:
+                error = await rejected(p, tool, **args, **options)
+                assert "committed=false" in error and "named streams" in error
+                assert path.read_bytes() == b"edited"
+                assert stream.read_bytes() == b"metadata"
+                assert list(backups.iterdir()) == [backups / result["backup_id"]]
+
+    asyncio.run(run())
+
+
 def test_edit_no_op_preserves_only_backup(native_binary, tmp_path):
     path = tmp_path / "file"
     path.write_bytes(b"old\r\nend")
@@ -1505,7 +1535,12 @@ def test_search_project_under_hidden_parent(native_binary, tmp_path):
 def test_search_listing_stops_before_excess_directory(native_binary, tmp_path):
     for name in ("a", "b"):
         (tmp_path / name).mkdir()
-    (tmp_path / "a" / "child").touch()
+    first = tmp_path / "a"
+    for i in range(256):
+        (first / f"child{i}").touch()
+    (first / "subdir").mkdir()
+    (first / ".hidden").touch()
+    (first / ".ignore").write_bytes(b"child0\n")
     (tmp_path / "b" / ".ignore").write_bytes(b"x" * (1024 * 1024 + 1))
 
     async def run():
@@ -1515,7 +1550,7 @@ def test_search_listing_stops_before_excess_directory(native_binary, tmp_path):
             )
             assert status["scope"] == "incomplete"
             assert status["reason"] == "entry_limit" and status["unchecked"] == '"b"'
-            assert body == '"a" type=dir child_count=1'
+            assert body == '"a" type=dir child_count=256'
 
     asyncio.run(run())
 
@@ -2066,5 +2101,86 @@ def test_navigation_recovery(native_binary, tmp_path):
                     error = str(reply.get("error") or reply["result"]["content"])
                     assert "continuation" in error and "fast=false" not in error
                 path.write_bytes(text.encode())
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows invariant filename casing")
+@pytest.mark.parametrize("relative", ["İ.txt", "İ/file.txt"])
+def test_edit_legacy_windows_normcase(native_binary, tmp_path, monkeypatch, relative):
+    from src.file_access import config, create_backup
+
+    monkeypatch.setattr(config, "backup_dir", str(tmp_path / "backups"))
+    path = tmp_path / relative
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"old")
+    saved = create_backup(str(path))
+    path.write_bytes(b"new")
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            result, _ = await invoke(
+                p, "revert_edit", absolute_file_path=str(path), backup_id=saved.id
+            )
+            assert result["committed"] == "true"
+            assert path.read_bytes() == b"old"
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows exclusive sharing modes")
+@pytest.mark.parametrize("lock_latest", [False, True], ids=["older", "latest"])
+def test_edit_exclusive_backup_lock(native_binary, tmp_path, lock_latest):
+    import _winapi
+
+    path = tmp_path / "file"
+    path.write_bytes(b"first")
+    args = {"absolute_file_path": str(path)}
+    backups = tmp_path / "backups"
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            ids = []
+            for old, new in [("first", "second"), ("second", "third")]:
+                result, _ = await invoke(
+                    p, "edit_content", **args, changes=[{"search": old, "replace": new}]
+                )
+                ids.append(result["backup_id"])
+            older, latest = ids
+            locked = latest if lock_latest else older
+            handle = _winapi.CreateFile(
+                str(backups / locked),
+                _winapi.GENERIC_READ,
+                0,
+                _winapi.NULL,
+                _winapi.OPEN_EXISTING,
+                0,
+                _winapi.NULL,
+            )
+            try:
+                error = await rejected(p, "revert_edit", **args, backup_id=locked)
+                assert "committed=false" in error
+                if lock_latest:
+                    error = await rejected(p, "revert_edit", **args)
+                    assert "committed=false" in error
+                assert path.read_bytes() == b"third"
+                assert {f.name for f in backups.iterdir()} == set(ids)
+                if not lock_latest:
+                    await invoke(p, "revert_edit", **args)
+                    assert path.read_bytes() == b"second"
+                current = "third" if lock_latest else "second"
+                await invoke(
+                    p,
+                    "edit_content",
+                    **args,
+                    changes=[{"search": current, "replace": "fourth"}],
+                )
+                assert path.read_bytes() == b"fourth"
+                await invoke(
+                    p, "revert_edit", **args, backup_id=older if lock_latest else latest
+                )
+                assert path.read_bytes() == (b"first" if lock_latest else b"second")
+            finally:
+                _winapi.CloseHandle(handle)
 
     asyncio.run(run())

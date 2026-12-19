@@ -20,13 +20,17 @@ pub struct Backup {
     hash: Option<String>,
 }
 
-fn legacy(path: &Path) -> Option<String> {
-    let base = path.file_name()?.to_str()?;
-    let name = path.to_str()?;
+fn legacy(path: &Path) -> Result<Option<String>, String> {
+    let Some(name) = path.to_str() else {
+        return Ok(None);
+    };
     #[cfg(windows)]
-    let name = name.replace('/', "\\").to_lowercase();
+    let name = &crate::walk::normcase(name)?;
     let key = hex(&Md5::digest(name.as_bytes())[..4]);
-    Some(format!("{base}.{key}"))
+    Ok(Path::new(name)
+        .file_name()
+        .and_then(|base| base.to_str())
+        .map(|base| format!("{base}.{key}")))
 }
 
 #[cfg(unix)]
@@ -136,14 +140,17 @@ impl Store {
             });
         // Python collapsed ".." before opening the file. Following a directory
         // symlink first can put the actual target under a different parent.
-        let keys = [Some(folded), Some(normalized(target)), extra].map(|path| {
-            let path = path?;
-            if path.canonicalize().ok().as_deref() == Some(target) {
-                legacy(&path)
-            } else {
-                None
+        let mut keys = Vec::new();
+        for path in [Some(folded), Some(normalized(target)), extra]
+            .into_iter()
+            .flatten()
+        {
+            if path.canonicalize().ok().as_deref() == Some(target)
+                && let Some(key) = legacy(&path)?
+            {
+                keys.push(key);
             }
-        });
+        }
         for entry in contents {
             work.check()?;
             let entry = entry.map_err(|e| e.to_string())?;
@@ -168,12 +175,12 @@ impl Store {
                 let Some((base, id)) = name.rsplit_once('.') else {
                     continue;
                 };
-                if !keys.iter().flatten().any(|key| {
-                    base == key || cfg!(windows) && base.to_lowercase() == key.to_lowercase()
-                }) {
+                let Some(time) = stamp(id) else { continue };
+                #[cfg(windows)]
+                let base = &crate::walk::normcase(base)?;
+                if !keys.iter().any(|key| base == key) {
                     continue;
                 }
-                let Some(time) = stamp(id) else { continue };
                 (id, time, None)
             };
             if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
@@ -181,7 +188,7 @@ impl Store {
             }
             let path = entry.path();
             let file =
-                file::regular(&path, false).map_err(|e| format!("Cannot open backup. {e}"))?;
+                file::inspect_regular(&path).map_err(|e| format!("Cannot open backup. {e}"))?;
             if !super::single_link(&file).map_err(|e| e.to_string())? {
                 continue;
             }
