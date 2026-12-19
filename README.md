@@ -17,7 +17,7 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then add 
   "mcpServers": {
     "largefile": {
       "command": "uvx",
-      "args": ["--from", "largefile>=2.0.0", "largefile-mcp"]
+      "args": ["--from", "largefile", "largefile-mcp"]
     }
   }
 }
@@ -29,10 +29,10 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then add 
 
 ```bash
 # Install with uv (adds largefile-mcp to PATH)
-uv tool install "largefile>=2.0.0"
+uv tool install largefile
 
 # Or install with pip (Python 3.11+)
-python -m pip install "largefile>=2.0.0"
+pip install largefile
 ```
 
 Then update your MCP client config to call `largefile-mcp` directly:
@@ -47,13 +47,13 @@ Then update your MCP client config to call `largefile-mcp` directly:
 }
 ```
 
-Keep the `>=2.0.0` pin so unsupported platforms fail clearly instead of falling back to the legacy 1.1.0 Python wheel. Prebuilt wheels cover Windows (x64, ARM64), macOS 11+ (Intel, Apple silicon), and Linux (x64/ARM64 glibc 2.35+, x64 musl 1.2+).
+Prebuilt wheels cover Windows (x64, ARM64), macOS 11+ (Intel, Apple silicon), and Linux (x64/ARM64 glibc 2.35+, x64 musl 1.2+); unsupported platforms fall back to Python 1.1.0 unless pinned to `largefile>=2.0.0`.
 
 ### Without Python
 
 ```bash
 # Install from crates.io (requires Rust 1.90+, Cargo, and a C/C++ toolchain)
-cargo install --locked --version 2.0.0 largefile
+cargo install --locked largefile
 ```
 
 Prebuilt standalone archives are also published on [GitHub Releases](https://github.com/peteretelej/largefile/releases).
@@ -77,7 +77,7 @@ Tree-sitter outlines cover Python, JavaScript/JSX, TypeScript/TSX, Rust, Go, Jav
 
 ```bash
 # Upgrade an existing uv tool install
-uv tool install --force "largefile>=2.0.0"
+uv tool upgrade largefile
 
 # Or roll back to the 1.1.0 Python server
 uv tool install --force "largefile==1.1.0"
