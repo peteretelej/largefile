@@ -1,12 +1,16 @@
 """Exercise the native binary through its public stdio connection."""
 
 import asyncio
+import errno
 import fnmatch
 import hashlib
 import json
 import os
 import shlex
+import stat
+import struct
 import subprocess
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -87,7 +91,8 @@ async def server(
     binary: Path, cwd: Path, **settings: str
 ) -> AsyncIterator[asyncio.subprocess.Process]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("LARGEFILE_")}
-    env.update(LARGEFILE_BACKUP_DIR=str(cwd / "backups"), **settings)
+    env["LARGEFILE_BACKUP_DIR"] = str(cwd / "backups")
+    env.update(settings)
     process = await asyncio.create_subprocess_exec(
         binary,
         cwd=cwd,
@@ -400,6 +405,28 @@ def test_fast_head_late_codec_retry(native_binary, tmp_path):
                 status, _ = await read_file(process, path, **args)
                 args["continuation"] = status["continuation"]
             assert "fast=false" in await read_error(process, path, **args)
+
+    asyncio.run(run())
+
+
+def test_virtual_file_with_unreported_bytes(native_binary, tmp_path):
+    path = Path("/proc/version")
+    if (
+        os.name != "posix"
+        or not path.is_file()
+        or path.stat().st_size
+        or not path.read_bytes()
+    ):
+        pytest.skip("Requires a readable procfs file with unreported bytes")
+
+    async def run():
+        async with server(native_binary, tmp_path) as p:
+            assert "File size does not match" in await read_error(p, path)
+            status, _ = await invoke(
+                p, "search", paths=[str(path)], pattern="Linux", mode="literal"
+            )
+            assert status["scope"] == "incomplete" and status["issue"] == "unreadable"
+            assert "total_matches" not in status
 
     asyncio.run(run())
 
@@ -1583,6 +1610,45 @@ def test_search_count_pages(native_binary, tmp_path):
     asyncio.run(run())
 
 
+def test_directory_link_roots(native_binary, tmp_path):
+    directory = tmp_path / "private"
+    directory.mkdir()
+    path = directory / "sample.txt"
+    path.write_bytes(b"before")
+    link = tmp_path / "alias"
+    try:
+        link.symlink_to(directory, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"Host cannot create symlinks: {error}")
+
+    async def run():
+        for suffix in ("", os.sep, os.sep + "." + os.sep):
+            root = str(link) + suffix
+            async with server(native_binary, tmp_path, LARGEFILE_BACKUP_DIR=root) as p:
+                for tool, args in (
+                    (
+                        "search",
+                        {"paths": [root], "pattern": "before", "mode": "literal"},
+                    ),
+                    ("find_files", {"absolute_dir_path": root, "pattern": "*"}),
+                    ("list_directory", {"absolute_dir_path": root}),
+                ):
+                    status, body = await invoke(p, tool, **args)
+                    assert status["issue"] == "directory_link" and not body
+                message = await rejected(
+                    p,
+                    "edit_content",
+                    absolute_file_path=str(path),
+                    changes=[{"search": "before", "replace": "after"}],
+                )
+                assert "Backup directory unavailable or linked" in message
+                assert path.read_bytes() == b"before" and list(directory.iterdir()) == [
+                    path
+                ]
+
+    asyncio.run(run())
+
+
 def test_search_links(native_binary, tmp_path):
     base = tmp_path / "scope"
     base.mkdir()
@@ -2184,3 +2250,142 @@ def test_edit_exclusive_backup_lock(native_binary, tmp_path, lock_latest):
                 _winapi.CloseHandle(handle)
 
     asyncio.run(run())
+
+
+def test_linux_posix_acl_preservation(native_binary, tmp_path):
+    if sys.platform != "linux":
+        pytest.skip("Linux POSIX ACL test")
+    else:
+
+        def pack_acl(entries: list[tuple[int, int, int]]) -> bytes:
+            header = struct.pack("<I", 2)
+            body = b"".join(
+                struct.pack("<HHI", tag, perm, ident) for tag, perm, ident in entries
+            )
+            return header + body
+
+        undefined = 0xFFFFFFFF
+        file_acl = pack_acl(
+            [
+                (0x01, 6, undefined),  # user::rw-
+                (0x02, 4, 65533),  # user:65533:r--
+                (0x04, 0, undefined),  # group::---
+                (0x10, 4, undefined),  # mask::r--
+                (0x20, 0, undefined),  # other::---
+            ]
+        )
+        default_acl = pack_acl(
+            [
+                (0x01, 7, undefined),  # user::rwx
+                (0x02, 5, 65533),  # user:65533:r-x
+                (0x04, 5, undefined),  # group::r-x
+                (0x10, 5, undefined),  # mask::r-x
+                (0x20, 0, undefined),  # other::---
+            ]
+        )
+        unsupported = {errno.EOPNOTSUPP, errno.ENOTSUP}
+
+        def clear_attr(path: Path, attr: str) -> None:
+            try:
+                os.removexattr(path, attr)
+            except OSError as exc:
+                if exc.errno not in unsupported | {errno.ENODATA}:
+                    raise
+
+        def assert_no_acl(path: Path) -> None:
+            with pytest.raises(OSError) as exc:
+                os.getxattr(path, "system.posix_acl_access")
+            assert exc.value.errno == errno.ENODATA
+
+        acl_dir = tmp_path / "acl_file"
+        acl_dir.mkdir(mode=0o700)
+        clear_attr(acl_dir, "system.posix_acl_default")
+        secret = acl_dir / "secret.txt"
+        secret.write_bytes(b"original line\n")
+        try:
+            os.setxattr(secret, "system.posix_acl_access", file_acl)
+        except OSError as exc:
+            if exc.errno in unsupported:
+                pytest.skip("Filesystem lacks POSIX ACL support")
+            raise
+        assert stat.S_IMODE(secret.stat().st_mode) == 0o640
+        assert os.getxattr(secret, "system.posix_acl_access") == file_acl
+
+        default_dir = tmp_path / "acl_default"
+        default_dir.mkdir(mode=0o700)
+        try:
+            os.setxattr(default_dir, "system.posix_acl_default", default_acl)
+        except OSError as exc:
+            if exc.errno in unsupported:
+                pytest.skip("Filesystem lacks POSIX default ACL support")
+            raise
+
+        private = default_dir / "private.txt"
+        private.write_bytes(b"private original\n")
+        clear_attr(private, "system.posix_acl_access")
+        os.chmod(private, 0o600)
+        assert stat.S_IMODE(private.stat().st_mode) == 0o600
+        assert_no_acl(private)
+
+        private_group = default_dir / "private_group.txt"
+        private_group.write_bytes(b"group original\n")
+        clear_attr(private_group, "system.posix_acl_access")
+        os.chmod(private_group, 0o640)
+        assert stat.S_IMODE(private_group.stat().st_mode) == 0o640
+        assert_no_acl(private_group)
+
+        backups = tmp_path / "backups"
+        backups.mkdir(mode=0o700)
+        os.setxattr(backups, "system.posix_acl_default", default_acl)
+
+        async def run():
+            async with server(native_binary, tmp_path) as p:
+                edited, _ = await invoke(
+                    p,
+                    "edit_content",
+                    absolute_file_path=str(secret),
+                    changes=[{"search": "original", "replace": "edited"}],
+                )
+                assert secret.read_bytes() == b"edited line\n"
+                assert stat.S_IMODE(secret.stat().st_mode) == 0o640
+                assert os.getxattr(secret, "system.posix_acl_access") == file_acl
+
+                await invoke(
+                    p,
+                    "revert_edit",
+                    absolute_file_path=str(secret),
+                    backup_id=edited["backup_id"],
+                )
+                assert secret.read_bytes() == b"original line\n"
+                assert stat.S_IMODE(secret.stat().st_mode) == 0o640
+                assert os.getxattr(secret, "system.posix_acl_access") == file_acl
+
+                await invoke(
+                    p,
+                    "edit_content",
+                    absolute_file_path=str(private),
+                    changes=[
+                        {"search": "private original", "replace": "private edited"}
+                    ],
+                )
+                assert private.read_bytes() == b"private edited\n"
+                assert stat.S_IMODE(private.stat().st_mode) == 0o600
+                assert_no_acl(private)
+
+                await invoke(
+                    p,
+                    "edit_content",
+                    absolute_file_path=str(private_group),
+                    changes=[{"search": "group original", "replace": "group edited"}],
+                )
+                assert private_group.read_bytes() == b"group edited\n"
+                assert stat.S_IMODE(private_group.stat().st_mode) == 0o640
+                assert_no_acl(private_group)
+
+                backup_files = [f for f in backups.iterdir() if f.is_file()]
+                assert len(backup_files) == 4
+                for backup_file in backup_files:
+                    assert stat.S_IMODE(backup_file.stat().st_mode) == 0o600
+                    assert_no_acl(backup_file)
+
+        asyncio.run(run())

@@ -276,6 +276,28 @@ def test_cargo_delayed_visibility_and_no_blind_retry(monkeypatch, tmp_path, hash
     assert len(sent) == 1
 
 
+def test_first_cargo_upload_after_staging_failure(monkeypatch, tmp_path, hashes):
+    checksum = hashes[release.CRATE]
+    expected = {release.CRATE: checksum}
+    sent = []
+    monkeypatch.setattr(publish, "BUNDLE", tmp_path)
+    monkeypatch.setattr(publish.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(publish, "submit_crate", sent.append)
+    monkeypatch.setattr(publish, "cargo_files", lambda: expected if sent else {})
+    monkeypatch.setenv("GITHUB_RUN_ID", "7")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+
+    for approval in ("", f"8/2/{checksum}", f"7/1/{checksum}", "7/2/" + "0" * 64):
+        monkeypatch.setenv("CARGO_RETRY", approval)
+        with pytest.raises(RuntimeError, match="uncertain"):
+            publish.publish_cargo(expected)
+        assert not sent
+
+    monkeypatch.setenv("CARGO_RETRY", f"7/2/{checksum}")
+    publish.publish_cargo(expected)
+    assert len(sent) == 1
+
+
 def test_cargo_conflicting_registry_checksum(monkeypatch, hashes):
     row = {
         "name": "largefile",

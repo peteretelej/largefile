@@ -106,7 +106,7 @@ impl Store {
             return Err("Set LARGEFILE_BACKUP_DIR to a directory".into());
         }
         let absolute = std::path::absolute(root).map_err(|e| e.to_string())?;
-        let dir = match fs::symlink_metadata(&absolute) {
+        let dir = match fs::symlink_metadata(absolute.components().as_path()) {
             Ok(meta) if direct_dir(&meta) => absolute.canonicalize().map_err(|e| e.to_string())?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => absolute,
             _ => return Err("Backup directory unavailable or linked".into()),

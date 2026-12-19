@@ -190,10 +190,16 @@ impl Source {
         Self::load(path.to_owned(), false, None)
     }
     fn load(path: PathBuf, follow: bool, observed_end: Option<u64>) -> Result<Self, String> {
-        let file = regular(&path, follow).map_err(access)?;
+        let mut file = regular(&path, follow).map_err(access)?;
         let id = identity(&file).map_err(access)?;
         let info = file.metadata().map_err(access)?;
         let size = info.len();
+        // Some virtual files report zero bytes even when reads return data.
+        if size == 0 && file.read(&mut [0]).map_err(access)? != 0 {
+            return Err(
+                "File size does not match its contents. Choose a stable regular file".into(),
+            );
+        }
         let end = observed_end.unwrap_or(size);
         if end > size {
             return Err(CHANGED.into());

@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     fs::{self, Metadata},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -289,9 +290,29 @@ fn link(meta: &Metadata) -> bool {
 pub struct Entry {
     pub path: PathBuf,
     pub relative: PathBuf,
-    pub metadata: Metadata,
+    kind: Kind,
     children: Option<usize>,
 }
+
+enum Kind {
+    Directory,
+    Link,
+    File {
+        size: u64,
+        modified: io::Result<SystemTime>,
+    },
+}
+
+impl Kind {
+    fn file(metadata: &Metadata) -> Self {
+        Self::File {
+            size: metadata.len(),
+            modified: metadata.modified(),
+        }
+    }
+}
+
+type Children = BTreeMap<(bool, String, String), Kind>;
 
 pub enum Traversal {
     Search,
@@ -589,20 +610,25 @@ impl Walk<'_> {
         &self,
         parent: &mut Entry,
         depth: usize,
-        base: &Path,
         chain: &Rules,
         report: &mut Report,
-    ) -> Result<Vec<Entry>, String> {
+    ) -> Result<Children, String> {
         let dir = &parent.path;
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
                 report.io_error(dir, e);
-                return Ok(Vec::new());
+                return Ok(Children::new());
             }
         };
         let listing = matches!(self.traversal, Traversal::List(_));
-        let mut found = Vec::new();
+        let remaining = match self.traversal {
+            Traversal::List(limit) => limit.saturating_sub(report.visited),
+            Traversal::Find => self.config.max_files.saturating_sub(report.visited),
+            Traversal::Search => usize::MAX,
+        };
+        let mut found = Children::new();
+        let mut files = 0;
         let mut count = 0;
         for item in entries {
             self.work.check()?;
@@ -626,18 +652,20 @@ impl Walk<'_> {
                 report.issue(dir, "non_utf8_path");
                 continue;
             }
-            if self.excluded(&path, metadata.is_dir() && !link(&metadata), chain) {
+            let is_link = link(&metadata);
+            let directory = metadata.is_dir() && !is_link;
+            if self.excluded(&path, directory, chain) {
                 report.exclude(&path);
                 continue;
             }
-            if link(&metadata) {
+            if is_link {
                 if !self.respect_gitignore || !matches!(name(&path), ".ignore" | ".gitignore") {
                     report.skipped_link(&path);
                 }
                 if !listing {
                     continue;
                 }
-            } else if !metadata.is_dir() && !metadata.is_file() {
+            } else if !directory && !metadata.is_file() {
                 report.skipped += 1;
                 continue;
             }
@@ -645,25 +673,31 @@ impl Walk<'_> {
             if depth == self.max_depth {
                 continue;
             }
-            let relative = path
-                .strip_prefix(base)
-                .map_err(|_| "Directory path changed")?
-                .to_owned();
-            found.push(Entry {
-                path,
-                relative,
-                metadata,
-                children: None,
-            });
+            let kind = if is_link {
+                Kind::Link
+            } else if directory {
+                Kind::Directory
+            } else {
+                Kind::file(&metadata)
+            };
+            let filename = name(&path);
+            let key = (
+                directory != listing,
+                filename.to_lowercase(),
+                filename.to_owned(),
+            );
+            if found.insert(key, kind).is_none() && !directory {
+                files += 1;
+            }
+            // Keep the first unchecked entry. Find visits files before directories,
+            // so only a full file budget plus one file can rule out subtrees.
+            if listing || files > remaining {
+                while found.len() > remaining.saturating_add(1) {
+                    found.pop_last();
+                }
+            }
         }
         parent.children = Some(count);
-        if depth < self.max_depth {
-            found.sort_by_cached_key(|entry| {
-                let dir = entry.metadata.is_dir() && !link(&entry.metadata);
-                let filename = name(&entry.path);
-                (dir != listing, filename.to_lowercase(), filename.to_owned())
-            });
-        }
         Ok(found)
     }
 
@@ -676,7 +710,8 @@ impl Walk<'_> {
         self.work.check()?;
         let allow_file = matches!(self.traversal, Traversal::Search);
         let listing = matches!(self.traversal, Traversal::List(_));
-        let meta = match fs::symlink_metadata(root) {
+        // A trailing slash would resolve a directory symlink before inspection on Unix.
+        let meta = match fs::symlink_metadata(root.components().as_path()) {
             Ok(m) => m,
             Err(e) => {
                 report.io_error(root, e);
@@ -733,7 +768,7 @@ impl Walk<'_> {
                     Entry {
                         relative: PathBuf::from(name(root)),
                         path: base,
-                        metadata,
+                        kind: Kind::file(&metadata),
                         children: None,
                     },
                     report,
@@ -745,28 +780,35 @@ impl Walk<'_> {
             return Ok(());
         }
         enum Step {
-            Enter(Entry, usize),
-            Leave(usize),
+            Root,
+            Children(PathBuf, Children, usize),
         }
-        let mut stack = vec![Step::Enter(
-            Entry {
-                path: base.clone(),
-                relative: PathBuf::new(),
-                metadata,
-                children: None,
-            },
-            0,
-        )];
+        let mut stack = vec![Step::Root];
         while let Some(step) = stack.pop() {
             self.work.check()?;
-            let (mut entry, depth) = match step {
-                Step::Leave(n) => {
-                    chain.truncate(n);
-                    continue;
+            let (path, kind) = match step {
+                Step::Root => (base.clone(), Kind::Directory),
+                Step::Children(dir, mut children, n) => {
+                    let Some(((_, _, filename), kind)) = children.pop_first() else {
+                        chain.truncate(n);
+                        continue;
+                    };
+                    let path = dir.join(filename);
+                    stack.push(Step::Children(dir, children, n));
+                    (path, kind)
                 }
-                Step::Enter(entry, depth) => (entry, depth),
             };
-            let directory = entry.metadata.is_dir() && !link(&entry.metadata);
+            let depth = stack.len();
+            let directory = matches!(kind, Kind::Directory);
+            let mut entry = Entry {
+                relative: path
+                    .strip_prefix(&base)
+                    .map_err(|_| "Directory path changed")?
+                    .to_owned(),
+                path,
+                kind,
+                children: None,
+            };
             let limit = match self.traversal {
                 Traversal::List(limit) if depth > 0 => Some(limit),
                 Traversal::Find if !directory => Some(self.config.max_files),
@@ -793,18 +835,13 @@ impl Walk<'_> {
                 report.issue(&entry.path, "directory_changed");
                 continue;
             }
-            stack.push(Step::Leave(chain.len()));
+            let n = chain.len();
             self.rules(&entry.path, &mut chain, report)?;
-            let children = self.children(&mut entry, depth, &base, &chain, report)?;
+            let children = self.children(&mut entry, depth, &chain, report)?;
+            stack.push(Step::Children(entry.path.clone(), children, n));
             if listing && depth > 0 && !visit(entry, report)? {
                 break;
             }
-            stack.extend(
-                children
-                    .into_iter()
-                    .rev()
-                    .map(|child| Step::Enter(child, depth + 1)),
-            );
         }
         Ok(())
     }
@@ -909,7 +946,6 @@ pub fn discover(query: Query, work: &Work<'_>, config: &Config) -> Result<Page, 
     let mut rows = vec![];
     let mut found = vec![];
     walk.visit(path, &mut report, |entry, report| {
-        let info = &entry.metadata;
         if let Some((glob, query)) = &matcher {
             let filename = name(&entry.path);
             if glob.is_match(filename)?
@@ -917,21 +953,22 @@ pub fn discover(query: Query, work: &Work<'_>, config: &Config) -> Result<Page, 
                     && TextDiff::from_chars(&query.pattern, filename).ratio()
                         >= config.fuzzy_threshold
             {
-                match info.modified() {
-                    Ok(time) => found.push((time, entry.relative, info.len())),
+                let Kind::File { size, modified } = entry.kind else {
+                    return Ok(true);
+                };
+                match modified {
+                    Ok(time) => found.push((time, entry.relative, size)),
                     Err(e) => report.io_error(&entry.path, e),
                 }
             }
         } else {
-            let metadata = if link(info) {
-                "type=link".to_owned()
-            } else if info.is_dir() {
-                format!(
+            let metadata = match entry.kind {
+                Kind::Link => "type=link".to_owned(),
+                Kind::Directory => format!(
                     "type=dir child_count={}",
                     entry.children.map_or("unknown".into(), |n| n.to_string())
-                )
-            } else {
-                format!("type=file size_bytes={}", info.len())
+                ),
+                Kind::File { size, .. } => format!("type=file size_bytes={size}"),
             };
             rows.push(format!("{:?} {metadata}", display(&entry.relative)));
         }
@@ -986,6 +1023,49 @@ fn epoch(time: SystemTime) -> i128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn children_count_every_entry_but_retain_only_the_prefix_and_first_unchecked() {
+        let dir = tempfile::tempdir().unwrap();
+        for filename in [".hidden", "z", "c", "B", "a"] {
+            fs::write(dir.path().join(filename), "").unwrap();
+        }
+        fs::create_dir(dir.path().join("last")).unwrap();
+        let mut config = Config::from_env();
+        config.ignored_dirs.clear();
+        config.max_files = 2;
+        let work = Work::for_test(&|| false);
+        for (traversal, expected) in [
+            (Traversal::List(2), ["last", "a"]),
+            (Traversal::Find, ["a", "B"]),
+        ] {
+            let walk = Walk {
+                config: &config,
+                work: &work,
+                include_hidden: false,
+                respect_gitignore: false,
+                traversal,
+                max_depth: 2,
+            };
+            let mut parent = Entry {
+                path: dir.path().to_owned(),
+                relative: PathBuf::new(),
+                kind: Kind::Directory,
+                children: None,
+            };
+            let mut report = Report {
+                visited: 1,
+                ..Report::default()
+            };
+            let children = walk
+                .children(&mut parent, 1, &Rules::new(), &mut report)
+                .unwrap();
+            let retained: Vec<_> = children.keys().map(|(_, _, name)| name.as_str()).collect();
+            assert_eq!(retained, expected);
+            assert_eq!(parent.children, Some(5));
+            assert_eq!(report.excluded, 1);
+        }
+    }
 
     #[test]
     fn ignore_braces_are_literal_with_and_without_unicode_wildcards() {

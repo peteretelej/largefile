@@ -1,4 +1,6 @@
 mod backup;
+#[cfg(target_os = "linux")]
+mod linux;
 mod text;
 #[cfg(windows)]
 mod windows;
@@ -92,6 +94,8 @@ pub struct Plan {
     target: PathBuf,
     source: Source,
     permissions: Permissions,
+    #[cfg(target_os = "linux")]
+    acl: Option<Vec<u8>>,
     store: Option<Store>,
     bytes: Vec<u8>,
     pub before: String,
@@ -148,6 +152,12 @@ pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, S
             .ok_or("Set LARGEFILE_BACKUP_DIR")?;
         Some(Store::inspect(dir, &path, &target, work)?)
     };
+    #[cfg(target_os = "linux")]
+    let acl = if preview {
+        None
+    } else {
+        linux::read_acl(&source.file).map_err(|e| format!("Cannot read file ACL. {e}"))?
+    };
     let editing = matches!(&query, Query::Edit(_));
     let (before, bytes, diff) = match query {
         Query::Edit(e) => {
@@ -184,6 +194,8 @@ pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, S
         target,
         source,
         permissions,
+        #[cfg(target_os = "linux")]
+        acl,
         store,
         bytes,
         before,
@@ -220,7 +232,11 @@ fn temp(dir: &Path, original: Option<&File>) -> Result<(NamedTempFile, Cleanup),
     #[cfg(windows)]
     windows::permissions(&temp, original)
         .map_err(|e| format!("Cannot preserve file access. {e}"))?;
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    if original.is_none() {
+        linux::clear_acl(temp.as_file()).map_err(|e| format!("Cannot clear backup ACL. {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
     let _ = original;
     Ok((temp, guard))
 }
@@ -267,6 +283,10 @@ impl Plan {
         {
             return Err(CHANGED.into());
         }
+        #[cfg(target_os = "linux")]
+        if linux::read_acl(&self.source.file).map_err(|_| CHANGED)? != self.acl {
+            return Err(CHANGED.into());
+        }
         Ok(())
     }
 
@@ -305,6 +325,9 @@ impl Plan {
                 )
                 .map_err(|e| format!("Cannot preserve ownership. {e}"))?;
             }
+            #[cfg(target_os = "linux")]
+            linux::apply_acl(replacement.as_file(), self.acl.as_deref())
+                .map_err(|e| format!("Cannot preserve file ACL. {e}"))?;
             replacement
                 .as_file()
                 .set_permissions(self.permissions.clone())
@@ -317,6 +340,13 @@ impl Plan {
                 != self.permissions
             {
                 return Err("Cannot preserve file permissions".into());
+            }
+            #[cfg(target_os = "linux")]
+            if linux::read_acl(replacement.as_file())
+                .map_err(|e| format!("Cannot preserve file ACL. {e}"))?
+                != self.acl
+            {
+                return Err("Cannot preserve file ACL".into());
             }
         }
         staged(&mut replacement, &self.after, work)?;
@@ -504,5 +534,83 @@ mod tests {
             assert_eq!(backups.read_dir().unwrap().count(), 1);
             assert_eq!(root.read_dir().unwrap().count(), 4);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn acl_change_before_replace_aborts_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let target = root.join("secret");
+        let backups = root.join("store");
+        fs::write(&target, b"before").unwrap();
+        let mut acl = Vec::with_capacity(4 + 5 * 8);
+        acl.extend_from_slice(&2u32.to_le_bytes());
+        for (tag, perm, id) in [
+            (0x01u16, 6u16, u32::MAX),
+            (0x02, 4, 65533),
+            (0x04, 0, u32::MAX),
+            (0x10, 4, u32::MAX),
+            (0x20, 0, u32::MAX),
+        ] {
+            acl.extend_from_slice(&tag.to_le_bytes());
+            acl.extend_from_slice(&perm.to_le_bytes());
+            acl.extend_from_slice(&id.to_le_bytes());
+        }
+        let file = File::open(&target).unwrap();
+        if let Err(err) = linux::apply_acl(&file, Some(&acl)) {
+            if err.raw_os_error() == Some(95) {
+                return;
+            }
+            panic!("setup apply_acl failed: {err}");
+        }
+        let mut config = Config::from_env();
+        config.backup_dir = Some(backups.clone());
+        let work = Work::for_test(&|| false);
+        let plan = prepare(
+            Query::Edit(Edit {
+                absolute_file_path: target.clone(),
+                changes: vec![Change {
+                    search: "before".into(),
+                    replace: "after".into(),
+                }],
+                expected_hash: None,
+                preview: false,
+            }),
+            &config,
+            &work,
+        )
+        .unwrap();
+        let published = backups.join(&plan.id);
+        let mut updated = Vec::with_capacity(4 + 5 * 8);
+        updated.extend_from_slice(&2u32.to_le_bytes());
+        for (tag, perm, id) in [
+            (0x01u16, 6u16, u32::MAX),
+            (0x02, 4, 65534),
+            (0x04, 0, u32::MAX),
+            (0x10, 4, u32::MAX),
+            (0x20, 0, u32::MAX),
+        ] {
+            updated.extend_from_slice(&tag.to_le_bytes());
+            updated.extend_from_slice(&perm.to_le_bytes());
+            updated.extend_from_slice(&id.to_le_bytes());
+        }
+        let reached = Cell::new(false);
+        let interrupt = || {
+            if published.exists() && !reached.replace(true) {
+                // Keep st_mode identical (0640) while changing only the ACL entry.
+                linux::apply_acl(&file, Some(&updated)).unwrap();
+            }
+            false
+        };
+        let result = plan.commit(&config, &Work::for_test(&interrupt));
+        assert!(reached.get());
+        assert_eq!(result.err().as_deref(), Some(CHANGED));
+        assert_eq!(fs::read(&target).unwrap(), b"before");
+        assert_eq!(
+            linux::read_acl(&file).unwrap().as_deref(),
+            Some(updated.as_slice())
+        );
+        assert_eq!(backups.read_dir().unwrap().count(), 0);
     }
 }
