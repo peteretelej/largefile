@@ -18,7 +18,11 @@ def discover(tools: list[dict], native: bool) -> None:
         "list_directory",
         "find_files",
     }
-    expected |= {"search"} if native else {"search_content", "search_directory"}
+    expected |= (
+        {"search", "search_content"}
+        if native
+        else {"search_content", "search_directory"}
+    )
     names = sorted(tool["name"] for tool in tools)
     assert names == sorted(expected), (names, sorted(expected))
     for tool in tools:

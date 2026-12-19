@@ -1,6 +1,6 @@
 # Largefile MCP tools
 
-Run `largefile-mcp` over standard input and output. Send `initialize`, check `result.serverInfo.version`, then send `notifications/initialized` and `tools/list`. Rediscover the tools after changing versions. Each tool describes its input schema. Six are read-only. Only [`edit_content`](#edit_content) and [`revert_edit`](#revert_edit) can modify files.
+Run `largefile-mcp` over standard input and output. Send `initialize`, check `result.serverInfo.version`, then send `notifications/initialized` and `tools/list`. Rediscover the tools after changing versions. Each tool describes its input schema. Seven are read-only (including the temporary deprecated `search_content` alias). Only [`edit_content`](#edit_content) and [`revert_edit`](#revert_edit) can modify files.
 
 Pass a `name` and `arguments` to `tools/call`. Use absolute paths on the server host. Lines, columns and root numbers start at one. Line ranges include both endpoints. Omit unused options. Unknown fields and explicit null arguments fail validation.
 
@@ -115,7 +115,7 @@ Check `committed` even on errors. A reply can contain `committed=true` and `sync
 
 | 1.1.0 | 2.0 |
 | --- | --- |
-| `search_content` with `absolute_file_path` | Call `search` and put the file path in the `paths` array |
+| `search_content` with `absolute_file_path` | Remains temporarily as a deprecated single-file alias delegating to `search` (`regex` maps to `mode`, explicit `fuzzy=true` fails). Prefer `search` with `paths` and `mode` |
 | `search_directory` with `absolute_dir_path` | Call `search` and put the directory in `paths`. Set `context_lines=2` to retain the old directory default |
 | `regex` boolean or fuzzy content match | Replace the boolean with `mode="literal"` or `mode="regex"`. Remove `fuzzy`. Only `find_files` supports fuzzy matching |
 | `read_content` with `pattern` | Use case-sensitive literal text in `lines` or `semantic` mode |

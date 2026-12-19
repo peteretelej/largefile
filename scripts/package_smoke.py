@@ -33,6 +33,7 @@ TOOLS = {
     "read_enclosing": "definition",
     "get_overview": "outline",
     "search": "literal",
+    "search_content": "deprecated",
     "list_directory": "directory",
     "find_files": "filename",
     "edit_content": "preview",
@@ -313,8 +314,11 @@ async def migrate(
 
     install(wheel)
     async with connect([binary], work, env) as call:
-        for name in ("search_content", "search_directory"):
-            assert "mode" in await call(name, reject=True, pattern="updated", **path)
+        assert "mode" in await call(
+            "search_directory", reject=True, pattern="updated", **path
+        )
+        assert "updated" in await call("search_content", pattern="updated", **path)
+        await call("search_content", reject=True, pattern="updated", fuzzy=True, **path)
         reverse = {"search": "updated", "replace": "unsafe"}
         for args in (
             {"changes": [reverse], "fuzzy": False},

@@ -154,6 +154,7 @@ def test_discovery_and_concurrent_calls(native_binary, tmp_path, search_inputs):
                 "get_overview",
                 "list_directory",
                 "search",
+                "search_content",
                 "find_files",
                 "edit_content",
                 "revert_edit",
@@ -309,7 +310,7 @@ def test_wire_budget(native_binary, tmp_path, tokens, byte_limit, limit):
             LARGEFILE_MAX_OUTPUT_BYTES=byte_limit,
         ) as process:
             request_id = '🙂\n"\\\0' * ((limit - 190) // 16)
-            process.stdin.write(call(request_id, "search_content"))
+            process.stdin.write(call(request_id, "search_directory"))
             response, size = await receive(process)
             assert response["id"] == request_id
             assert size == limit
@@ -1131,9 +1132,15 @@ def test_search_schema_and_validation(native_binary, tmp_path):
             process.stdin.write(message("tools/list", {}, 2))
             tools = (await receive(process))[0]["result"]["tools"]
             schemas = {t["name"]: t["inputSchema"] for t in tools}
-            assert not {"search_content", "search_directory"} & schemas.keys()
-            for name in ("search", "list_directory", "find_files"):
+            assert "search_directory" not in schemas
+            assert "search_content" in schemas
+            for name in ("search", "search_content", "list_directory", "find_files"):
                 assert not schemas[name]["additionalProperties"]
+            assert set(schemas["search_content"]["required"]) == {
+                "absolute_file_path",
+                "pattern",
+            }
+            assert "fuzzy" not in schemas["search_content"]["properties"]
             assert set(schemas["search"]["required"]) == {"paths", "pattern", "mode"}
             fields = schemas["search"]["properties"]
             assert fields["mode"]["enum"] == ["literal", "regex"]
@@ -1166,6 +1173,111 @@ def test_search_schema_and_validation(native_binary, tmp_path):
                 process, "search", **(args | {"pattern": "zzz"})
             )
             assert fields["total_matches"] == "0" and not text
+
+    asyncio.run(run())
+
+
+def test_search_content_deprecated_alias(native_binary, tmp_path):
+    target = tmp_path / "sample.txt"
+    target.write_text(
+        "line 1\nalpha hit\nline 3\nALPHA second\nline 5\nbeta\n", encoding="utf-8"
+    )
+
+    async def run():
+        async with server(native_binary, tmp_path) as process:
+            direct_fields, direct_text = await invoke(
+                process,
+                "search",
+                paths=[str(target)],
+                pattern="alpha",
+                mode="literal",
+            )
+            alias_fields, alias_text = await invoke(
+                process,
+                "search_content",
+                absolute_file_path=str(target),
+                pattern="alpha",
+            )
+            assert alias_fields == direct_fields
+            assert alias_text == direct_text
+
+            # Explicit fuzzy=False stays compatible.
+            f_fields, f_text = await invoke(
+                process,
+                "search_content",
+                absolute_file_path=str(target),
+                pattern="alpha",
+                fuzzy=False,
+            )
+            assert f_fields == direct_fields and f_text == direct_text
+
+            # Explicitly named dotfiles and gitignored logs are searched directly.
+            (tmp_path / ".gitignore").write_text("*.log\n", encoding="utf-8")
+            ignored_log = tmp_path / ".hidden.log"
+            ignored_log.write_text("ERROR boom\n", encoding="utf-8")
+            log_fields, log_text = await invoke(
+                process,
+                "search_content",
+                absolute_file_path=str(ignored_log),
+                pattern="ERROR",
+            )
+            assert log_fields["total_matches"] == "1" and "ERROR boom" in log_text
+
+            # Regex, case sensitivity, count_only, invert, and continuation work.
+            rx_fields, rx_text = await invoke(
+                process,
+                "search_content",
+                absolute_file_path=str(target),
+                pattern=r"ALPHA\s+\w+",
+                regex=True,
+                case_sensitive=True,
+                context_lines=0,
+            )
+            assert rx_fields["total_matches"] == "1"
+            assert "ALPHA second" in rx_text and "alpha hit" not in rx_text
+
+            cnt_fields, _ = await invoke(
+                process,
+                "search_content",
+                absolute_file_path=str(target),
+                pattern="alpha",
+                invert=True,
+                count_only=True,
+            )
+            assert cnt_fields["total_matches"] == "4"
+
+            page1, text1 = await invoke(
+                process,
+                "search_content",
+                absolute_file_path=str(target),
+                pattern="alpha",
+                max_results=1,
+                context_lines=0,
+            )
+            assert page1["shown"] == "1" and "continuation" in page1
+            page2, text2 = await invoke(
+                process,
+                "search_content",
+                absolute_file_path=str(target),
+                pattern="alpha",
+                max_results=1,
+                context_lines=0,
+                continuation=page1["continuation"],
+            )
+            assert page2["shown"] == "1" and "continuation" not in page2
+            assert "alpha hit" in text1 and "ALPHA second" in text2
+
+            # Reject fuzzy=True, null fuzzy, directories, relative paths, and unknown fields.
+            for bad in (
+                {"absolute_file_path": str(target), "pattern": "alpha", "fuzzy": True},
+                {"absolute_file_path": str(target), "pattern": "alpha", "fuzzy": None},
+                {"absolute_file_path": str(tmp_path), "pattern": "alpha"},
+                {"absolute_file_path": "sample.txt", "pattern": "alpha"},
+                {"absolute_file_path": str(target), "pattern": "alpha", "extra": 1},
+            ):
+                process.stdin.write(call(21, "search_content", **bad))
+                reply, _ = await receive(process)
+                assert reply["error"]["code"] == -32602, (bad, reply)
 
     asyncio.run(run())
 

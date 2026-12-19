@@ -144,7 +144,7 @@ async def connect(client: Client) -> dict:
     )
     server: dict = info["serverInfo"]
     assert server["name"] == "largefile"
-    assert client.legacy or server["version"] == "2.0.0", server
+    assert client.legacy or server["version"].startswith("2."), server
     assert client.process.stdin
     client.process.stdin.write(
         b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
@@ -159,7 +159,11 @@ async def connect(client: Client) -> dict:
         "list_directory",
         "find_files",
     }
-    expected |= {"search_content", "search_directory"} if client.legacy else {"search"}
+    expected |= (
+        {"search_content", "search_directory"}
+        if client.legacy
+        else {"search", "search_content"}
+    )
     assert {tool["name"] for tool in tools} == expected and len(tools) == len(expected)
     return server
 

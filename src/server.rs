@@ -202,8 +202,15 @@ fn dispatch(
                 Err(reason) => render(Err(reason)),
             }
         }
-        "search" => {
-            let page = search::run(arguments(request)?, work, config)
+        "search" | "search_content" => {
+            let query = if request.name == "search_content" {
+                let legacy: search::LegacyQuery = arguments(request)?;
+                search::Query::try_from(legacy)
+                    .map_err(|e| ErrorData::invalid_params(e, None))?
+            } else {
+                arguments(request)?
+            };
+            let page = search::run(query, work, config)
                 .map_err(|e| ErrorData::invalid_params(e, None))?;
             budget.rows(page.len(), |n| page.render(n, false))
                 .or_else(|e| {
@@ -224,7 +231,7 @@ fn dispatch(
                 .map_err(|e| ErrorData::invalid_params(e, None))?;
             budget.rows(page.rows.len(), |n| page.render(n))
         }
-        "search_content" | "search_directory" => budget.text(
+        "search_directory" => budget.text(
             true,
             "Use search with absolute paths, pattern and mode (literal or regex) on servers that list it.",
             |_| "Retired search tool. Check tools/list.".into(),
@@ -362,6 +369,36 @@ impl ServerHandler for Server {
                 ),
             );
         }
+        let legacy_search = object(serde_json::json!({
+            "type": "object",
+            "required": ["absolute_file_path", "pattern"],
+            "additionalProperties": false,
+            "properties": {
+                "absolute_file_path": {"type": "string", "minLength": 1},
+                "pattern": {"type": "string", "minLength": 1, "maxLength": 8192},
+                "regex": {"type": "boolean", "default": false},
+                "case_sensitive": {"type": "boolean", "default": false},
+                "context_lines": {"type": "integer", "minimum": 0, "maximum": 50, "default": 2},
+                "invert": {"type": "boolean", "default": false},
+                "max_results": {"type": "integer", "minimum": 1, "maximum": 500, "default": 20},
+                "count_only": {"type": "boolean", "default": false},
+                "locations_only": {"type": "boolean", "default": false},
+                "continuation": {"type": "string"}
+            }
+        }));
+        tools.push(
+            Tool::new(
+                "search_content",
+                "Deprecated alias for search on one file. Prefer search with paths and mode (literal or regex).",
+                legacy_search,
+            )
+            .with_annotations(
+                ToolAnnotations::new()
+                    .read_only(true)
+                    .destructive(false)
+                    .open_world(false),
+            ),
+        );
         let edit = object(serde_json::json!({
             "type":"object", "required":["absolute_file_path","changes"], "additionalProperties":false,
             "properties":{

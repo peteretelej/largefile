@@ -63,6 +63,62 @@ pub struct Query {
     continuation: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyQuery {
+    absolute_file_path: PathBuf,
+    pattern: String,
+    #[serde(default)]
+    regex: bool,
+    #[serde(default)]
+    case_sensitive: bool,
+    #[serde(default)]
+    fuzzy: bool,
+    context_lines: Option<usize>,
+    #[serde(default)]
+    invert: bool,
+    max_results: Option<usize>,
+    #[serde(default)]
+    count_only: bool,
+    #[serde(default)]
+    locations_only: bool,
+    continuation: Option<String>,
+}
+
+impl TryFrom<LegacyQuery> for Query {
+    type Error = String;
+
+    fn try_from(q: LegacyQuery) -> Result<Self, Self::Error> {
+        if q.fuzzy {
+            return Err(
+                "Fuzzy content search was removed in 2.0. Omit fuzzy or use search with mode=literal or mode=regex"
+                    .into(),
+            );
+        }
+        walk::validate(&q.absolute_file_path)?;
+        if std::fs::metadata(&q.absolute_file_path).is_ok_and(|meta| meta.is_dir()) {
+            return Err("Path is a directory. Use search for directory searches".into());
+        }
+        Ok(Self {
+            paths: vec![q.absolute_file_path],
+            pattern: q.pattern,
+            mode: if q.regex { Mode::Regex } else { Mode::Literal },
+            case_sensitive: q.case_sensitive,
+            include_pattern: None,
+            // Single-file search_content has no hidden/gitignore flags, so search
+            // the explicitly named file (including dotfiles and gitignored logs).
+            include_hidden: true,
+            respect_gitignore: Some(false),
+            context_lines: q.context_lines,
+            invert: q.invert,
+            max_results: q.max_results,
+            count_only: q.count_only,
+            locations_only: q.locations_only,
+            continuation: q.continuation,
+        })
+    }
+}
+
 // Only a digest of a walked candidate can select it. The token never supplies
 // a path to open. A zero line denotes the start of an unchecked file.
 #[derive(Serialize, Deserialize)]
