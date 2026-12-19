@@ -99,7 +99,9 @@ pub struct Plan {
     source: Source,
     permissions: Permissions,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    acl: Option<Vec<u8>>,
+    access: Option<platform_acl::Access>,
+    #[cfg(windows)]
+    security: Option<windows::Security>,
     store: Option<Store>,
     bytes: Vec<u8>,
     pub before: String,
@@ -159,10 +161,19 @@ pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, S
         Some(Store::inspect(dir, &path, &target, work)?)
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let acl = if preview {
+    let access = if preview {
         None
     } else {
-        platform_acl::read_acl(&source.file).map_err(|e| format!("Cannot read file ACL. {e}"))?
+        Some(
+            platform_acl::read_access(&source.file)
+                .map_err(|e| format!("Cannot read file access. {e}"))?,
+        )
+    };
+    #[cfg(windows)]
+    let security = if preview {
+        None
+    } else {
+        Some(windows::snapshot(&source.file).map_err(|e| format!("Cannot read file access. {e}"))?)
     };
     let editing = matches!(&query, Query::Edit(_));
     let (before, bytes, diff) = match query {
@@ -201,7 +212,9 @@ pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, S
         source,
         permissions,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        acl,
+        access,
+        #[cfg(windows)]
+        security,
         store,
         bytes,
         before,
@@ -241,7 +254,7 @@ fn temp(dir: &Path, original: Option<&File>) -> Result<(NamedTempFile, Cleanup),
     #[cfg(unix)]
     let _ = original;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    platform_acl::clear_acl(temp.as_file())
+    platform_acl::clear_temp(temp.as_file())
         .map_err(|e| format!("Cannot clear temporary file ACL. {e}"))?;
     Ok((temp, guard))
 }
@@ -289,8 +302,17 @@ impl Plan {
             return Err(CHANGED.into());
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if platform_acl::read_acl(&self.source.file).map_err(|_| CHANGED)? != self.acl {
+        if let Some(expected) = &self.access
+            && platform_acl::read_access(&self.source.file).map_err(|_| CHANGED)? != *expected
+        {
             return Err(CHANGED.into());
+        }
+        #[cfg(windows)]
+        if let Some(expected) = &self.security {
+            let current = windows::snapshot(&self.source.file).map_err(|_| CHANGED)?;
+            if !expected.matches(&current).map_err(|_| CHANGED)? {
+                return Err(CHANGED.into());
+            }
         }
         Ok(())
     }
@@ -331,8 +353,10 @@ impl Plan {
                 .map_err(|e| format!("Cannot preserve ownership. {e}"))?;
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            platform_acl::apply_acl(replacement.as_file(), self.acl.as_deref())
-                .map_err(|e| format!("Cannot preserve file ACL. {e}"))?;
+            if let Some(expected) = &self.access {
+                platform_acl::apply_access(replacement.as_file(), expected)
+                    .map_err(|e| format!("Cannot preserve file access. {e}"))?;
+            }
             replacement
                 .as_file()
                 .set_permissions(self.permissions.clone())
@@ -347,11 +371,12 @@ impl Plan {
                 return Err("Cannot preserve file permissions".into());
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if platform_acl::read_acl(replacement.as_file())
-                .map_err(|e| format!("Cannot preserve file ACL. {e}"))?
-                != self.acl
+            if let Some(expected) = &self.access
+                && platform_acl::read_access(replacement.as_file())
+                    .map_err(|e| format!("Cannot preserve file access. {e}"))?
+                    != *expected
             {
-                return Err("Cannot preserve file ACL".into());
+                return Err("Cannot preserve file access".into());
             }
         }
         staged(&mut replacement, &self.after, work)?;
@@ -618,6 +643,52 @@ mod tests {
             linux::read_acl(&file).unwrap().as_deref(),
             Some(updated.as_slice())
         );
+        assert_eq!(backups.read_dir().unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_security_change_before_replace_aborts_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let target = root.join("secret");
+        let backups = root.join("store");
+        fs::write(&target, b"before").unwrap();
+        windows::set_dacl_protected(&target, false).unwrap();
+        let initial = windows::snapshot(&File::open(&target).unwrap()).unwrap();
+        assert!(!initial.protected());
+        let mut config = Config::from_env();
+        config.backup_dir = Some(backups.clone());
+        let work = Work::for_test(&|| false);
+        let plan = prepare(
+            Query::Edit(Edit {
+                absolute_file_path: target.clone(),
+                changes: vec![Change {
+                    search: "before".into(),
+                    replace: "after".into(),
+                }],
+                expected_hash: None,
+                preview: false,
+            }),
+            &config,
+            &work,
+        )
+        .unwrap();
+        let published = backups.join(&plan.id);
+        let reached = Cell::new(false);
+        let interrupt = || {
+            if published.exists() && !reached.replace(true) {
+                windows::set_dacl_protected(&target, true).unwrap();
+            }
+            false
+        };
+        let result = plan.commit(&config, &Work::for_test(&interrupt));
+        assert!(reached.get());
+        assert_eq!(result.err().as_deref(), Some(CHANGED));
+        assert_eq!(fs::read(&target).unwrap(), b"before");
+        let after = windows::snapshot(&File::open(&target).unwrap()).unwrap();
+        assert!(after.protected());
+        assert!(!initial.matches(&after).unwrap());
         assert_eq!(backups.read_dir().unwrap().count(), 0);
     }
 }

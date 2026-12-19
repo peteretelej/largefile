@@ -13,6 +13,19 @@ use sha2::{Digest, Sha256};
 
 use crate::server::Work;
 
+#[cfg(not(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+)))]
+compile_error!("largefile supports only x86_64/aarch64 Windows, Linux, and macOS targets");
+
 pub const BLOCK: usize = 32 * 1024;
 pub const CHANGED: &str = "File changed during read. Restart without continuation";
 pub const INVALID: &str = "Invalid or incomplete encoded text. Check the file encoding";

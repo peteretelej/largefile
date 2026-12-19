@@ -117,7 +117,7 @@ const SE_DACL_PROTECTED: u16 = 0x1000;
 const PROTECTED_DACL: u32 = 0x8000_0000;
 const UNPROTECTED_DACL: u32 = 0x2000_0000;
 
-fn read_security(file: &File, info: u32) -> io::Result<Vec<u64>> {
+fn read_security(file: &File, info: u32) -> io::Result<(Vec<u64>, usize)> {
     let mut bytes = vec![0u64; 256];
     for _ in 0..4 {
         let mut needed = 0u32;
@@ -135,7 +135,11 @@ fn read_security(file: &File, info: u32) -> io::Result<Vec<u64>> {
             )
         };
         if ok != 0 {
-            return Ok(bytes);
+            let len = needed as usize;
+            if len == 0 || len > cap as usize {
+                return Err(io::Error::other("Invalid security descriptor length"));
+            }
+            return Ok((bytes, len));
         }
         let err = io::Error::last_os_error();
         if err.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER) && needed > cap {
@@ -146,6 +150,95 @@ fn read_security(file: &File, info: u32) -> io::Result<Vec<u64>> {
         return Err(err);
     }
     Err(io::Error::other("Security descriptor changed during read"))
+}
+
+pub(super) struct Security {
+    owner: Vec<u64>,
+    dacl: Vec<u64>,
+    dacl_len: usize,
+    protected: bool,
+}
+
+impl Security {
+    #[cfg(test)]
+    pub(super) fn protected(&self) -> bool {
+        self.protected
+    }
+
+    pub(super) fn matches(&self, other: &Self) -> io::Result<bool> {
+        if self.protected != other.protected || self.dacl_len != other.dacl_len {
+            return Ok(false);
+        }
+        let same_dacl = self
+            .dacl
+            .iter()
+            .flat_map(|word| word.to_ne_bytes())
+            .take(self.dacl_len)
+            .eq(other
+                .dacl
+                .iter()
+                .flat_map(|word| word.to_ne_bytes())
+                .take(other.dacl_len));
+        if !same_dacl {
+            return Ok(false);
+        }
+        same_owner(&self.owner, &other.owner)
+    }
+}
+
+pub(super) fn snapshot(file: &File) -> io::Result<Security> {
+    let (owner, _) = read_security(file, OWNER)?;
+    let (dacl, dacl_len) = read_security(file, DACL)?;
+    let protected = dacl_protected(&dacl)?;
+    Ok(Security {
+        owner,
+        dacl,
+        dacl_len,
+        protected,
+    })
+}
+
+#[cfg(test)]
+pub(super) fn set_dacl_protected(path: &std::path::Path, protect: bool) -> io::Result<()> {
+    let handle = File::options()
+        .access_mode(WRITE_DAC | GENERIC_READ)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)?;
+    let sddl = if protect {
+        "D:P(A;;FA;;;OW)\0"
+    } else {
+        "D:(A;;FA;;;OW)\0"
+    };
+    let wide: Vec<_> = sddl.encode_utf16().collect();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: `wide` is NUL-terminated UTF-16, `descriptor` is writable, and
+    // the optional length out-pointer may be null.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide.as_ptr(),
+            1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let flag = if protect {
+        PROTECTED_DACL
+    } else {
+        UNPROTECTED_DACL
+    };
+    // SAFETY: `descriptor` is a live Windows security descriptor allocated above
+    // and `handle` remains open through the synchronous call.
+    let ok = unsafe { SetKernelObjectSecurity(handle.as_raw_handle(), DACL | flag, descriptor) };
+    let err = (ok == 0).then(io::Error::last_os_error);
+    // SAFETY: `descriptor` was allocated by Windows with LocalAlloc.
+    unsafe { LocalFree(descriptor) };
+    if let Some(err) = err {
+        return Err(err);
+    }
+    Ok(())
 }
 
 fn dacl_protected(sd: &[u64]) -> io::Result<bool> {
@@ -184,8 +277,8 @@ fn same_owner(a: &[u64], b: &[u64]) -> io::Result<bool> {
 
 pub(super) fn permissions(temp: &NamedTempFile, original: Option<&File>) -> io::Result<()> {
     let owner_copy = if let Some(source) = original {
-        let source_owner = read_security(source, OWNER)?;
-        let temp_owner = read_security(temp.as_file(), OWNER)?;
+        let (source_owner, _) = read_security(source, OWNER)?;
+        let (temp_owner, _) = read_security(temp.as_file(), OWNER)?;
         (!same_owner(&source_owner, &temp_owner)?).then_some(source_owner)
     } else {
         None
@@ -209,13 +302,13 @@ pub(super) fn permissions(temp: &NamedTempFile, original: Option<&File>) -> io::
     };
     if let Some(mut owner_sd) = owner_copy {
         apply(OWNER, owner_sd.as_mut_ptr().cast())?;
-        let after_owner = read_security(&handle, OWNER)?;
+        let (after_owner, _) = read_security(&handle, OWNER)?;
         if !same_owner(&owner_sd, &after_owner)? {
             return Err(io::Error::other("Cannot preserve file owner"));
         }
     }
     if let Some(source) = original {
-        let mut dacl = read_security(source, DACL)?;
+        let (mut dacl, _) = read_security(source, DACL)?;
         let protected = dacl_protected(&dacl)?;
         let flag = if protected {
             PROTECTED_DACL
@@ -223,7 +316,7 @@ pub(super) fn permissions(temp: &NamedTempFile, original: Option<&File>) -> io::
             UNPROTECTED_DACL
         };
         apply(DACL | flag, dacl.as_mut_ptr().cast())?;
-        let after_dacl = read_security(&handle, DACL)?;
+        let (after_dacl, _) = read_security(&handle, DACL)?;
         if dacl_protected(&after_dacl)? != protected {
             return Err(io::Error::other("Cannot preserve file DACL protection"));
         }
@@ -261,15 +354,15 @@ mod tests {
         let protected_src = NamedTempFile::new_in(dir.path()).unwrap();
         // Apply a protected owner-only DACL via the backup path (`original == None`).
         permissions(&protected_src, None).unwrap();
-        assert!(dacl_protected(&read_security(protected_src.as_file(), DACL).unwrap()).unwrap());
+        assert!(dacl_protected(&read_security(protected_src.as_file(), DACL).unwrap().0).unwrap());
 
         let protected_dst = NamedTempFile::new_in(dir.path()).unwrap();
         permissions(&protected_dst, Some(protected_src.as_file())).unwrap();
-        assert!(dacl_protected(&read_security(protected_dst.as_file(), DACL).unwrap()).unwrap());
+        assert!(dacl_protected(&read_security(protected_dst.as_file(), DACL).unwrap().0).unwrap());
         assert!(
             same_owner(
-                &read_security(protected_src.as_file(), OWNER).unwrap(),
-                &read_security(protected_dst.as_file(), OWNER).unwrap(),
+                &read_security(protected_src.as_file(), OWNER).unwrap().0,
+                &read_security(protected_dst.as_file(), OWNER).unwrap().0,
             )
             .unwrap()
         );
@@ -278,13 +371,26 @@ mod tests {
         let unprotected_dst = NamedTempFile::new_in(dir.path()).unwrap();
         // Pre-protect destination so preserving an unprotected source proves the flag is cleared.
         permissions(&unprotected_dst, None).unwrap();
-        assert!(dacl_protected(&read_security(unprotected_dst.as_file(), DACL).unwrap()).unwrap());
+        assert!(
+            dacl_protected(&read_security(unprotected_dst.as_file(), DACL).unwrap().0).unwrap()
+        );
         let src_protected =
-            dacl_protected(&read_security(unprotected_src.as_file(), DACL).unwrap()).unwrap();
+            dacl_protected(&read_security(unprotected_src.as_file(), DACL).unwrap().0).unwrap();
         permissions(&unprotected_dst, Some(unprotected_src.as_file())).unwrap();
         assert_eq!(
-            dacl_protected(&read_security(unprotected_dst.as_file(), DACL).unwrap()).unwrap(),
+            dacl_protected(&read_security(unprotected_dst.as_file(), DACL).unwrap().0).unwrap(),
             src_protected
         );
+
+        let snap_before = snapshot(unprotected_src.as_file()).unwrap();
+        assert!(
+            snap_before
+                .matches(&snapshot(unprotected_src.as_file()).unwrap())
+                .unwrap()
+        );
+        set_dacl_protected(unprotected_src.path(), !src_protected).unwrap();
+        let snap_after = snapshot(unprotected_src.as_file()).unwrap();
+        assert_eq!(snap_after.protected, !src_protected);
+        assert!(!snap_before.matches(&snap_after).unwrap());
     }
 }

@@ -225,6 +225,77 @@ def test_malformed_and_cancelled_calls_leave_connection_usable(native_binary, tm
     asyncio.run(run())
 
 
+def test_cancellation_not_blocked_at_capacity(native_binary, tmp_path):
+    target = tmp_path / "bulk.txt"
+    # Build a 2 MiB file with 40 unique markers so the first preview edit stays
+    # active across multiple cancellation checks while 15 more mutations queue.
+    chunk = b"a" * 50_000 + b"\n"
+    parts = [f"marker_{i:02d}\n".encode() + chunk for i in range(40)]
+    target.write_bytes(b"".join(parts))
+    changes = [
+        {"search": f"marker_{i:02d}", "replace": f"updated_{i:02d}"} for i in range(40)
+    ]
+
+    async def run():
+        async with server(
+            native_binary, tmp_path, LARGEFILE_MAX_BATCH_CHANGES="50"
+        ) as process:
+            # Fill all 16 transport slots with serialized mutations plus one excess ping.
+            burst = b"".join(
+                call(
+                    req_id,
+                    "edit_content",
+                    absolute_file_path=str(target),
+                    changes=changes,
+                    preview=True,
+                )
+                for req_id in range(1, 17)
+            ) + message("ping", {}, 17)
+            process.stdin.write(burst)
+            await process.stdin.drain()
+
+            # Wait for the first reply (either #17 busy or a fast #1 completion).
+            first, _ = await receive(process)
+            seen = {first["id"]: first}
+            if 17 not in seen:
+                # Even if #1 finished before #17 arrived, send cancellations for all
+                # remaining in-flight edits and confirm the connection stays live.
+                pass
+            else:
+                assert first["error"]["code"] == -32000
+                assert "Server busy" in first["error"]["message"]
+
+            # Cancel all 16 mutation requests immediately; intake must not block.
+            cancels = b"".join(
+                message("notifications/cancelled", {"requestId": req_id})
+                for req_id in range(1, 17)
+            )
+            process.stdin.write(cancels)
+            await process.stdin.drain()
+
+            # Cancelled handlers release their transport permits once their tasks exit;
+            # retry ping briefly until a slot opens (proving cancellations were delivered
+            # while all 16 slots were occupied and cleared the queue promptly).
+            recovered = False
+            for attempt in range(50):
+                ping_id = 100 + attempt
+                process.stdin.write(message("ping", {}, ping_id))
+                await process.stdin.drain()
+                while ping_id not in seen:
+                    reply, _ = await receive(process)
+                    seen[reply["id"]] = reply
+                if "result" in seen[ping_id]:
+                    recovered = True
+                    break
+                assert seen[ping_id]["error"]["code"] == -32000
+                await asyncio.sleep(0.02)
+            assert recovered, "cancelled requests did not free transport capacity"
+            if 17 in seen and "error" in seen[17]:
+                assert seen[17]["error"]["code"] == -32000
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("tokens", "byte_limit", "limit"),
     [("1234", "999999", 4936), ("bad", "4936", 4936), ("", "bad", 8000)],

@@ -14,7 +14,6 @@ const ERANGE: i32 = 34;
 const ENOTSUP: i32 = 45;
 const EOPNOTSUPP: i32 = 102;
 const XATTR_SIZE_MAX: usize = 65_536;
-const RESOURCE_FORK: &[u8] = b"com.apple.ResourceFork";
 
 unsafe extern "C" {
     fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
@@ -54,7 +53,22 @@ impl Drop for Filesec {
     }
 }
 
-pub(super) fn read_acl(file: &File) -> io::Result<Option<Vec<u8>>> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Access(Option<Vec<u8>>);
+
+pub(super) fn read_access(file: &File) -> io::Result<Access> {
+    read_acl(file).map(Access)
+}
+
+pub(super) fn clear_temp(file: &File) -> io::Result<()> {
+    clear_acl(file)
+}
+
+pub(super) fn apply_access(file: &File, expected: &Access) -> io::Result<()> {
+    apply_acl(file, expected.0.as_deref())
+}
+
+fn read_acl(file: &File) -> io::Result<Option<Vec<u8>>> {
     // SAFETY: `file` holds a live file descriptor through the synchronous call.
     let raw = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
     if raw.is_null() {
@@ -98,7 +112,7 @@ pub(super) fn read_acl(file: &File) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(buf))
 }
 
-pub(super) fn clear_acl(file: &File) -> io::Result<()> {
+fn clear_acl(file: &File) -> io::Result<()> {
     // SAFETY: `filesec_init` takes no arguments and returns null on failure.
     let raw = unsafe { filesec_init() };
     if raw.is_null() {
@@ -122,7 +136,7 @@ pub(super) fn clear_acl(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn apply_acl(file: &File, expected: Option<&[u8]>) -> io::Result<()> {
+fn apply_acl(file: &File, expected: Option<&[u8]>) -> io::Result<()> {
     let Some(bytes) = expected else {
         return clear_acl(file);
     };
@@ -141,7 +155,13 @@ pub(super) fn apply_acl(file: &File, expected: Option<&[u8]>) -> io::Result<()> 
 }
 
 fn reject_xattr(name: &[u8]) -> bool {
-    name == RESOURCE_FORK || !name.starts_with(b"com.apple.")
+    !matches!(
+        name,
+        b"com.apple.system.Security"
+            | b"com.apple.provenance"
+            | b"com.apple.macl"
+            | b"com.apple.lastuseddate#PS"
+    )
 }
 
 pub(super) fn check_xattrs(file: &File) -> Result<(), String> {
@@ -209,12 +229,13 @@ mod tests {
     #[test]
     fn xattr_filter_protects_resource_forks_and_user_attrs() {
         assert!(reject_xattr(b"com.apple.ResourceFork"));
+        assert!(reject_xattr(b"com.apple.quarantine"));
+        assert!(reject_xattr(b"com.apple.FinderInfo"));
+        assert!(reject_xattr(b"com.apple.metadata:kMDItemWhereFroms"));
         assert!(reject_xattr(b"user.annotation"));
         assert!(reject_xattr(b"org.example.tag"));
         assert!(!reject_xattr(b"com.apple.provenance"));
-        assert!(!reject_xattr(b"com.apple.quarantine"));
         assert!(!reject_xattr(b"com.apple.macl"));
-        assert!(!reject_xattr(b"com.apple.FinderInfo"));
         assert!(!reject_xattr(b"com.apple.lastuseddate#PS"));
         assert!(!reject_xattr(b"com.apple.system.Security"));
     }

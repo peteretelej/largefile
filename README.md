@@ -103,7 +103,7 @@ uv tool install --no-index --find-links ./wheelhouse largefile==2.0.0
 python -m pip install --no-index --find-links ./wheelhouse largefile==2.0.0
 ```
 
-Once 2.0.0 is published, omit `--no-index --find-links ./wheelhouse` to install from PyPI. For crates.io, use `cargo install --locked --version 2.0.0 largefile` after publication. Until then, an unpinned install may select the [1.1.0 Python server](https://pypi.org/project/largefile/1.1.0/). The 0.0.1 crate only reserves the name.
+Once 2.0.0 is published, omit `--no-index --find-links ./wheelhouse` to install from PyPI, and keep an explicit version pin (`largefile==2.0.0` or `largefile>=2.0.0`). Because 2.0.0 ships platform wheels only, an unpinned install on an unsupported platform silently falls back to the universal [1.1.0 Python server](https://pypi.org/project/largefile/1.1.0/) instead of failing. For crates.io, use `cargo install --locked --version 2.0.0 largefile` after publication; the 0.0.1 crate only reserves the name.
 
 ## Upgrade from 1.1.0
 

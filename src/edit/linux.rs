@@ -6,6 +6,7 @@ use std::{
 };
 
 const ACL_ACCESS: &CStr = c"system.posix_acl_access";
+const SELINUX: &CStr = c"security.selinux";
 // Linux asm-generic errno values (shared by glibc and musl on x86_64/aarch64;
 // ENOTSUP equals EOPNOTSUPP).
 const ERANGE: i32 = 34;
@@ -26,12 +27,18 @@ unsafe extern "C" {
     fn flistxattr(fd: c_int, list: *mut c_char, size: usize) -> isize;
 }
 
-pub(super) fn read_acl(file: &File) -> io::Result<Option<Vec<u8>>> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Access {
+    acl: Option<Vec<u8>>,
+    selinux: Option<Vec<u8>>,
+}
+
+fn read_xattr(file: &File, attr: &CStr, label: &str) -> io::Result<Option<Vec<u8>>> {
     let fd = file.as_raw_fd();
     for _ in 0..4 {
-        // SAFETY: `fd` belongs to the open `file`, `ACL_ACCESS` is NUL-terminated,
+        // SAFETY: `fd` belongs to the open `file`, `attr` is NUL-terminated,
         // and size 0 queries the attribute length without dereferencing null.
-        let len = unsafe { fgetxattr(fd, ACL_ACCESS.as_ptr(), std::ptr::null_mut(), 0) };
+        let len = unsafe { fgetxattr(fd, attr.as_ptr(), std::ptr::null_mut(), 0) };
         if len < 0 {
             let err = io::Error::last_os_error();
             return match err.raw_os_error() {
@@ -43,15 +50,15 @@ pub(super) fn read_acl(file: &File) -> io::Result<Option<Vec<u8>>> {
             return Ok(None);
         }
         let Ok(size) = usize::try_from(len) else {
-            return Err(io::Error::other("File ACL exceeds supported size"));
+            return Err(io::Error::other(format!("{label} exceeds supported size")));
         };
         if size > XATTR_SIZE_MAX {
-            return Err(io::Error::other("File ACL exceeds supported size"));
+            return Err(io::Error::other(format!("{label} exceeds supported size")));
         }
         let mut buf = vec![0u8; size];
-        // SAFETY: `fd` is open, `ACL_ACCESS` is NUL-terminated, and `buf` is
+        // SAFETY: `fd` is open, `attr` is NUL-terminated, and `buf` is
         // writable for `buf.len()` bytes through the synchronous call.
-        let got = unsafe { fgetxattr(fd, ACL_ACCESS.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+        let got = unsafe { fgetxattr(fd, attr.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
         if got < 0 {
             let err = io::Error::last_os_error();
             match err.raw_os_error() {
@@ -61,10 +68,10 @@ pub(super) fn read_acl(file: &File) -> io::Result<Option<Vec<u8>>> {
             }
         }
         let Ok(got) = usize::try_from(got) else {
-            return Err(io::Error::other("Invalid file ACL length"));
+            return Err(io::Error::other(format!("Invalid {label} length")));
         };
         if got > buf.len() {
-            return Err(io::Error::other("Invalid file ACL length"));
+            return Err(io::Error::other(format!("Invalid {label} length")));
         }
         if got == 0 {
             return Ok(None);
@@ -72,10 +79,36 @@ pub(super) fn read_acl(file: &File) -> io::Result<Option<Vec<u8>>> {
         buf.truncate(got);
         return Ok(Some(buf));
     }
-    Err(io::Error::other("File ACL changed during read"))
+    Err(io::Error::other(format!("{label} changed during read")))
 }
 
-pub(super) fn clear_acl(file: &File) -> io::Result<()> {
+fn write_xattr(file: &File, attr: &CStr, value: &[u8]) -> io::Result<()> {
+    // SAFETY: `file` remains open, `attr` is NUL-terminated, and `value`
+    // is readable for `value.len()` bytes through the synchronous call.
+    if unsafe {
+        fsetxattr(
+            file.as_raw_fd(),
+            attr.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(super) fn read_acl(file: &File) -> io::Result<Option<Vec<u8>>> {
+    read_xattr(file, ACL_ACCESS, "File ACL")
+}
+
+pub(super) fn clear_temp(file: &File) -> io::Result<()> {
+    clear_acl(file)
+}
+
+fn clear_acl(file: &File) -> io::Result<()> {
     // SAFETY: `file` remains open and `ACL_ACCESS` is NUL-terminated through
     // the synchronous call.
     if unsafe { fremovexattr(file.as_raw_fd(), ACL_ACCESS.as_ptr()) } < 0 {
@@ -91,21 +124,30 @@ pub(super) fn apply_acl(file: &File, expected: Option<&[u8]>) -> io::Result<()> 
     let Some(bytes) = expected else {
         return clear_acl(file);
     };
-    // SAFETY: `file` remains open, `ACL_ACCESS` is NUL-terminated, and `bytes`
-    // is readable for `bytes.len()` bytes through the synchronous call.
-    if unsafe {
-        fsetxattr(
-            file.as_raw_fd(),
-            ACL_ACCESS.as_ptr(),
-            bytes.as_ptr().cast(),
-            bytes.len(),
-            0,
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error());
+    write_xattr(file, ACL_ACCESS, bytes)
+}
+
+pub(super) fn read_access(file: &File) -> io::Result<Access> {
+    Ok(Access {
+        acl: read_acl(file)?,
+        selinux: read_xattr(file, SELINUX, "SELinux label")?,
+    })
+}
+
+pub(super) fn apply_access(file: &File, expected: &Access) -> io::Result<()> {
+    apply_acl(file, expected.acl.as_deref())?;
+    let current = read_xattr(file, SELINUX, "SELinux label")?;
+    if current != expected.selinux {
+        let Some(label) = &expected.selinux else {
+            return Err(io::Error::other("Cannot clear SELinux label"));
+        };
+        write_xattr(file, SELINUX, label)?;
     }
     Ok(())
+}
+
+fn reject_xattr(name: &[u8]) -> bool {
+    name.starts_with(b"user.") || (name.starts_with(b"security.") && name != b"security.selinux")
 }
 
 pub(super) fn check_xattrs(file: &File) -> Result<(), String> {
@@ -157,7 +199,7 @@ pub(super) fn check_xattrs(file: &File) -> Result<(), String> {
         if buf[..got]
             .split(|&b| b == 0)
             .filter(|name| !name.is_empty())
-            .any(|name| name.starts_with(b"user."))
+            .any(reject_xattr)
         {
             return Err("Cannot replace a file with extended attributes".into());
         }
@@ -257,5 +299,14 @@ mod tests {
         // SAFETY: `file` is open and `name` is NUL-terminated through the call.
         assert_eq!(unsafe { fremovexattr(file.as_raw_fd(), name.as_ptr()) }, 0);
         check_xattrs(file).unwrap();
+    }
+
+    #[test]
+    fn xattr_filter_allows_acl_and_selinux_while_rejecting_user_and_other_security() {
+        assert!(!reject_xattr(b"system.posix_acl_access"));
+        assert!(!reject_xattr(b"security.selinux"));
+        assert!(reject_xattr(b"user.annotation"));
+        assert!(reject_xattr(b"security.capability"));
+        assert!(reject_xattr(b"security.ima"));
     }
 }

@@ -439,7 +439,13 @@ impl ServerHandler for Server {
             Ok(request)
         };
         let Ok(slot) = self.workers.clone().try_acquire_owned() else {
-            return budget.text(true, "", |_| "Server busy. No work started.".into());
+            return if mutating {
+                budget.text(true, "Server busy. No work started.", |_| {
+                    "committed=false".into()
+                })
+            } else {
+                budget.text(true, "", |_| "Server busy. No work started.".into())
+            };
         };
         let result = tokio::task::spawn_blocking(move || {
             let _slot = slot;
@@ -545,6 +551,129 @@ mod tests {
             .await
             .unwrap_err();
             assert!(closed.message.contains("Mutation worker stopped"));
+        });
+    }
+
+    #[test]
+    fn busy_rejection_includes_committed_false_only_for_mutations() {
+        use rmcp::{ServiceExt, transport::async_rw::AsyncRwTransport};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("sample.txt");
+            std::fs::write(&path, "before").unwrap();
+            let mut config = Config::from_env();
+            config.backup_dir = Some(dir.path().join("backups"));
+
+            let server = Server::new(config);
+            let held = server.workers.clone().acquire_many_owned(4).await.unwrap();
+
+            let (mut client_write, server_read) = tokio::io::duplex(64 * 1024);
+            let (server_write, client_read) = tokio::io::duplex(64 * 1024);
+            let task = tokio::spawn(async move {
+                let running = server
+                    .serve(AsyncRwTransport::new(server_read, server_write))
+                    .await
+                    .unwrap();
+                let _ = running.waiting().await;
+            });
+
+            let mut reader = BufReader::new(client_read);
+            async fn send_and_read<W, R>(
+                write: &mut W,
+                reader: &mut BufReader<R>,
+                payload: &serde_json::Value,
+            ) -> serde_json::Value
+            where
+                W: tokio::io::AsyncWrite + Unpin,
+                R: tokio::io::AsyncRead + Unpin,
+            {
+                write
+                    .write_all(serde_json::to_string(payload).unwrap().as_bytes())
+                    .await
+                    .unwrap();
+                write.write_all(b"\n").await.unwrap();
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                serde_json::from_str(&line).unwrap()
+            }
+
+            let init = send_and_read(
+                &mut client_write,
+                &mut reader,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 0,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "1"}
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(init["id"], 0);
+            client_write
+                .write_all(
+                    b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}\n",
+                )
+                .await
+                .unwrap();
+
+            let edit_reply = send_and_read(
+                &mut client_write,
+                &mut reader,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "edit_content",
+                        "arguments": {
+                            "absolute_file_path": path.to_string_lossy(),
+                            "changes": [{"search": "before", "replace": "after"}]
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(edit_reply["result"]["isError"], true);
+            let edit_text = edit_reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(edit_text.starts_with("committed=false\n"), "{edit_text}");
+            assert!(
+                edit_text.contains("Server busy. No work started."),
+                "{edit_text}"
+            );
+
+            let read_reply = send_and_read(
+                &mut client_write,
+                &mut reader,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "read_content",
+                        "arguments": {
+                            "absolute_file_path": path.to_string_lossy()
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(read_reply["result"]["isError"], true);
+            let read_text = read_reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert_eq!(read_text, "Server busy. No work started.");
+
+            drop(held);
+            drop(client_write);
+            task.await.unwrap();
         });
     }
 }

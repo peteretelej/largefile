@@ -188,9 +188,13 @@ fn diff(text: &str, spans: &[Span], work: &Work<'_>) -> Result<String, String> {
                 .deadline(work.deadline)
                 .diff_lines(before.as_ref(), after.as_ref());
             for change in delta.iter_all_changes() {
-                out.try_reserve(change.value().len().checked_add(1).ok_or(MEMORY)?)
+                let extra = 1 + usize::from(change.missing_newline());
+                out.try_reserve(change.value().len().checked_add(extra).ok_or(MEMORY)?)
                     .map_err(|_| MEMORY)?;
-                let _ = write!(out, "{}{change}", change.tag());
+                let _ = write!(out, "{}{}", change.tag(), change.value());
+                if change.missing_newline() {
+                    out.push('\n');
+                }
             }
         }
     }
@@ -467,5 +471,40 @@ mod tests {
         }];
         let err = replace("hello\r\nworld", &merge).unwrap_err();
         assert!(err.contains("merge two line endings"), "{err}");
+    }
+
+    #[test]
+    fn diff_terminates_lines_without_trailing_newline() {
+        let work = Work::for_test(&|| false);
+        let single = diff(
+            "before",
+            &[Span {
+                range: 0..6,
+                replacement: "after".into(),
+            }],
+            &work,
+        )
+        .unwrap();
+        assert_eq!(single, "@@ line 1 @@\n-before\n+after\n");
+
+        let multi = diff(
+            "first\nmiddle\nthird",
+            &[
+                Span {
+                    range: 0..5,
+                    replacement: "FIRST".into(),
+                },
+                Span {
+                    range: 13..18,
+                    replacement: "THIRD".into(),
+                },
+            ],
+            &work,
+        )
+        .unwrap();
+        assert_eq!(
+            multi,
+            "@@ line 1 @@\n-first\n+FIRST\n@@ line 3 @@\n-third\n+THIRD\n"
+        );
     }
 }

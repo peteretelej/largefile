@@ -275,12 +275,15 @@ impl Store {
             return Err("Backup was replaced".into());
         }
         let bytes = read_bytes(&mut source, work)?;
-        if backup
-            .hash
-            .as_ref()
-            .is_some_and(|hash| digest(&bytes) != *hash)
-        {
-            return Err("Backup content hash mismatch".into());
+        if let Some(hash) = &backup.hash {
+            if digest(&bytes) != *hash {
+                return Err("Backup content hash mismatch".into());
+            }
+        } else {
+            let sum = digest(&bytes);
+            if source.fingerprint(work, 0, source.end)?.hash != sum {
+                return Err("Backup content changed".into());
+            }
         }
         source.verify(false)?;
         Ok(bytes)
@@ -304,4 +307,55 @@ pub fn sync(dir: &Path) -> io::Result<()> {
     #[cfg(windows)]
     let _ = dir;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, io::Write};
+
+    #[test]
+    fn legacy_backup_select_re_fingerprints_full_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let target = root.join("data.txt");
+        let backups = root.join("backups");
+        fs::create_dir(&backups).unwrap();
+        fs::write(&target, b"current").unwrap();
+
+        let prefix = legacy(&normalized(&target)).unwrap().unwrap();
+        let legacy_path = backups.join(format!("{prefix}.1730000000"));
+        let original = vec![b'a'; crate::file::BLOCK * 2];
+        fs::write(&legacy_path, &original).unwrap();
+        let mtime = fs::metadata(&legacy_path).unwrap().modified().unwrap();
+
+        let work = Work::for_test(&|| false);
+        let store = Store::inspect(&backups, &target, &target, &work).unwrap();
+        assert_eq!(store.select(None, &work).unwrap(), original);
+
+        // Mutate a byte past the 8 KiB sample with identical length and mtime
+        // after read_bytes finishes (2 BLOCK checks) and during fingerprint.
+        let checks = Cell::new(0usize);
+        let mutated = Cell::new(false);
+        let interrupt = || {
+            let n = checks.get() + 1;
+            checks.set(n);
+            if n == 3 && !mutated.replace(true) {
+                let mut f = fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .open(&legacy_path)
+                    .unwrap();
+                use std::io::{Seek, SeekFrom};
+                f.seek(SeekFrom::Start(crate::file::BLOCK as u64)).unwrap();
+                f.write_all(b"Z").unwrap();
+                f.flush().unwrap();
+                f.set_modified(mtime).unwrap();
+            }
+            false
+        };
+        let err = store.select(None, &Work::for_test(&interrupt)).unwrap_err();
+        assert!(mutated.get());
+        assert_eq!(err, "Backup content changed");
+    }
 }

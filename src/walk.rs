@@ -652,6 +652,38 @@ impl Walk<'_> {
                     continue;
                 }
             };
+            if let Some(prev) = after {
+                let os_name = entry.file_name();
+                let Some(filename) = os_name.to_str() else {
+                    continue;
+                };
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if !listing && ft.is_symlink() {
+                    continue;
+                }
+                // On Windows, a junction reports is_dir() && !is_symlink() until
+                // metadata() checks FILE_ATTRIBUTE_REPARSE_POINT.
+                let known_dir = if !ft.is_dir() || ft.is_symlink() {
+                    Some(false)
+                } else if cfg!(unix) {
+                    Some(true)
+                } else {
+                    None
+                };
+                if let Some(directory) = known_dir {
+                    let section = directory != listing;
+                    if (!section && prev.0)
+                        || (section == prev.0 && {
+                            let lower = filename.to_lowercase();
+                            (lower.as_str(), filename) <= (prev.1.as_str(), prev.2.as_str())
+                        })
+                    {
+                        continue;
+                    }
+                }
+            }
             let path = entry.path();
             let metadata = match entry.metadata() {
                 Ok(meta) => meta,
@@ -1274,6 +1306,61 @@ mod tests {
         // .hidden + e.log, counted exactly once across all batches.
         assert_eq!(batched_report.excluded, 2);
         assert_eq!(full_report.excluded, 2);
+    }
+
+    #[test]
+    fn batched_traversal_matches_full_for_list_find_and_search_with_subdirs_and_ignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join(".gitignore"), "*.skip\nignored_dir/\n").unwrap();
+        for filename in [".hidden", "a.txt", "B.txt", "c.skip", "d.txt", "e.txt"] {
+            fs::write(root.join(filename), "hit").unwrap();
+        }
+        for sub in ["dir_a", "Dir_B", "dir_c", "ignored_dir"] {
+            fs::create_dir(root.join(sub)).unwrap();
+            fs::write(root.join(sub).join("leaf.txt"), "hit").unwrap();
+        }
+        let mut config = Config::from_env();
+        config.ignored_dirs.clear();
+        config.max_files = 100;
+        let work = Work::for_test(&|| false);
+        let include = glob("*.txt").unwrap();
+
+        for traversal in [
+            Traversal::List(100),
+            Traversal::Find,
+            Traversal::Search(&include),
+        ] {
+            let walk = Walk {
+                config: &config,
+                work: &work,
+                include_hidden: false,
+                respect_gitignore: true,
+                traversal,
+                max_depth: usize::MAX,
+            };
+            let mut full_report = Report::default();
+            let mut full_order = Vec::new();
+            walk.visit(&root, &mut full_report, |entry, _| {
+                full_order.push(display(&entry.relative));
+                Ok(true)
+            })
+            .unwrap();
+
+            let mut batched_report = Report::default();
+            let mut batched_order = Vec::new();
+            walk.visit_with_batch_cap(&root, &mut batched_report, 2, |entry, _| {
+                batched_order.push(display(&entry.relative));
+                Ok(true)
+            })
+            .unwrap();
+
+            assert_eq!(batched_order, full_order);
+            assert_eq!(batched_report.excluded, full_report.excluded);
+            assert_eq!(batched_report.visited, full_report.visited);
+            assert_eq!(batched_report.skipped, full_report.skipped);
+        }
     }
 
     #[test]
