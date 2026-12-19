@@ -3,7 +3,7 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
-## 2.0.0 (unreleased)
+## 2.0.0 (2026-12-19)
 
 - Run `largefile-mcp` as a native Rust executable without a Python runtime. Native ZIPs, platform wheels and Cargo provide the same command.
 - Start and complete the first verified read in a median 9.7 ms, down from 1,011 ms in 24 paired Windows x64 runs. See the [performance comparison with 1.1.0](docs/performance.md) for search, memory and cases where 1.1.0 was faster.

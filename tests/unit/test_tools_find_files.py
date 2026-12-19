@@ -162,14 +162,20 @@ class TestFindFilesGitignore:
         names = [Path(e["path"]).name for e in result["results"]]
         assert names == ["app.py"]
         assert "debug.log" not in names
-        assert all("build" not in e["path"] for e in result["results"])
+        assert all(
+            "build" not in Path(e["path"]).relative_to(tmp_path).parts
+            for e in result["results"]
+        )
 
     def test_respect_gitignore_false_returns_ignored(self, tmp_path: Path) -> None:
         self._make_tree(tmp_path)
         result = find_files(str(tmp_path), "*", respect_gitignore=False)
         names = [Path(e["path"]).name for e in result["results"]]
         assert "debug.log" in names
-        assert any("build" in e["path"] for e in result["results"])
+        assert any(
+            "build" in Path(e["path"]).relative_to(tmp_path).parts
+            for e in result["results"]
+        )
 
     def test_negation_reinclusion(self, tmp_path: Path) -> None:
         (tmp_path / ".gitignore").write_text("*.log\n!keep.log\n")

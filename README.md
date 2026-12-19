@@ -2,29 +2,40 @@
 
 <!-- mcp-name: io.github.peteretelej/largefile -->
 
-Navigate, search, and edit large codebases, logs, and data files that exceed AI context limits.
+**Navigate, search, and edit large codebases, logs, and data files without blowing AI context limits.**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/peteretelej/largefile/ci.yml?branch=main&logo=github)](https://github.com/peteretelej/largefile/actions/workflows/ci.yml) [![PyPI version](https://img.shields.io/pypi/v/largefile.svg)](https://pypi.org/project/largefile/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/peteretelej/largefile/ci.yml?branch=main&logo=github)](https://github.com/peteretelej/largefile/actions/workflows/ci.yml) [![PyPI version](https://img.shields.io/pypi/v/largefile.svg)](https://pypi.org/project/largefile/) [![crates.io](https://img.shields.io/crates/v/largefile.svg)](https://crates.io/crates/largefile) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Largefile runs locally and gives your AI assistant eight tools over the Model Context Protocol (MCP). Search source and tests together, read just the function around a hit, or check the last lines of a growing log. Preview edits, use a hash to check for changes before writing, and keep a backup ID for undo.
+Largefile is a local Model Context Protocol (MCP) server that gives AI coding assistants eight tools for reading, searching, and editing files too large to paste into a prompt. It runs as a native Rust executable with Tree-sitter code outlines, streaming search, and bounded replies so multi-gigabyte logs and repositories stay within context budgets. Cold start to the first verified read takes a median 9.7 ms (down from 1,011 ms in Python 1.1.0), peak scan memory stays under 2 MiB, and every edit saves a reversible backup before writing to disk ([benchmarks](docs/performance.md)).
 
-**2.0.0 is unreleased.** The `largefile` package now builds `largefile-mcp` as a native Rust executable that runs without Python. [Upgrade an existing setup](#upgrade-from-110).
+## Quick Start
 
-In 24 paired runs on Windows x64, median time from launch through the first verified read fell from 1,011 ms to 9.7 ms. [Compare startup, search, memory and slower workloads with 1.1.0](docs/performance.md).
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then add `largefile` to your MCP client config:
 
-## Quick start
+```json
+{
+  "mcpServers": {
+    "largefile": {
+      "command": "uvx",
+      "args": ["--from", "largefile>=2.0.0", "largefile-mcp"]
+    }
+  }
+}
+```
 
-### 1. Choose how to run 2.0
+### Faster Startup
 
-- **From source**, install Rust, Cargo and a [C/C++ toolchain](docs/CONTRIBUTING.md#build-and-test). Run `cargo install --locked --path .` in this checkout.
-- **From a native ZIP**, extract the archive for your platform. Keep `largefile-mcp` (`largefile-mcp.exe` on Windows), `LICENSE` and `THIRD_PARTY_NOTICES.txt` together.
-- **With uvx, uv tool or pip**, use a [local platform wheel](#use-a-local-wheel) and Python 3.11 or later.
+`uvx` adds launcher overhead on every connection. Install `largefile` once so your MCP client runs the native Rust `largefile-mcp` binary directly:
 
-The candidate targets Windows x64 and ARM64, macOS 11+ on Intel and Apple silicon, Linux with glibc 2.35+ on x64 and ARM64, and Linux with musl 1.2+ on x64. See the [platform and wheel names](docs/CONTRIBUTING.md#release-prerequisites).
+```bash
+# Install with uv (adds largefile-mcp to PATH)
+uv tool install "largefile>=2.0.0"
 
-### 2. Connect your MCP client
+# Or install with pip (Python 3.11+)
+python -m pip install "largefile>=2.0.0"
+```
 
-Choose standard input and output (`stdio`). In clients that use `mcpServers`, add this entry for an installed executable.
+Then update your MCP client config to call `largefile-mcp` directly:
 
 ```json
 {
@@ -36,90 +47,53 @@ Choose standard input and output (`stdio`). In clients that use `mcpServers`, ad
 }
 ```
 
-For an extracted ZIP, a virtual environment or multiple installations, set `command` to the absolute path of the executable. On Windows, escape backslashes in JSON, as in `"C:\\tools\\largefile\\largefile-mcp.exe"`. The server inherits your filesystem access, including permission to write files. Restrict that access to what your client needs.
+Keep the `>=2.0.0` pin so unsupported platforms fail clearly instead of falling back to the legacy 1.1.0 Python wheel. Prebuilt wheels cover Windows (x64, ARM64), macOS 11+ (Intel, Apple silicon), and Linux (x64/ARM64 glibc 2.35+, x64 musl 1.2+).
 
-Let the client start the process. Running it in a terminal waits for protocol messages. Reconnect and check for version `2.0.0` in `initialize` and a single `search` tool in `tools/list`.
+### Without Python
 
-### 3. Try a search
-
-Ask your assistant to find `open_file(` in your source and tests, then show the function around the first hit. Here are the `tools/call` parameters for the search. Substitute absolute paths on the server.
-
-```json
-{
-  "name": "search",
-  "arguments": {
-    "paths": ["/work/src", "/work/tests"],
-    "pattern": "open_file(",
-    "mode": "literal",
-    "case_sensitive": true,
-    "locations_only": true
-  }
-}
+```bash
+# Install from crates.io (requires Rust 1.90+, Cargo, and a C/C++ toolchain)
+cargo install --locked --version 2.0.0 largefile
 ```
 
-A group labeled `[1] "app.py"` belongs to the first root, `/work/src`. For a hit at `5:12`, call `read_enclosing` with `absolute_file_path` set to `/work/src/app.py` and `line` set to `5`. [Follow the example through preview and undo](docs/examples.md).
+Prebuilt standalone archives are also published on [GitHub Releases](https://github.com/peteretelej/largefile/releases).
 
-Check `scope` before concluding something is absent. A complete search can count every matching line and still show only some results. If you see a `continuation`, repeat the same arguments with that token to get the next page.
+## Tools
 
-## Choose a tool
-
-| Tool | When to use it |
+| Tool | Use for |
 | --- | --- |
-| [`search`](docs/API.md#search) | Find matching lines in files and directories with an explicit `literal` or `regex` mode |
-| [`read_enclosing`](docs/API.md#read_enclosing) | Read the function, class or Markdown section containing a line |
-| [`read_content`](docs/API.md#read_content) | Read a line range, a literal match with context, a semantic section, or the head or tail of a file |
-| [`get_overview`](docs/API.md#get_overview) | Inspect encoding, long lines, the raw content hash and a code or Markdown outline |
-| [`list_directory`](docs/API.md#list_directory) | Explore a directory to a given depth |
+| [`get_overview`](docs/API.md#get_overview) | File encoding, long-line check, raw SHA-256 hash, and code or Markdown outline |
+| [`search`](docs/API.md#search) | Literal or regex search across files and directories with counts and line locations |
+| [`read_enclosing`](docs/API.md#read_enclosing) | Full function, class, or Markdown section containing a line |
+| [`read_content`](docs/API.md#read_content) | Line range, literal match with context, semantic section, or head/tail window (`fast=true` for logs) |
+| [`edit_content`](docs/API.md#edit_content) | Preview or apply exact replacements guarded by `expected_hash` with automatic backup |
+| [`revert_edit`](docs/API.md#revert_edit) | Restore saved bytes by `backup_id` or from the most recent backup |
+| [`list_directory`](docs/API.md#list_directory) | Browse directory trees with depth control and `.gitignore` filtering |
 | [`find_files`](docs/API.md#find_files) | Match filenames by glob or optional fuzzy matching |
-| [`edit_content`](docs/API.md#edit_content) | Preview or apply exact, non-overlapping replacements in one file |
-| [`revert_edit`](docs/API.md#revert_edit) | Restore saved bytes by backup ID or use the most recent backup |
 
-## Use a local wheel
-
-Put the matching 2.0.0 wheel in `./wheelhouse`. To try it without changing an existing installation, use [uvx](https://docs.astral.sh/uv/concepts/tools/#execution-vs-installation). The version pin selects the candidate and `--isolated` prevents reuse of an installed tool.
-
-```bash
-uvx --isolated --no-index --find-links ./wheelhouse --from largefile==2.0.0 largefile-mcp
-```
-
-For a client, use the absolute wheelhouse path in the launch arguments.
-
-```json
-{
-  "mcpServers": {
-    "largefile": {
-      "command": "uvx",
-      "args": ["--isolated", "--no-index", "--find-links", "/work/wheelhouse", "--from", "largefile==2.0.0", "largefile-mcp"]
-    }
-  }
-}
-```
-
-For a persistent install, choose one command and [connect directly](#2-connect-your-mcp-client).
-
-```bash
-uv tool install --no-index --find-links ./wheelhouse largefile==2.0.0
-# Or, in a virtual environment
-python -m pip install --no-index --find-links ./wheelhouse largefile==2.0.0
-```
-
-Once 2.0.0 is published, omit `--no-index --find-links ./wheelhouse` to install from PyPI, and keep an explicit version pin (`largefile==2.0.0` or `largefile>=2.0.0`). Because 2.0.0 ships platform wheels only, an unpinned install on an unsupported platform silently falls back to the universal [1.1.0 Python server](https://pypi.org/project/largefile/1.1.0/) instead of failing. For crates.io, use `cargo install --locked --version 2.0.0 largefile` after publication; the 0.0.1 crate only reserves the name.
+Tree-sitter outlines cover Python, JavaScript/JSX, TypeScript/TSX, Rust, Go, Java, C#, PowerShell, Bash, C, C++, Ruby, PHP, and Kotlin, plus Markdown heading sections and line-based fallback for other files.
 
 ## Upgrade from 1.1.0
 
-1. Close existing connections. Save the old wheel, a copy of the native executable, and separate copies of important files and backups. Keep the same user, target paths and backup directory so 2.0 can find older backups.
-2. For a local wheel, run `python -m pip install --upgrade --no-index --find-links ./wheelhouse largefile==2.0.0` in your existing environment or `uv tool install --force --no-index --find-links ./wheelhouse largefile==2.0.0` for a uv tool. For uvx, update the client arguments above. Reconnect to refresh the eight tools.
-3. [Migrate saved calls](docs/API.md#migrating-saved-requests). Replace `search_content` and `search_directory` with `search`. Remove fuzzy and replace-all options from edits. Clients parsing the old JSON text need to handle compact text and continuations.
-4. Check [configuration](docs/configuration.md). Ordinary replies default to 8,000 serialized bytes. A configured token limit takes precedence.
+```bash
+# Upgrade an existing uv tool install
+uv tool install --force "largefile>=2.0.0"
 
-To stay on Python or roll back, use `python -m pip install largefile==1.1.0`, `uv tool install --force largefile==1.1.0` or `uvx --isolated --from largefile==1.1.0 largefile-mcp` with access to that version and its dependencies. Reconnect your client. Python cannot restore native `lf2.` backups. Use the saved 2.0 executable and the original backup directory to [restore by ID](docs/examples.md#restore-saved-bytes).
+# Or roll back to the 1.1.0 Python server
+uv tool install --force "largefile==1.1.0"
+```
+
+- Reconnect your MCP client after upgrading to refresh the eight tools.
+- Replace `search_content` and `search_directory` with `search`, remove fuzzy and replace-all edit options, and handle compact text replies with continuation tokens (8,000-byte default budget). See [migrating saved requests](docs/API.md#migrating-saved-requests).
+- Python 1.1.0 cannot restore native `lf2.` backups; keep a 2.0 executable if you need to [restore a 2.0 backup](docs/examples.md#restore-saved-bytes).
 
 ## Documentation
 
-- [Examples and sample replies](docs/examples.md)
-- [Tool reference and response fields](docs/API.md)
-- [Configuration](docs/configuration.md)
-- [Server design](docs/design.md)
-- [Black-box tests](smoke/README.md) - [Smokepod](https://github.com/peteretelej/smokepod) verifies MCP responses and file changes on disk
-- [Contributing](docs/CONTRIBUTING.md)
-- [Release history](CHANGELOG.md)
+- [API Reference](docs/API.md) - Tool parameters, response fields, and migration notes
+- [Examples](docs/examples.md) - Multi-step navigation, editing, log tailing, and recovery flows
+- [Configuration](docs/configuration.md) - Environment variables and reply size budgets
+- [Performance](docs/performance.md) - Paired 1.1.0 vs. 2.0.0 startup, search, tail, and memory benchmarks
+- [Design](docs/design.md) - Server architecture, safety invariants, and backup format
+- [Black-box Tests](smoke/README.md) - [Smokepod](https://github.com/peteretelej/smokepod) contract verification
+- [Contributing](docs/CONTRIBUTING.md) - Local build, test, and release process
+- [Changelog](CHANGELOG.md) - Release history
