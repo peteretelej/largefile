@@ -6,7 +6,9 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/peteretelej/largefile/ci.yml?branch=main&logo=github)](https://github.com/peteretelej/largefile/actions/workflows/ci.yml) [![PyPI version](https://img.shields.io/pypi/v/largefile.svg)](https://pypi.org/project/largefile/) [![crates.io](https://img.shields.io/crates/v/largefile.svg)](https://crates.io/crates/largefile) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Largefile is a local Model Context Protocol (MCP) server that gives AI coding assistants eight tools for reading, searching, and editing files too large to paste into a prompt. It runs as a native Rust executable with Tree-sitter code outlines, streaming search, and bounded replies so multi-gigabyte logs and repositories stay within context budgets. Cold start to the first verified read takes a median 9.7 ms (down from 1,011 ms in Python 1.1.0), peak scan memory stays under 2 MiB, and every edit saves a reversible backup before writing to disk ([benchmarks](docs/performance.md)).
+Largefile is a local Model Context Protocol (MCP) server that lets AI agents and coding harnesses work on large files and repositories without dumping them into context. That cuts token costs and avoids context bloat: agents inspect code outlines, read a single function or log tail, and search across directories with size-capped, paginated replies. They also preview and apply hash-checked edits with automatic backups and undo instead of rewriting whole files.
+
+The core is written in Rust as a standalone native binary. See the [Python-to-Rust benchmarks](docs/performance.md) for startup, memory, and reply-size improvements.
 
 ## Quick Start
 
@@ -72,20 +74,6 @@ Prebuilt standalone archives are also published on [GitHub Releases](https://git
 | [`find_files`](docs/API.md#find_files) | Match filenames by glob or optional fuzzy matching |
 
 Tree-sitter outlines cover Python, JavaScript/JSX, TypeScript/TSX, Rust, Go, Java, C#, PowerShell, Bash, C, C++, Ruby, PHP, and Kotlin, plus Markdown heading sections and line-based fallback for other files.
-
-## Upgrade from 1.1.0
-
-```bash
-# Upgrade an existing uv tool install
-uv tool upgrade largefile
-
-# Or roll back to the 1.1.0 Python server
-uv tool install --force "largefile==1.1.0"
-```
-
-- Reconnect your MCP client after upgrading to refresh the eight tools.
-- Replace `search_content` and `search_directory` with `search`, remove fuzzy and replace-all edit options, and handle compact text replies with continuation tokens (8,000-byte default budget). See [migrating saved requests](docs/API.md#migrating-saved-requests).
-- Python 1.1.0 cannot restore native `lf2.` backups; keep a 2.0 executable if you need to [restore a 2.0 backup](docs/examples.md#restore-saved-bytes).
 
 ## Documentation
 

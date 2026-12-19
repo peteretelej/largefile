@@ -123,4 +123,4 @@ Check `committed` even on errors. A reply can contain `committed=true` and `sync
 | JSON text and `next_offset` | Read [status and text](#reading-status) and resume with `continuation`, including for a split line |
 | `backup_created` path | Save the new `backup_id` for [restore](examples.md#restore-saved-bytes) |
 
-See [upgrade and rollback](../README.md#upgrade-from-110) for installation and backup compatibility.
+See [backup storage](configuration.md#backup-storage) for backup compatibility and [restore saved bytes](examples.md#restore-saved-bytes) for recovery.

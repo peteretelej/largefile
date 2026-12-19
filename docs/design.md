@@ -30,4 +30,4 @@ For a write the server reserves room for the outcome and undo ID, saves the orig
 
 Native backup names combine the canonical target path digest, a timestamp and the saved byte digest. Legacy backup lookup also recognizes the earlier path-based namespace and decimal timestamp IDs. Restoring reads the selected backup before retention can remove it and saves the displaced version for undo. A successful replacement can still have a sync or cleanup error. Check the actual hash before retrying.
 
-For migration and recovery see [upgrade from 1.1.0](../README.md#upgrade-from-110) and [restore saved bytes](examples.md#restore-saved-bytes).
+For migration and recovery see [migrating saved requests](API.md#migrating-saved-requests) and [restore saved bytes](examples.md#restore-saved-bytes).

@@ -13,7 +13,7 @@ Notable changes to the Largefile MCP Server are documented here. For versions
 
 ### Breaking changes
 
-[Reconnect and refresh the eight tools](README.md#upgrade-from-110). Replace `search_content` and `search_directory` with `search`, absolute `paths` and an explicit `literal` or `regex` mode. Read positioning uses case-sensitive literal text. Edits require one exact match per change. Remove fuzzy and replace-all options.
+Reconnect and refresh the eight tools. Replace `search_content` and `search_directory` with `search`, absolute `paths` and an explicit `literal` or `regex` mode. Read positioning uses case-sensitive literal text. Edits require one exact match per change. Remove fuzzy and replace-all options. See [migrating saved requests](docs/API.md#migrating-saved-requests).
 
 [Tool replies](docs/API.md#reading-status) now use compact text and continuations. The [default budget](docs/configuration.md#reply-size) is 8,000 serialized bytes. Keep a native executable for [recovery after rollback](docs/examples.md#restore-saved-bytes). Python cannot restore native backups.
 
