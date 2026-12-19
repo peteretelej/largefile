@@ -29,6 +29,8 @@ uv run mypy src/                # Types
 
 ### Testing Changes
 
+Run the [Smokepod black-box checks](../smoke/README.md) against an installed server to verify the public tool contract on disposable files.
+
 Run integration tests:
 ```bash
 uv run pytest tests/integration/ -v

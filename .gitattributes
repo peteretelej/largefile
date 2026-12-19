@@ -17,3 +17,7 @@ README.md linguist-documentation
 *.yaml linguist-language=YAML
 *.toml linguist-language=TOML
 *.json linguist-language=JSON
+
+/smoke/**/suite.json text eol=lf
+/smoke/**/*.bin binary
+/smoke/*.py text eol=lf

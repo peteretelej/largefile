@@ -169,4 +169,5 @@ LARGEFILE_SEARCH_TIMEOUT=5            # Regex search time budget (seconds)
 - [Configuration Guide](docs/configuration.md) - All environment variables
 - [Examples](docs/examples.md) - More workflow examples
 - [Design Document](docs/design.md) - Architecture details
+- [Black-box tests](smoke/README.md) - [Smokepod](https://github.com/peteretelej/smokepod) verifies MCP responses and file changes on disk
 - [Contributing](docs/CONTRIBUTING.md) - Development setup
