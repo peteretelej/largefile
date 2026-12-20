@@ -7,7 +7,7 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Command, ExitStatus, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 const SMOKEPOD_VERSION: &str = "1.4.0";
+const SMOKEPOD_CHECK_TIMEOUT: Duration = Duration::from_secs(150);
 const RPC_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_TIMEOUT: Duration = Duration::from_secs(45);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -257,12 +258,44 @@ fn matches_smokepod_version(version_output: &str) -> bool {
     )
 }
 
+#[derive(Debug)]
+enum WaitFailure {
+    Timeout,
+    Io(std::io::Error),
+}
+
+fn wait_with_deadline(child: &mut Child, deadline: Instant) -> Result<ExitStatus, WaitFailure> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(WaitFailure::Timeout);
+                }
+                thread::sleep(
+                    deadline
+                        .saturating_duration_since(now)
+                        .min(Duration::from_millis(10)),
+                );
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(WaitFailure::Io(e));
+            }
+        }
+    }
+}
+
 fn verify_smokepod_version(smokepod: &Path) -> Result<String, SmokeError> {
     let mut child = Command::new(smokepod)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| {
             SmokeError::Usage(format!(
@@ -271,36 +304,51 @@ fn verify_smokepod_version(smokepod: &Path) -> Result<String, SmokeError> {
             ))
         })?;
     let mut stdout = child.stdout.take().ok_or_else(|| {
+        let _ = child.kill();
+        let _ = child.wait();
         SmokeError::Execution("missing piped stdout for smokepod --version".into())
     })?;
+    let deadline = Instant::now() + RPC_TIMEOUT;
     let (tx, rx) = mpsc::sync_channel(1);
-    thread::spawn(move || {
+    let reader = thread::spawn(move || {
         let mut buf = Vec::new();
         let res = stdout.read_to_end(&mut buf).map(|_| buf);
         let _ = tx.send(res);
     });
-    let raw = match rx.recv_timeout(RPC_TIMEOUT) {
+    let raw = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(e)) => {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = reader.join();
             return Err(SmokeError::Usage(format!(
                 "failed reading Smokepod --version output ({e})"
             )));
         }
-        Err(_) => {
+        Err(RecvTimeoutError::Timeout) => {
             let _ = child.kill();
             let _ = child.wait();
             return Err(SmokeError::Usage(
                 "timed out waiting for `smokepod --version`".into(),
             ));
         }
+        Err(RecvTimeoutError::Disconnected) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SmokeError::Usage(
+                "failed reading Smokepod --version output (reader exited unexpectedly)".into(),
+            ));
+        }
     };
-    let status = child.wait().map_err(|e| {
-        SmokeError::Usage(format!(
+    let _ = reader.join();
+    let status = wait_with_deadline(&mut child, deadline).map_err(|err| match err {
+        WaitFailure::Timeout => {
+            SmokeError::Usage("timed out waiting for `smokepod --version`".into())
+        }
+        WaitFailure::Io(e) => SmokeError::Usage(format!(
             "cannot wait on Smokepod at {} ({e})",
             smokepod.display()
-        ))
+        )),
     })?;
     let text = String::from_utf8(raw)
         .map_err(|e| SmokeError::Usage(format!("non-UTF-8 Smokepod version output ({e})")))?;
@@ -391,7 +439,7 @@ fn run_check(target: &Path, smokepod: &Path, suite: &Path) -> Result<i32, SmokeE
         ));
     }
 
-    let status = Command::new(smokepod)
+    let mut child = Command::new(smokepod)
         .arg("check")
         .arg("--suite")
         .arg(suite)
@@ -400,12 +448,26 @@ fn run_check(target: &Path, smokepod: &Path, suite: &Path) -> Result<i32, SmokeE
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status()
+        .spawn()
         .map_err(|e| {
             SmokeError::Execution(format!(
                 "failed executing `{} check`: {e}",
                 smokepod.display()
             ))
+        })?;
+    let status =
+        wait_with_deadline(&mut child, Instant::now() + SMOKEPOD_CHECK_TIMEOUT).map_err(|err| {
+            match err {
+                WaitFailure::Timeout => SmokeError::Execution(format!(
+                    "timed out after {}s waiting for `{} check`",
+                    SMOKEPOD_CHECK_TIMEOUT.as_secs(),
+                    smokepod.display()
+                )),
+                WaitFailure::Io(e) => SmokeError::Execution(format!(
+                    "failed waiting on `{} check`: {e}",
+                    smokepod.display()
+                )),
+            }
         })?;
     let smokepod_rc = status.code().unwrap_or(3);
     if smokepod_rc != 0 && smokepod_rc != 1 {
@@ -448,8 +510,11 @@ impl Drop for McpSession {
     fn drop(&mut self) {
         self.stdin.take();
         if !self.reaped {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            if let Ok(None) = self.child.try_wait() {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+            self.reaped = true;
         }
     }
 }
@@ -641,7 +706,11 @@ impl McpSession {
     fn finish(mut self) -> Result<(), SmokeError> {
         // Closing stdin signals clean MCP stdio shutdown.
         self.stdin.take();
-        match self.rx.recv_timeout(SHUTDOWN_TIMEOUT) {
+        let shutdown_deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        match self
+            .rx
+            .recv_timeout(shutdown_deadline.saturating_duration_since(Instant::now()))
+        {
             Err(RecvTimeoutError::Disconnected) => {}
             Ok(Ok(bytes)) => {
                 return Err(SmokeError::Mismatch(format!(
@@ -661,11 +730,16 @@ impl McpSession {
                 ));
             }
         }
-        let status = self
-            .child
-            .wait()
-            .map_err(|e| SmokeError::Execution(format!("failed waiting on server exit: {e}")))?;
+        let wait_result = wait_with_deadline(&mut self.child, shutdown_deadline);
         self.reaped = true;
+        let status = wait_result.map_err(|err| match err {
+            WaitFailure::Timeout => SmokeError::Execution(
+                "timed out waiting for server exit after closing stdin".into(),
+            ),
+            WaitFailure::Io(e) => {
+                SmokeError::Execution(format!("failed waiting on server exit: {e}"))
+            }
+        })?;
         if !status.success() {
             return Err(SmokeError::Mismatch(format!(
                 "expected exit code 0 on stdin EOF, got {status}"
@@ -1882,6 +1956,55 @@ mod tests {
                 false
             )
             .is_err()
+        );
+    }
+
+    fn spawn_sleeping_child() -> Child {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30");
+            cmd
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut cmd = Command::new("ping");
+            cmd.args(["-n", "30", "127.0.0.1"]);
+            cmd
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleeping child")
+    }
+
+    #[test]
+    fn wait_with_deadline_handles_fast_exit_and_timeout() {
+        let mut fast = Command::new(env::current_exe().expect("current test binary"))
+            .arg("--help")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn fast child");
+        let status = wait_with_deadline(&mut fast, Instant::now() + Duration::from_secs(5))
+            .expect("fast child should exit before deadline");
+        assert!(status.success(), "expected exit 0, got {status}");
+
+        let mut slow = spawn_sleeping_child();
+        let started = Instant::now();
+        let err = wait_with_deadline(&mut slow, started + Duration::from_millis(50))
+            .expect_err("sleeping child should time out");
+        assert!(matches!(err, WaitFailure::Timeout), "got {err:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "wait_with_deadline took too long: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(slow.try_wait(), Ok(Some(_))),
+            "timed-out child should already be killed and reaped"
         );
     }
 }
