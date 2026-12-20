@@ -364,8 +364,8 @@ mod win_os {
         );
     }
 
-    fn apply_sddl_dacl(path: &Path, sddl_nul: &str, protect: bool) -> Result<(), u32> {
-        let sddl_wide: Vec<u16> = sddl_nul.encode_utf16().collect();
+    fn apply_sddl_dacl(path: &Path, sddl: &str, protect: bool) -> Result<(), String> {
+        let sddl_wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
         let mut sd: *mut c_void = std::ptr::null_mut();
         // SAFETY: `sddl_wide` is NUL-terminated UTF-16 and `sd` is writable.
         let ok = unsafe {
@@ -376,11 +376,12 @@ mod win_os {
                 std::ptr::null_mut(),
             )
         };
-        assert!(
-            ok != 0,
-            "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {}",
-            io::Error::last_os_error()
-        );
+        if ok == 0 {
+            return Err(format!(
+                "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {}",
+                io::Error::last_os_error()
+            ));
+        }
         let mut present = 0i32;
         let mut dacl: *mut c_void = std::ptr::null_mut();
         let mut defaulted = 0i32;
@@ -392,7 +393,7 @@ mod win_os {
             unsafe {
                 LocalFree(sd);
             }
-            panic!("GetSecurityDescriptorDacl failed");
+            return Err("GetSecurityDescriptorDacl failed or DACL absent".into());
         }
         let mut wide = wide_nul(path);
         let flag = if protect {
@@ -416,40 +417,126 @@ mod win_os {
         unsafe {
             LocalFree(sd);
         }
-        if rc == 0 { Ok(()) } else { Err(rc) }
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("SetNamedSecurityInfoW rc={rc}"))
+        }
     }
 
     pub struct SddlDaclGuard {
         path: PathBuf,
+        orig_sd: *mut c_void,
+        orig_dacl: *mut c_void,
+        orig_protected: bool,
     }
 
     impl SddlDaclGuard {
+        fn capture_and_apply(path: &Path, sddl: &str, label: &str) -> Self {
+            let wide = wide_nul(path);
+            let mut orig_dacl: *mut c_void = std::ptr::null_mut();
+            let mut orig_sd: *mut c_void = std::ptr::null_mut();
+            // SAFETY: `wide` is NUL-terminated UTF-16; `orig_dacl` and `orig_sd` are writable out-pointers.
+            let rc = unsafe {
+                GetNamedSecurityInfoW(
+                    wide.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut orig_dacl,
+                    std::ptr::null_mut(),
+                    &mut orig_sd,
+                )
+            };
+            assert_eq!(
+                rc,
+                0,
+                "GetNamedSecurityInfoW failed on {}: rc={rc}",
+                path.display()
+            );
+            let mut control = 0u16;
+            let mut revision = 0u32;
+            // SAFETY: `orig_sd` is a valid security descriptor allocated by `GetNamedSecurityInfoW`.
+            let ok = unsafe { GetSecurityDescriptorControl(orig_sd, &mut control, &mut revision) };
+            if ok == 0 {
+                let err = io::Error::last_os_error();
+                // SAFETY: `orig_sd` was allocated with `LocalAlloc`.
+                unsafe {
+                    LocalFree(orig_sd);
+                }
+                panic!(
+                    "GetSecurityDescriptorControl failed on {}: {err}",
+                    path.display()
+                );
+            }
+            if let Err(err) = apply_sddl_dacl(path, sddl, true) {
+                // SAFETY: `orig_sd` was allocated with `LocalAlloc`.
+                unsafe {
+                    LocalFree(orig_sd);
+                }
+                panic!("apply {label} DACL on {}: {err}", path.display());
+            }
+            Self {
+                path: path.to_path_buf(),
+                orig_sd,
+                orig_dacl,
+                orig_protected: (control & SE_DACL_PROTECTED) != 0,
+            }
+        }
+
         // Denies `0x0001` (`FILE_READ_DATA` on files / `FILE_LIST_DIRECTORY` on directories)
         // to `Everyone` while preserving owner attribute/DACL/delete rights.
         pub fn deny_read_or_list(path: &Path) -> Option<Self> {
-            apply_sddl_dacl(path, "D:P(D;;CC;;;WD)(A;;FA;;;OW)\0", true)
-                .unwrap_or_else(|rc| panic!("apply deny-read DACL on {}: rc={rc}", path.display()));
-            Some(Self {
-                path: path.to_path_buf(),
-            })
+            Some(Self::capture_and_apply(
+                path,
+                "D:P(D;;CC;;;WD)(A;;FA;;;OW)",
+                "deny-read",
+            ))
         }
 
         // Denies `0x0002` (`FILE_ADD_FILE` on directories) on this folder only (no OI/CI on the
         // deny ACE) while propagating inheritable owner access (`OICI`) to existing child files,
         // so opening `target` succeeds and temp-file creation inside `path` fails with `ERROR_ACCESS_DENIED`.
         pub fn deny_create_file_in_dir(path: &Path) -> Option<Self> {
-            apply_sddl_dacl(path, "D:P(D;;DC;;;WD)(A;OICI;FA;;;OW)\0", true).unwrap_or_else(|rc| {
-                panic!("apply deny-add-file DACL on {}: rc={rc}", path.display())
-            });
-            Some(Self {
-                path: path.to_path_buf(),
-            })
+            Some(Self::capture_and_apply(
+                path,
+                "D:P(D;;DC;;;WD)(A;OICI;FA;;;OW)",
+                "deny-add-file",
+            ))
         }
     }
 
     impl Drop for SddlDaclGuard {
         fn drop(&mut self) {
-            let _ = apply_sddl_dacl(&self.path, "D:(A;OICI;FA;;;OW)\0", false);
+            let mut wide = wide_nul(&self.path);
+            let flag = if self.orig_protected {
+                PROTECTED_DACL_SECURITY_INFORMATION
+            } else {
+                UNPROTECTED_DACL_SECURITY_INFORMATION
+            };
+            // SAFETY: `wide` is NUL-terminated UTF-16 and `orig_dacl` aliases `orig_sd` which stays live until `LocalFree`.
+            let rc = unsafe {
+                SetNamedSecurityInfoW(
+                    wide.as_mut_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | flag,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    self.orig_dacl,
+                    std::ptr::null_mut(),
+                )
+            };
+            // SAFETY: `orig_sd` was allocated with `LocalAlloc` by `GetNamedSecurityInfoW`.
+            unsafe {
+                LocalFree(self.orig_sd);
+            }
+            if rc != 0 && !std::thread::panicking() {
+                panic!(
+                    "restore original DACL on {} failed: rc={rc}",
+                    self.path.display()
+                );
+            }
         }
     }
 
@@ -575,6 +662,20 @@ use unix_os::{try_symlink_dir, try_symlink_file};
 #[cfg(windows)]
 use win_os::{try_symlink_dir, try_symlink_file};
 
+fn require_symlink_file(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    let res = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let res = std::os::windows::fs::symlink_file(target, link);
+    res.unwrap_or_else(|e| {
+        panic!(
+            "failed creating required file symlink {} -> {}: {e}",
+            link.display(),
+            target.display()
+        )
+    });
+}
+
 fn list_dir_files_sorted(dir: &Path) -> Vec<PathBuf> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()))
@@ -589,15 +690,21 @@ fn list_dir_files_sorted(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn test_virtual_file_with_unreported_bytes() {
     let proc_version = Path::new("/proc/version");
-    let Ok(meta) = fs::metadata(proc_version) else {
-        eprintln!("skipping /proc/version test: metadata unavailable");
-        return;
+    let meta = match fs::metadata(proc_version) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping /proc/version test: file not present");
+            return;
+        }
+        Err(err) => panic!("metadata /proc/version failed: {err}"),
     };
     if !meta.is_file() || meta.len() != 0 {
         eprintln!("skipping /proc/version test: expected regular file with st_size == 0");
         return;
     }
-    if !fs::read(proc_version).is_ok_and(|b| !b.is_empty()) {
+    let bytes =
+        fs::read(proc_version).unwrap_or_else(|err| panic!("reading /proc/version failed: {err}"));
+    if bytes.is_empty() {
         eprintln!("skipping /proc/version test: procfs read returned empty bytes");
         return;
     }
@@ -626,11 +733,17 @@ fn test_virtual_file_with_unreported_bytes() {
     session.close_and_wait();
 }
 
-// OS file lock (Windows `LockFile` + `share_mode(0)`) or POSIX `chmod(0)` read denial.
+// OS file lock (Windows `LockFile` + `share_mode(0)`) or POSIX `chmod(0)` read denial on a long path.
 #[test]
 fn test_locked_or_unreadable_file_read_content_denial() {
     let ws = TestWorkspace::new();
-    let path = ws.write_bytes("example.txt", b"hello\n");
+    let mut folder = ws.root().to_path_buf();
+    for _ in 0..6 {
+        folder.push("long path ".repeat(5) + "ok");
+    }
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("example.txt");
+    fs::write(&path, b"hello\n").unwrap();
     let mut session = McpSession::spawn(&ws);
 
     #[cfg(windows)]
@@ -748,11 +861,11 @@ fn test_edit_fidelity_and_undo_via_symlink_and_mode() {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
             fs::metadata(&path).unwrap().permissions().mode()
         };
+        #[cfg(windows)]
+        let expected_readonly = fs::metadata(&path).unwrap().permissions().readonly();
 
         let link = ws.path("alias");
-        if !try_symlink_file(&path, &link) {
-            return;
-        }
+        require_symlink_file(&path, &link);
         let link_str = link.to_str().unwrap();
 
         {
@@ -805,6 +918,12 @@ fn test_edit_fidelity_and_undo_via_symlink_and_mode() {
                         expected_mode
                     );
                 }
+                #[cfg(windows)]
+                assert_eq!(
+                    fs::metadata(&path).unwrap().permissions().readonly(),
+                    expected_readonly,
+                    "writable attribute changed after revert for {codec_name}"
+                );
                 let backup_file = ws.backups().join(reply.field("backup_id"));
                 assert_eq!(
                     list_dir_files_sorted(ws.backups()),
@@ -1001,10 +1120,11 @@ fn test_edit_legacy_and_hostile_ids() {
     fs::hard_link(&foreign, &hardlink_backup).expect("create hardlinked backup");
 
     let symlink_backup = ws.backups().join(format!("{prefix}1840000000"));
-    let has_symlinks = try_symlink_file(&foreign, &symlink_backup);
+    require_symlink_file(&foreign, &symlink_backup);
 
     let mut session = McpSession::spawn(&ws);
-    let mut hostile_ids = vec![
+    let hostile_ids = vec![
+        "1840000000".to_owned(),
         "1840000001".to_owned(),
         "../different".to_owned(),
         foreign.to_str().unwrap().to_owned(),
@@ -1012,9 +1132,6 @@ fn test_edit_legacy_and_hostile_ids() {
         "123.tmp".to_owned(),
         nano_name,
     ];
-    if has_symlinks {
-        hostile_ids.insert(0, "1840000000".to_owned());
-    }
 
     for hostile in hostile_ids {
         session.call_tool_err(
@@ -1051,18 +1168,16 @@ fn test_edit_legacy_and_hostile_ids() {
     );
     assert_eq!(fs::read(&path).unwrap(), b"first");
 
-    if has_symlinks {
-        fs::remove_file(&undo_path).unwrap();
-        assert!(try_symlink_file(&foreign, &undo_path));
-        session.call_tool_err(
-            "revert_edit",
-            json!({
-                "absolute_file_path": path_str,
-                "backup_id": undo_id,
-            }),
-        );
-        assert_eq!(fs::read(&path).unwrap(), b"first");
-    }
+    fs::remove_file(&undo_path).unwrap();
+    require_symlink_file(&foreign, &undo_path);
+    session.call_tool_err(
+        "revert_edit",
+        json!({
+            "absolute_file_path": path_str,
+            "backup_id": undo_id,
+        }),
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"first");
 
     session.close_and_wait();
 }
@@ -1073,9 +1188,7 @@ fn test_edit_concurrent_preconditions() {
     let ws = TestWorkspace::new();
     let path = ws.write_bytes("file", b"before");
     let alias = ws.path("link");
-    if !try_symlink_file(&path, &alias) {
-        return;
-    }
+    require_symlink_file(&path, &alias);
     let digest = sha256_hex(b"before");
 
     let mut session = McpSession::spawn_with_env(&ws, &[("LARGEFILE_MAX_BACKUPS", "1")]);
@@ -1622,11 +1735,19 @@ fn test_linux_posix_acl_preservation() {
     let private = ws.write_bytes("acl_default/private.txt", b"private original\n");
     linux_xattr::clear(&private, c"system.posix_acl_access");
     fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     linux_xattr::assert_no_access_acl(&private);
 
     let private_group = ws.write_bytes("acl_default/private_group.txt", b"group original\n");
     linux_xattr::clear(&private_group, c"system.posix_acl_access");
     fs::set_permissions(&private_group, fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(
+        fs::metadata(&private_group).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
     linux_xattr::assert_no_access_acl(&private_group);
 
     fs::create_dir_all(ws.backups()).unwrap();
