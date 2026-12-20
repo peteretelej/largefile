@@ -1,0 +1,13 @@
+[package]
+name = "largefile-smoke"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+publish = false
+description = "Black-box Smokepod companion driver and MCP stdio directory verifier for Largefile"
+
+[dependencies]
+serde_json = "=1.0.157"
+sha2 = { version = "=0.11.3", default-features = false }
+tempfile = "=3.27.0"

@@ -4,7 +4,8 @@ tests/test_data/** linguist-generated=true
 tests/test_data/** -diff
 
 # Ensure our actual source code is detected
-src/**/*.py linguist-language=Python
+src/**/*.rs linguist-language=Rust
+tests/**/*.rs linguist-language=Rust
 tests/**/*.py linguist-language=Python
 
 # Documentation
@@ -20,7 +21,7 @@ README.md linguist-documentation
 
 /smoke/**/suite.json text eol=lf
 /smoke/**/*.bin binary
-/smoke/*.py text eol=lf
+/smoke/**/*.rs text eol=lf
 
 scripts/pre-push text eol=lf
 scripts/native-build text eol=lf

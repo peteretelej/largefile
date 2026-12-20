@@ -14,6 +14,5 @@ mkdir -p target/package
 cp cargo-source/*.crate target/package/
 cargo build --locked --release
 UV_NO_INDEX=1 UV_FIND_LINKS=target/builder UV_CACHE_DIR=target/build-cache uv build --wheel
-baseline=target/largefile-1.1.0-py3-none-any.whl
-uv run python scripts/package_smoke.py --local --baseline-wheel "$baseline" --receipt target/smoke.json
+python scripts/package_smoke.py --local --receipt target/smoke.json
 python -m scripts.release_inventory collect

@@ -4,7 +4,7 @@ Run `largefile-mcp` over standard input and output. Send `initialize`, check `re
 
 Pass a `name` and `arguments` to `tools/call`. Use absolute paths on the server host. Lines, columns and root numbers start at one. Line ranges include both endpoints. Omit unused options. Unknown fields and explicit null arguments fail validation.
 
-See the [worked examples](examples.md) for calls to all eight tools and [migrating saved requests](#migrating-saved-requests) for changes since 1.1.0.
+See the [worked examples](examples.md) for calls to the eight primary tools (plus the temporary deprecated `search_content` alias) and [migrating saved requests](#migrating-saved-requests) for changes since 1.1.0.
 
 ## Reading status
 

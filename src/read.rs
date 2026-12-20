@@ -665,4 +665,94 @@ mod tests {
         assert_eq!(page.scan.until, BLOCK as u64);
         assert_eq!(page.text.len(), 8001);
     }
+
+    #[test]
+    fn late_cp1252_retry_and_over_limit_head_tail_windows() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut raw = b"first\r\nsecond\n".to_vec();
+        while raw.len() <= BLOCK + 128 {
+            raw.extend_from_slice(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n");
+        }
+        raw.extend_from_slice(b"caf\xe9\r\nfinal \x80\n");
+        fs::write(file.path(), &raw).unwrap();
+
+        let expected_hash: String = Sha256::digest(&raw)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let total_lines = raw.iter().filter(|&&b| b == b'\n').count();
+
+        let mut tail_q = query(file.path(), Mode::Tail);
+        tail_q.limit = 2;
+        let tail_page = run(tail_q, &work(), 8000).unwrap();
+        let tail_header = tail_page.header(tail_page.text.len());
+        assert_eq!(tail_page.text, "café\nfinal €\n");
+        assert!(
+            tail_header.contains("encoding=windows-1252 encoding_warning=inferred-read-only"),
+            "{tail_header}"
+        );
+        assert!(
+            tail_header.contains(&format!(
+                "total_lines={total_lines} content_hash={expected_hash}"
+            )),
+            "{tail_header}"
+        );
+        assert!(
+            tail_header.contains(&format!(
+                "start_line={} end_line={total_lines} lines_returned=2",
+                total_lines - 1
+            )),
+            "{tail_header}"
+        );
+
+        let mut head_q = query(file.path(), Mode::Head);
+        head_q.limit = 2;
+        let head_page = run(head_q, &work(), 8000).unwrap();
+        let head_header = head_page.header(head_page.text.len());
+        assert_eq!(head_page.text, "first\nsecond\n");
+        assert!(
+            head_header.contains("encoding=windows-1252 encoding_warning=inferred-read-only"),
+            "{head_header}"
+        );
+        assert!(
+            head_header.contains(&format!(
+                "total_lines={total_lines} content_hash={expected_hash}"
+            )),
+            "{head_header}"
+        );
+        assert!(
+            head_header.contains("start_line=1 end_line=2 lines_returned=2"),
+            "{head_header}"
+        );
+
+        for (raw_short, expected_text) in [
+            ("one\r\ntwo\nthree", "one\ntwo\nthree"),
+            ("one\ntwo\nthree\n", "one\ntwo\nthree\n"),
+        ] {
+            fs::write(file.path(), raw_short).unwrap();
+            for fast in [false, true] {
+                for mode in [Mode::Head, Mode::Tail] {
+                    let mut q = query(file.path(), mode);
+                    q.limit = 100;
+                    q.fast = fast;
+                    let page = run(q, &work(), 8000).unwrap();
+                    let header = page.header(page.text.len());
+                    assert_eq!(page.text, expected_text);
+                    if fast {
+                        assert!(header.contains("scope=window"), "{header}");
+                    } else {
+                        assert!(
+                            header.contains("total_lines=3")
+                                && header.contains("start_line=1 end_line=3 lines_returned=3"),
+                            "{header}"
+                        );
+                    }
+                    assert!(
+                        header.contains("slice=complete delivery=complete"),
+                        "{header}"
+                    );
+                }
+            }
+        }
+    }
 }

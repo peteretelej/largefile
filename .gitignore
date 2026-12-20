@@ -9,13 +9,8 @@ wheels/
 # Virtual environments
 .venv
 
-# Coverage files
-.coverage
-.coverage.*
-coverage.xml
-htmlcov/
-
 # Largefile data directories
 .largefile/
 
 /target/
+/smoke/target/

@@ -651,3 +651,376 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
     }
     Err(file::INVALID.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    fn symbol(first: u64, last: u64) -> Symbol {
+        Symbol {
+            first,
+            last,
+            kind: "function",
+            label: "f()".into(),
+            parent: None,
+        }
+    }
+
+    fn text_page(out: Output) -> read::Page {
+        match out {
+            Output::Text(page) => *page,
+            Output::Binary(status) => panic!("unexpected binary output: {status}"),
+        }
+    }
+
+    #[test]
+    fn changes_parse_and_mark_interval_classification_matrix() {
+        for invalid in [
+            json!([[0, 1, "added"]]),
+            json!([[5, 4, "modified"]]),
+            json!([[1, 2, "deleted"]]),
+        ] {
+            let ranges: Vec<Range> = serde_json::from_value(invalid).unwrap();
+            assert!(Changes::parse(&ranges).is_err());
+        }
+
+        let cases = [
+            (
+                "full added overlapped by modified",
+                json!([[1, 10, "added"], [5, 15, "modified"]]),
+                (1, 10),
+                Some("modified"),
+            ),
+            (
+                "full added overlapped by removed",
+                json!([[1, 10, "added"], [5, 15, "removed"]]),
+                (1, 10),
+                Some("modified"),
+            ),
+            (
+                "strictly enclosing added",
+                json!([[1, 20, "added"]]),
+                (5, 10),
+                Some("added"),
+            ),
+            (
+                "partial trailing added only",
+                json!([[5, 10, "added"]]),
+                (1, 10),
+                Some("modified"),
+            ),
+            (
+                "partial leading added only",
+                json!([[1, 5, "added"]]),
+                (1, 10),
+                Some("modified"),
+            ),
+            (
+                "mixed added and modified",
+                json!([[1, 5, "added"], [6, 10, "modified"]]),
+                (1, 10),
+                Some("modified"),
+            ),
+            (
+                "single-line symbol overlapping added",
+                json!([[5, 10, "added"]]),
+                (5, 5),
+                Some("added"),
+            ),
+            (
+                "single-line symbol immediately before range",
+                json!([[5, 10, "added"]]),
+                (4, 4),
+                None,
+            ),
+            (
+                "single-line symbol immediately after range",
+                json!([[5, 10, "added"]]),
+                (11, 11),
+                None,
+            ),
+            (
+                "disjoint modified ranges",
+                json!([[1, 3, "modified"], [7, 10, "modified"]]),
+                (1, 10),
+                Some("modified"),
+            ),
+            (
+                "disjoint removed ranges",
+                json!([[1, 5, "removed"], [8, 12, "removed"]]),
+                (1, 12),
+                Some("removed"),
+            ),
+            (
+                "added with untouched gap downgrades to modified",
+                json!([[1, 3, "added"], [7, 10, "added"]]),
+                (1, 10),
+                Some("modified"),
+            ),
+            (
+                "unsorted adjacent added ranges merge to cover symbol",
+                json!([[6, 10, "added"], [1, 5, "added"]]),
+                (1, 10),
+                Some("added"),
+            ),
+        ];
+        for (name, raw_ranges, (first, last), expected) in cases {
+            let ranges: Vec<Range> = serde_json::from_value(raw_ranges).unwrap();
+            let changes = Changes::parse(&ranges).unwrap();
+            assert_eq!(changes.mark(&symbol(first, last)), expected, "{name}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let py = dir.path().join("outline.py");
+        fs::write(
+            &py,
+            "def alpha():\n    return 1\n\ndef beta():\n    return 2\n",
+        )
+        .unwrap();
+        let config = Config::from_env();
+        let work = Work::for_test(&|| false);
+        let overview: Overview = serde_json::from_value(json!({
+            "absolute_file_path": py,
+            "changed_lines": [[50, 60, "removed"], [100, 200, "modified"]]
+        }))
+        .unwrap();
+        let page = text_page(run(&Query::Overview(overview), &work, &config).unwrap());
+        let header = page.header(page.text.len());
+        assert!(header.contains("symbols=2 changed_symbols=0"), "{header}");
+        assert_eq!(
+            page.text,
+            "1-2 function - def alpha()\n4-5 function - def beta()\n"
+        );
+    }
+
+    #[test]
+    fn long_line_threshold_hints_table_and_context_window_backfill() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::from_env();
+        config.max_line_length = 100;
+        let work = Work::for_test(&|| false);
+
+        let exact_100 = format!("{}{}\r\nok\r\n", "é".repeat(50), "🙂".repeat(50));
+        let path = dir.path().join("notes.txt");
+        fs::write(&path, exact_100).unwrap();
+        let q_exact: Overview =
+            serde_json::from_value(json!({ "absolute_file_path": path })).unwrap();
+        let page_exact = text_page(run(&Query::Overview(q_exact), &work, &config).unwrap());
+        let h_exact = page_exact.header(page_exact.text.len());
+        assert!(
+            h_exact.contains("has_long_lines=false long_lines=0 max_length=100 threshold=100"),
+            "{h_exact}"
+        );
+
+        for over_101 in [
+            format!("{}{}\r\nok\r\n", "é".repeat(50), "🙂".repeat(51)),
+            format!("ok\r\n{}{}", "é".repeat(50), "🙂".repeat(51)),
+        ] {
+            fs::write(&path, over_101).unwrap();
+            let q_over: Overview =
+                serde_json::from_value(json!({ "absolute_file_path": path })).unwrap();
+            let page_over = text_page(run(&Query::Overview(q_over), &work, &config).unwrap());
+            let h_over = page_over.header(page_over.text.len());
+            assert!(
+                h_over.contains("has_long_lines=true long_lines=1 max_length=101 threshold=100"),
+                "{h_over}"
+            );
+        }
+
+        assert_eq!(hints("py"), &["def ", "class ", "import ", "from "]);
+        assert_eq!(
+            hints("js"),
+            &["function ", "class ", "const ", "import ", "export "]
+        );
+        assert_eq!(hints("tsx"), hints("js"));
+        assert_eq!(hints("rs"), &["fn ", "struct ", "impl ", "use "]);
+        assert_eq!(hints("go"), &["func ", "type ", "import ", "package "]);
+        assert!(hints("java").contains(&"@interface "));
+        assert_eq!(hints("md"), &["# ", "## ", "### "]);
+        assert_eq!(hints("markdown"), hints("md"));
+        assert_eq!(hints("txt"), &["TODO", "FIXME", "NOTE", "HACK"]);
+
+        fs::write(&path, "l1\nl2\nl3\nl4\nl5\n").unwrap();
+        for (line, ctx, expected_span, expected_text) in [
+            (3u64, 2u64, "span=2-3", "l2\nl3\n"),
+            (3, 10, "span=1-5", "l1\nl2\nl3\nl4\nl5\n"),
+            (5, 4, "span=2-5", "l2\nl3\nl4\nl5\n"),
+        ] {
+            let enc: Enclosing = serde_json::from_value(json!({
+                "absolute_file_path": path,
+                "line": line,
+                "context_lines": ctx
+            }))
+            .unwrap();
+            let page = text_page(run(&Query::Enclosing(enc), &work, &config).unwrap());
+            let header = page.header(page.text.len());
+            assert!(
+                header.contains("mode=context_window fallback=unsupported_language"),
+                "{header}"
+            );
+            assert!(header.contains(expected_span), "{header}");
+            assert_eq!(page.text, expected_text);
+        }
+    }
+
+    #[test]
+    fn markdown_fences_headings_form_feed_and_fallback_limits() {
+        let work = Work::for_test(&|| false);
+        let md_names = |src: &str| -> Vec<(String, &'static str, u64, u64)> {
+            let count = src.lines().count() as u64;
+            markdown(src, count, &work)
+                .unwrap()
+                .into_iter()
+                .map(|s| (s.label, s.kind, s.first, s.last))
+                .collect()
+        };
+
+        // Line-leading inline triple-backtick code span must not open a fence.
+        assert_eq!(
+            md_names("# First\n```inline``` code span on a line\n## Second\nbody\n"),
+            vec![("First".into(), "h1", 1, 4), ("Second".into(), "h2", 3, 4)]
+        );
+
+        // 0-3 leading spaces recognized; 4+ spaces is indented code.
+        assert_eq!(
+            md_names("# Zero\n # One\n  ## Two\n   ### Three\n    ## Four\n"),
+            vec![
+                ("Zero".into(), "h1", 1, 1),
+                ("One".into(), "h1", 2, 5),
+                ("Two".into(), "h2", 3, 5),
+                ("Three".into(), "h3", 4, 5),
+            ]
+        );
+
+        // Closing fence with info string, 4-space fences, unclosed fence, mismatched fence.
+        assert_eq!(
+            md_names("# Top\n\n```\n```python\n# Inside\n```\n\n# After\n"),
+            vec![("Top".into(), "h1", 1, 7), ("After".into(), "h1", 8, 8)]
+        );
+        assert_eq!(
+            md_names("# A\n\n    ```\n# B\n```\n# C\n"),
+            vec![("A".into(), "h1", 1, 3), ("B".into(), "h1", 4, 6)]
+        );
+        assert_eq!(
+            md_names("# A\n\n```\n# B\n    ```\n# C\n"),
+            vec![("A".into(), "h1", 1, 6)]
+        );
+        assert_eq!(
+            md_names("# A\n\n```\n# B\n# C\n"),
+            vec![("A".into(), "h1", 1, 5)]
+        );
+        assert_eq!(
+            md_names("~~~\n```\n# B\n~~~\n# A\n"),
+            vec![("A".into(), "h1", 5, 5)]
+        );
+        assert_eq!(
+            md_names("# Title\nline\x0cwith ff\n## Next\nbody\n"),
+            vec![("Title".into(), "h1", 1, 4), ("Next".into(), "h2", 3, 4)]
+        );
+
+        // Bare ATX heading `#\n` ends previous section; `#hashtag` and 7-hash `#######` do not.
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::from_env();
+        let bare_md = dir.path().join("bare.md");
+        fs::write(&bare_md, "# A\nbody\n#\nother\n#hashtag\n####### seven\n").unwrap();
+        let bare_ov: Overview =
+            serde_json::from_value(json!({ "absolute_file_path": bare_md })).unwrap();
+        let bare_page = text_page(run(&Query::Overview(bare_ov), &work, &config).unwrap());
+        assert_eq!(bare_page.text, "1-2 h1 - A\n3-6 h1 - h1\n");
+        let bare_enc: Enclosing = serde_json::from_value(json!({
+            "absolute_file_path": bare_md,
+            "line": 4
+        }))
+        .unwrap();
+        let bare_enc_page = text_page(run(&Query::Enclosing(bare_enc), &work, &config).unwrap());
+        let bare_enc_hdr = bare_enc_page.header(bare_enc_page.text.len());
+        assert!(
+            bare_enc_hdr.contains("mode=enclosing enclosing_symbol=\"#\" span=3-6"),
+            "{bare_enc_hdr}"
+        );
+
+        // Form feed `\x0c` in code does not shift overview, read_enclosing, or semantic spans.
+        let ff_py = dir.path().join("ff.py");
+        fs::write(&ff_py, "s = \"a\x0cb\"\ndef target():\n    return 42\n").unwrap();
+        let ff_enc: Enclosing = serde_json::from_value(json!({
+            "absolute_file_path": ff_py,
+            "line": 3
+        }))
+        .unwrap();
+        let ff_enc_page = text_page(run(&Query::Enclosing(ff_enc), &work, &config).unwrap());
+        assert!(
+            ff_enc_page
+                .header(ff_enc_page.text.len())
+                .contains("enclosing_symbol=\"def target()\" span=2-3")
+        );
+        assert_eq!(ff_enc_page.text, "def target():\n    return 42\n");
+
+        let ff_sem: read::Query = serde_json::from_value(json!({
+            "absolute_file_path": ff_py,
+            "mode": "semantic",
+            "offset": 3
+        }))
+        .unwrap();
+        let ff_sem_page = text_page(run(&Query::Semantic(ff_sem), &work, &config).unwrap());
+        assert!(
+            ff_sem_page
+                .header(ff_sem_page.text.len())
+                .contains("mode=semantic enclosing_symbol=\"def target()\" span=2-3")
+        );
+        assert_eq!(ff_sem_page.text, "def target():\n    return 42\n");
+
+        // Document::fallback 50-line non-Java cap vs 200-line Java cap + modifier & @interface matching.
+        let mut disabled = Config::from_env();
+        disabled.enable_tree_sitter = false;
+        let many_py = dir.path().join("many.py");
+        let py_100: String = (0..100).map(|i| format!("def func{i}():\n")).collect();
+        fs::write(&many_py, py_100).unwrap();
+        let py_ov: Overview =
+            serde_json::from_value(json!({ "absolute_file_path": many_py })).unwrap();
+        let py_fb = text_page(run(&Query::Overview(py_ov), &work, &disabled).unwrap());
+        let py_hdr = py_fb.header(py_fb.text.len());
+        assert!(
+            py_hdr.contains("fallback=disabled text_fallback=true fallback_line_limit=50")
+                && py_hdr.contains("symbols=50"),
+            "{py_hdr}"
+        );
+        assert!(py_fb.text.contains("50-50 text - def func49():\n"));
+        assert!(!py_fb.text.contains("func50"));
+
+        let java_path = dir.path().join("Service.java");
+        let mut java_lines = vec![
+            "import java.util.List;".to_owned(),
+            "public class Service {".to_owned(),
+            "    private interface Handler {}".to_owned(),
+            "    protected enum Status { OK, FAIL }".to_owned(),
+            "@interface Transactional {}".to_owned(),
+            "public @interface Audited {}".to_owned(),
+        ];
+        while java_lines.len() < 210 {
+            java_lines.push(format!("class Extra{} {{}}", java_lines.len() + 1));
+        }
+        fs::write(&java_path, java_lines.join("\n")).unwrap();
+        let java_ov: Overview =
+            serde_json::from_value(json!({ "absolute_file_path": java_path })).unwrap();
+        let java_fb = text_page(run(&Query::Overview(java_ov), &work, &disabled).unwrap());
+        let java_hdr = java_fb.header(java_fb.text.len());
+        assert!(
+            java_hdr.contains("fallback_line_limit=200") && java_hdr.contains("symbols=200"),
+            "{java_hdr}"
+        );
+        for expected in [
+            "1-1 text - import java.util.List;",
+            "2-2 text - public class Service {",
+            "3-3 text - private interface Handler {}",
+            "4-4 text - protected enum Status { OK, FAIL }",
+            "5-5 text - @interface Transactional {}",
+            "6-6 text - public @interface Audited {}",
+            "200-200 text - class Extra200 {}",
+        ] {
+            assert!(java_fb.text.contains(expected), "missing {expected}");
+        }
+        assert!(!java_fb.text.contains("Extra201"));
+    }
+}

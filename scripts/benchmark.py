@@ -1,4 +1,4 @@
-"""Compare installed 1.1.0 and native 2.0.0 largefile-mcp executables over stdio.
+"""Compare largefile-mcp executables over stdio (2.x vs 2.x, or 1.1.0 vs 2.x).
 
 Each pair starts both servers once, alternating order. Launch time includes
 discovery and a checked read. Other timings run from request write to response
@@ -159,11 +159,12 @@ async def connect(client: Client) -> dict:
         "list_directory",
         "find_files",
     }
-    expected |= (
-        {"search_content", "search_directory"}
-        if client.legacy
-        else {"search", "search_content"}
-    )
+    if client.legacy:
+        expected |= {"search_content", "search_directory"}
+    elif server["version"] == "2.0.0":
+        expected |= {"search"}
+    else:
+        expected |= {"search", "search_content"}
     assert {tool["name"] for tool in tools} == expected and len(tools) == len(expected)
     return server
 
@@ -448,20 +449,15 @@ def summary(trials: list[dict]) -> dict:
     return result
 
 
-async def benchmark(
-    baseline: Path, native: Path, pairs: int, work: Path, stress: bool
-) -> dict:
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("LARGEFILE_", "PYTHON"))
-    }
-    env.update(
-        PYTHONIOENCODING="utf-8", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1"
-    )
+def detect_baseline(
+    baseline: Path,
+    env: dict[str, str],
+    work: Path,
+    legacy_v1_baseline: bool = False,
+) -> tuple[bool, tuple[str, dict[str, str]] | None]:
     python = baseline.with_name("python.exe" if os.name == "nt" else "python")
-    metadata = json.loads(
-        subprocess.check_output(
+    if python.is_file():
+        raw = subprocess.check_output(
             [
                 python,
                 "-I",
@@ -473,29 +469,71 @@ async def benchmark(
             cwd=work,
             timeout=30,
         )
+        python_version, packages = json.loads(raw)
+        installed = packages.get("largefile")
+        if installed == "1.1.0":
+            return True, (python_version, packages)
+        if legacy_v1_baseline:
+            raise ValueError(
+                f"Expected largefile 1.1.0 in {python}, found {installed!r}"
+            )
+        return False, None
+    if legacy_v1_baseline:
+        return True, None
+    return False, None
+
+
+async def benchmark(
+    baseline: Path,
+    native: Path,
+    pairs: int,
+    work: Path,
+    stress: bool,
+    legacy_v1_baseline: bool = False,
+) -> dict:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("LARGEFILE_", "PYTHON"))
+    }
+    env.update(
+        PYTHONIOENCODING="utf-8", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1"
     )
-    assert metadata[1]["largefile"] == "1.1.0", metadata
+    legacy_baseline, metadata = detect_baseline(baseline, env, work, legacy_v1_baseline)
     if stress:
         env["LARGEFILE_SEARCH_TIMEOUT"] = "30"
     hashes = stress_fixture(work) if stress else fixtures(work)
-    servers = {"python": baseline, "native": native}
+    baseline_name = "python" if legacy_baseline else "baseline"
+    servers = {baseline_name: baseline, "native": native}
     trials = []
     for pair in range(1, pairs + 1):
         for name in servers if pair % 2 else reversed(servers):
             print(f"Pair {pair}/{pairs} {name}", flush=True)
             env["LARGEFILE_BACKUP_DIR"] = str(work / f"backup-{pair}-{name}")
             measurement = await trial(
-                servers[name], name == "python", work, hashes, env
+                servers[name],
+                legacy_baseline and name == baseline_name,
+                work,
+                hashes,
+                env,
             )
             trials.append({"pair": pair, "implementation": name, **measurement})
+    versions = {
+        name: next(
+            row["server"]["version"] for row in trials if row["implementation"] == name
+        )
+        for name in servers
+    }
     return {
         "platform": platform.platform(),
         "stress": stress,
         "cpu": platform.processor(),
         "logical_cpus": os.cpu_count(),
         "client_python": platform.python_version(),
-        "baseline_python": metadata[0],
-        "baseline_packages": metadata[1],
+        "baseline_legacy": legacy_baseline,
+        "baseline_python": metadata[0] if metadata else None,
+        "baseline_packages": metadata[1] if metadata else None,
+        "server_version": versions,
         "completed": datetime.now(UTC).isoformat(),
         "executable_sha256": {name: digest(path) for name, path in servers.items()},
         "fixture_sha256": hashes,
@@ -512,12 +550,19 @@ if __name__ == "__main__":
         raise SystemExit("Run without -O to enable result checks")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "baseline", type=Path, help="1.1.0 launcher in a virtual environment"
+        "baseline",
+        type=Path,
+        help="Baseline 2.x executable (or 1.1.0 venv launcher)",
     )
-    parser.add_argument("native", type=Path, help="2.0.0 release executable")
+    parser.add_argument("native", type=Path, help="Candidate 2.x release executable")
     parser.add_argument("--pairs", type=int, default=24)
     parser.add_argument(
         "--stress", action="store_true", help="Run only the 1 GiB tail comparison"
+    )
+    parser.add_argument(
+        "--legacy-v1-baseline",
+        action="store_true",
+        help="Treat baseline as a legacy 1.1.0 JSON server",
     )
     parser.add_argument(
         "--output", type=Path, required=True, help="New JSON results file"
@@ -533,6 +578,7 @@ if __name__ == "__main__":
                 args.pairs,
                 Path(tmp),
                 args.stress,
+                args.legacy_v1_baseline,
             )
         )
     with args.output.open("x", encoding="utf-8") as output:

@@ -111,4 +111,93 @@ mod tests {
             Duration::from_secs(1)
         );
     }
+
+    #[test]
+    fn fuzzy_threshold_clamps_bounds_and_secondary_caps() {
+        let fuzzy = |raw: &str| {
+            Config::resolve(|name| (name == "LARGEFILE_FUZZY_THRESHOLD").then(|| raw.to_owned()))
+                .fuzzy_threshold
+        };
+        for invalid in ["", "bad", "nan", "NaN", "inf", "-inf", "infinity"] {
+            assert_eq!(fuzzy(invalid), 0.8, "{invalid}");
+        }
+        assert_eq!(fuzzy("-1"), 0.0);
+        assert_eq!(fuzzy("-0.01"), 0.0);
+        assert_eq!(fuzzy("2.5"), 1.0);
+        assert_eq!(fuzzy("1.01"), 1.0);
+        assert_eq!(fuzzy(" 0.65 "), 0.65);
+
+        let defaults = Config::resolve(|_| None);
+        assert_eq!(defaults.fuzzy_threshold, 0.8);
+        assert_eq!(defaults.max_results, 100);
+        assert_eq!(defaults.max_entries, 200);
+        assert_eq!(defaults.snippet_chars, 500);
+        assert!(defaults.enable_tree_sitter);
+
+        let capped = Config::resolve(|name| match name {
+            "LARGEFILE_MAX_OUTPUT_BYTES" => Some("120".into()),
+            "LARGEFILE_TRUNCATE_LENGTH" => Some("500".into()),
+            "LARGEFILE_MAX_DIR_SEARCH_RESULTS" => Some("999".into()),
+            "LARGEFILE_MAX_DIR_ENTRIES" => Some("5000".into()),
+            "LARGEFILE_ENABLE_TREE_SITTER" => Some("false".into()),
+            _ => None,
+        });
+        assert_eq!(capped.max_results, 500);
+        assert_eq!(capped.max_entries, 1000);
+        assert_eq!(capped.snippet_chars, 120);
+        assert!(!capped.enable_tree_sitter);
+
+        let minimums = Config::resolve(|name| match name {
+            "LARGEFILE_MAX_DIR_SEARCH_RESULTS" | "LARGEFILE_MAX_DIR_ENTRIES" => Some("-5".into()),
+            "LARGEFILE_ENABLE_TREE_SITTER" => Some("TRUE".into()),
+            _ => None,
+        });
+        assert_eq!(minimums.max_results, 1);
+        assert_eq!(minimums.max_entries, 1);
+        assert!(minimums.enable_tree_sitter);
+    }
+
+    #[test]
+    fn gitignore_flag_ignored_dirs_and_search_timeout_bounds() {
+        let defaults = Config::resolve(|_| None);
+        assert!(defaults.respect_gitignore);
+        assert_eq!(
+            defaults.ignored_dirs,
+            vec!["__pycache__", "node_modules", ".git"]
+        );
+        assert_eq!(defaults.search_timeout, Duration::from_secs(5));
+
+        for value in ["true", "True", "TRUE"] {
+            let cfg =
+                Config::resolve(|k| (k == "LARGEFILE_RESPECT_GITIGNORE").then(|| value.to_owned()));
+            assert!(cfg.respect_gitignore, "{value}");
+        }
+        for value in ["false", "False", "0", "", "no"] {
+            let cfg =
+                Config::resolve(|k| (k == "LARGEFILE_RESPECT_GITIGNORE").then(|| value.to_owned()));
+            assert!(!cfg.respect_gitignore, "{value}");
+        }
+
+        for empty in ["", " , "] {
+            let cfg = Config::resolve(|k| {
+                (k == "LARGEFILE_IGNORED_DIR_PATTERNS").then(|| empty.to_owned())
+            });
+            assert!(cfg.ignored_dirs.is_empty(), "{empty:?}");
+        }
+        let custom = Config::resolve(|k| match k {
+            "LARGEFILE_IGNORED_DIR_PATTERNS" => Some(" dist , target , ".into()),
+            "LARGEFILE_SEARCH_TIMEOUT" => Some("9".into()),
+            _ => None,
+        });
+        assert_eq!(custom.ignored_dirs, vec!["dist", "target"]);
+        assert_eq!(custom.search_timeout, Duration::from_secs(9));
+
+        for clamped in ["0", "-3"] {
+            let cfg =
+                Config::resolve(|k| (k == "LARGEFILE_SEARCH_TIMEOUT").then(|| clamped.to_owned()));
+            assert_eq!(cfg.search_timeout, Duration::from_secs(1), "{clamped}");
+        }
+        let fallback = Config::resolve(|k| (k == "LARGEFILE_SEARCH_TIMEOUT").then(|| "bad".into()));
+        assert_eq!(fallback.search_timeout, Duration::from_secs(5));
+    }
 }

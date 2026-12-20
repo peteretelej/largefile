@@ -691,4 +691,67 @@ mod tests {
         assert!(!initial.matches(&after).unwrap());
         assert_eq!(backups.read_dir().unwrap().count(), 0);
     }
+
+    #[test]
+    fn persist_noclobber_refuses_occupied_backup_and_monotonic_retry_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let target = root.join("doc.txt");
+        let backups = root.join("store");
+        fs::write(&target, b"current").unwrap();
+
+        let mut config = Config::from_env();
+        config.backup_dir = Some(backups.clone());
+        config.max_backups = 5;
+        let work = Work::for_test(&|| false);
+        let make_query = || {
+            Query::Edit(Edit {
+                absolute_file_path: target.clone(),
+                changes: vec![Change {
+                    search: "current".into(),
+                    replace: "updated".into(),
+                }],
+                expected_hash: None,
+                preview: false,
+            })
+        };
+
+        let first = prepare(make_query(), &config, &work).unwrap();
+        fs::create_dir(&backups).unwrap();
+        let occupied = backups.join(&first.id);
+        fs::write(&occupied, b"other process backup").unwrap();
+
+        let err = first.commit(&config, &work).err().unwrap();
+        assert!(err.starts_with("Cannot publish backup."), "{err}");
+        assert_eq!(fs::read(&target).unwrap(), b"current");
+        assert_eq!(fs::read(&occupied).unwrap(), b"other process backup");
+        assert_eq!(backups.read_dir().unwrap().count(), 1);
+        assert_eq!(root.read_dir().unwrap().count(), 2);
+
+        // Seed a valid future-stamped backup so Store::next must bump monotonically.
+        let parts: Vec<&str> = occupied
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split('.')
+            .collect();
+        let future_ts = parts[2].parse::<u64>().unwrap() + 1_000_000_000_000;
+        let future_id = format!("{}.{}.{future_ts}.{}", parts[0], parts[1], parts[3]);
+        fs::write(backups.join(&future_id), b"current").unwrap();
+
+        let retry = prepare(make_query(), &config, &work).unwrap();
+        let retry_id = retry.id.clone();
+        assert_eq!(
+            retry_id,
+            format!("{}.{}.{}.{}", parts[0], parts[1], future_ts + 1, parts[3])
+        );
+        assert!(matches!(
+            retry.commit(&config, &work),
+            Ok(Committed::Complete)
+        ));
+        assert_eq!(fs::read(&target).unwrap(), b"updated");
+        assert_eq!(fs::read(&occupied).unwrap(), b"other process backup");
+        assert_eq!(fs::read(backups.join(&retry_id)).unwrap(), b"current");
+    }
 }

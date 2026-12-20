@@ -8,19 +8,19 @@ For development, also install rustfmt, Clippy, Git, Bash, uv and Python 3.11 or 
 
 ```bash
 cargo build --locked
-uv sync --dev
+uv sync --locked --dev
 bash scripts/pre-push
 ```
 
-The script runs Rust formatting, a locked build, Clippy, Rust tests, uv lock and sync checks, Ruff, mypy for the host and Windows, and pytest with coverage. It uses a fresh backup directory even if you set `LARGEFILE_BACKUP_DIR` and removes that directory on exit. The Python implementation and its dependencies remain available for comparison.
+The script runs Rust formatting, a locked build, Clippy, and Rust unit and integration tests for the server and the smoke companion crate, followed by uv lock and sync checks, Ruff, and Python packaging unit tests (`python -m unittest`). It uses a fresh backup directory even if you set `LARGEFILE_BACKUP_DIR` and removes that directory on exit.
 
 When running individual tests, set your own disposable backup directory.
 
 ```bash
 export LARGEFILE_BACKUP_DIR="$(mktemp -d)"
 cargo test --locked
-uv run pytest tests/integration/test_native.py
-uv run pytest tests/unit/test_release_inventory.py -q
+cargo test --manifest-path smoke/Cargo.toml --locked
+uv run python -m unittest discover -s tests/unit -p "test_*.py" -v
 ```
 
 ## Check local packages
@@ -28,8 +28,7 @@ uv run pytest tests/unit/test_release_inventory.py -q
 Use a disposable checkout with a clean `dist` directory. The build below should produce one wheel for the host.
 
 1. Set `builders` to a directory containing only the matching published maturin 1.16.0 wheel. Verify its SHA-256 against [the inventory](../scripts/release_inventory.py).
-2. Set `baseline` to the original [1.1.0 wheel](https://pypi.org/project/largefile/1.1.0/#files) with SHA-256 `5544f25f6544410d7dc47da916dc781a83d5852ddd8b3dbed0734554c25ca9ff`.
-3. On Linux, export the matching `MATURIN_PEP517_ARGS` from the matrix. On macOS, export `MACOSX_DEPLOYMENT_TARGET=11.0`.
+2. On Linux, export the matching `MATURIN_PEP517_ARGS` from the matrix. On macOS, export `MACOSX_DEPLOYMENT_TARGET=11.0`.
 
 ```bash
 cargo clean
@@ -37,10 +36,10 @@ cargo build --locked
 cargo package --locked
 cargo build --release --locked
 UV_NO_INDEX=1 UV_FIND_LINKS="$builders" UV_CACHE_DIR=target/build-cache uv build --wheel
-uv run python scripts/package_smoke.py --local --baseline-wheel "$baseline" --receipt target/smoke.json
+python scripts/package_smoke.py --local --receipt target/smoke.json
 ```
 
-This checks a native ZIP, Cargo installation from the extracted crate, pip, uv tool and uvx outside the checkout. It connects, discovers the tools, reads a known line and checks shutdown. The migration test reconnects, restores a legacy backup, rolls back, uninstalls and recovers with the saved executable. Requesting a new receipt also runs the native integration suite against the extracted ZIP. The receipt is created only on success. Keep the previous evidence separately before repeating the check.
+This checks a native ZIP, Cargo installation from the extracted crate, pip, uv tool and uvx outside the checkout. It connects, discovers the tools, reads a known line and checks shutdown. The migration test installs the wheel into an isolated virtual environment, restores a legacy 1.1.0 decimal backup, creates a native `lf2.*` backup, uninstalls the wheel, and recovers using the standalone native executable. Requesting a new receipt also runs the Rust integration test suite against the extracted ZIP executable (`LARGEFILE_TEST_BINARY`). The receipt is created only on success. Keep the previous evidence separately before repeating the check.
 
 Run the [Smokepod black-box checks](../smoke/README.md) against an installed server to verify the public tool contract on disposable files.
 
@@ -50,7 +49,7 @@ Open an issue for major changes, use a feature branch and describe the effect an
 
 ## Release prerequisites
 
-The [CI workflow](../.github/workflows/ci.yml) tests Python 3.11 through 3.14 and requires the following native builds on main and on release tags. The release workflow calls the same CI workflow at the tagged commit. A pull request run or cross-build alone cannot qualify a release.
+The [CI workflow](../.github/workflows/ci.yml) runs the pre-push gate with Python 3.11 and requires the following native builds on main and on release tags. The release workflow calls the same CI workflow at the tagged commit. A pull request run or cross-build alone cannot qualify a release.
 
 | Host | Native ZIP target | Wheel platform |
 | --- | --- | --- |
@@ -66,7 +65,7 @@ Native jobs require Rust 1.98.0, Python 3.13 and uv 0.9.24. CI builds the Cargo 
 
 The musl job runs on a GitHub-hosted x64 Ubuntu 24.04 runner. Docker builds the [Alpine environment](../scripts/musl.Dockerfile) and runs the [same native checks](../scripts/native-build) with musl Python and Rust. The build user matches the runner's user and group IDs so permission tests run without root and the host can upload the verified files from the mounted checkout. Missing receipts, incompatible wheels or unavailable verification services block release.
 
-1. Set the same version in Cargo.toml, pyproject.toml and both server.json locations. Refresh both lockfiles. Check license files and third-party notices against all target graphs. Review any advisory before proceeding. CI queries [OSV](https://google.github.io/osv.dev/post-v1-querybatch/) for the locked versions and the wheel builder.
+1. Set the same version in Cargo.toml, pyproject.toml and both server.json locations. Refresh Cargo.lock, smoke/Cargo.lock and uv.lock. Check license files and third-party notices against all target graphs. Review any advisory before proceeding. CI queries [OSV](https://google.github.io/osv.dev/post-v1-querybatch/) for the locked versions and the wheel builder.
 2. Protect main, version tags and the `github-release`, `pypi` and `cargo` environments. Require reviewers and restrict deployments to approved version tags. Configure PyPI and crates.io trusted publishers for this repository's `release.yml` and the respective environment. Keep publishing credentials out of builds.
 3. Obtain explicit release authorization. Require a successful main push CI run at the exact commit before creating and pushing its `v<version>` tag. A tag triggers the [release workflow](../.github/workflows/release.yml). Never retarget a release.
 4. Before authorizing publication, retain the run ID, commit, original `verified-<commit>` artifact and the digest of its `SHA256SUMS`. Check that digest against the build output and run `sha256sum -c SHA256SUMS` inside the extracted bundle. Inspect `provenance.json` for the commit, lock hashes, toolchains, builders, installed receipts and matching file hashes. Expect one Cargo archive, seven native ZIPs, seven wheels, LICENSE, THIRD_PARTY_NOTICES.txt, provenance.json and SHA256SUMS.

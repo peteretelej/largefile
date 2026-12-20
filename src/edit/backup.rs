@@ -358,4 +358,142 @@ mod tests {
         assert!(mutated.get());
         assert_eq!(err, "Backup content changed");
     }
+
+    #[test]
+    fn monotonic_future_clock_ids_keep_distinct_restorable_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let target = root.join("data.txt");
+        let backups = root.join("backups");
+        fs::create_dir(&backups).unwrap();
+        fs::write(&target, b"v3").unwrap();
+
+        let work = Work::for_test(&|| false);
+        let empty = Store::inspect(&backups, &target, &target, &work).unwrap();
+        let now_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        let future_ns = now_ns + 1_000_000_000_000;
+
+        let id1 = format!("{}{future_ns}.{}", empty.prefix, digest(b"version 1"));
+        fs::write(backups.join(&id1), b"version 1").unwrap();
+
+        let after_first = Store::inspect(&backups, &target, &target, &work).unwrap();
+        let id2 = after_first.next(&digest(b"version 2")).unwrap();
+        assert_eq!(
+            id2,
+            format!("{}{}.{}", empty.prefix, future_ns + 1, digest(b"version 2"))
+        );
+        fs::write(backups.join(&id2), b"version 2").unwrap();
+
+        let both = Store::inspect(&backups, &target, &target, &work).unwrap();
+        assert_eq!(both.entries.len(), 2);
+        assert_eq!(both.select(None, &work).unwrap(), b"version 2");
+        assert_eq!(both.select(Some(&id1), &work).unwrap(), b"version 1");
+        assert_eq!(both.select(Some(&id2), &work).unwrap(), b"version 2");
+
+        let max_id = format!("{}{}.{}", empty.prefix, u64::MAX, digest(b"max"));
+        fs::write(backups.join(&max_id), b"max").unwrap();
+        let at_max = Store::inspect(&backups, &target, &target, &work).unwrap();
+        assert_eq!(
+            at_max.next(&digest(b"overflow")),
+            Err("Backup timestamp out of range".into())
+        );
+    }
+
+    #[test]
+    fn prune_retains_exact_keep_boundary_and_leaves_under_limit_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let target = root.join("notes.txt");
+        let backups = root.join("backups");
+        fs::create_dir(&backups).unwrap();
+        fs::write(&target, b"live").unwrap();
+
+        let work = Work::for_test(&|| false);
+        let base_prefix = Store::inspect(&backups, &target, &target, &work)
+            .unwrap()
+            .prefix;
+        let write_version = |idx: u64| {
+            let body = format!("v{idx}");
+            let ts = 1_730_000_000_000_000_000u64 + idx;
+            let id = format!("{base_prefix}{ts}.{}", digest(body.as_bytes()));
+            fs::write(backups.join(&id), body.as_bytes()).unwrap();
+            id
+        };
+
+        let id1 = write_version(1);
+        let id2 = write_version(2);
+        let under = Store::inspect(&backups, &target, &target, &work).unwrap();
+        under.prune(5, &work).unwrap();
+        under.prune(3, &work).unwrap();
+        assert_eq!(backups.read_dir().unwrap().count(), 2);
+
+        let id3 = write_version(3);
+        let id4 = write_version(4);
+        // Store::prune runs on the pre-commit snapshot after the 5th backup is published.
+        let pre_fifth = Store::inspect(&backups, &target, &target, &work).unwrap();
+        let id5 = write_version(5);
+        pre_fifth.prune(2, &work).unwrap();
+
+        assert_eq!(backups.read_dir().unwrap().count(), 2);
+        assert!(!backups.join(&id1).exists());
+        assert!(!backups.join(&id2).exists());
+        assert!(!backups.join(&id3).exists());
+        assert!(backups.join(&id4).exists());
+        assert!(backups.join(&id5).exists());
+
+        let retained = Store::inspect(&backups, &target, &target, &work).unwrap();
+        assert_eq!(retained.entries.len(), 2);
+        assert_eq!(retained.select(None, &work).unwrap(), b"v5");
+        assert_eq!(retained.select(Some(&id4), &work).unwrap(), b"v4");
+    }
+
+    #[test]
+    fn inspect_skips_malformed_entries_and_folds_windows_legacy_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let target = root.join("file.txt");
+        let backups = root.join("backups");
+        fs::create_dir(&backups).unwrap();
+        fs::write(&target, b"current").unwrap();
+
+        let work = Work::for_test(&|| false);
+        let prefix = Store::inspect(&backups, &target, &target, &work)
+            .unwrap()
+            .prefix;
+        let legacy_key = legacy(&normalized(&target)).unwrap().unwrap();
+        let valid_hash = digest(b"native");
+
+        let valid_lf2 = format!("{prefix}1730000000000000005.{valid_hash}");
+        fs::write(backups.join(&valid_lf2), b"native").unwrap();
+        fs::write(backups.join(format!("{legacy_key}.1730000000")), b"legacy").unwrap();
+
+        for malformed in [
+            "randomfile.txt".to_owned(),
+            legacy_key.clone(),
+            format!("{legacy_key}.notanumber"),
+            format!("{legacy_key}.0123"),
+            format!("{legacy_key}.999999999999999999999"),
+            format!("{prefix}1730000000000000001"),
+            format!("{prefix}0123.{valid_hash}"),
+            format!("{prefix}1730000000000000002.badhash"),
+            format!("{prefix}1730000000000000003.{}", "A".repeat(64)),
+        ] {
+            fs::write(backups.join(malformed), b"junk").unwrap();
+        }
+        fs::create_dir(backups.join(format!("{prefix}1730000000000000006.{valid_hash}"))).unwrap();
+
+        let store = Store::inspect(&backups, &target, &target, &work).unwrap();
+        assert_eq!(store.entries.len(), 2);
+        assert_eq!(store.select(Some(&valid_lf2), &work).unwrap(), b"native");
+        assert_eq!(store.select(Some("1730000000"), &work).unwrap(), b"legacy");
+
+        #[cfg(windows)]
+        assert_eq!(
+            legacy(Path::new(r"d:\project\file.py")).unwrap(),
+            legacy(Path::new(r"D:/Project/FILE.PY")).unwrap()
+        );
+    }
 }
