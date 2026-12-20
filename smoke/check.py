@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent
+SMOKEPOD_VERSION = "1.4.0"
 
 
 def main() -> int:
@@ -18,7 +19,9 @@ def main() -> int:
     parser.add_argument(
         "target", type=Path, help="path to largefile-mcp or largefile-mcp.exe"
     )
-    parser.add_argument("--smokepod", default="smokepod", help="path to Smokepod 1.3.0")
+    parser.add_argument(
+        "--smokepod", default="smokepod", help=f"path to Smokepod {SMOKEPOD_VERSION}"
+    )
     args = parser.parse_args()
     target = args.target
     if not target.is_file() or target.is_symlink():
@@ -31,8 +34,8 @@ def main() -> int:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         parser.error(f"cannot run Smokepod. Supply --smokepod PATH ({exc})")
-    if version.split()[:3] != ["smokepod", "version", "1.3.0"]:
-        parser.error(f"expected Smokepod 1.3.0, got {version.strip()!r}")
+    if version.split()[:3] != ["smokepod", "version", SMOKEPOD_VERSION]:
+        parser.error(f"expected Smokepod {SMOKEPOD_VERSION}, got {version.strip()!r}")
     print(version.strip(), flush=True)
     with TemporaryDirectory() as staging:
         # Cargo links release binaries to deps. Smokepod requires a single link.

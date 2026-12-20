@@ -61,10 +61,10 @@ jobs:
         include:
           - runner: ubuntu-24.04
             os: linux
-            sha: d6b2607cdc33cea037b073ab4f015a757da21cb924378907585103b3c48aedb4
+            sha: 73575a94e8edc347b4647a81ca8e507b69ac3a3fb88e45b128a1e7c557d38813
           - runner: windows-2025
             os: windows
-            sha: a181ec2ef8a8104b8daceaf320aaabb3184f2ce53e0ecc620662684ac3d5ee16
+            sha: a879f734c149dde905f9d3ce2c30e98c45176d8088589d9eedc5e367c72e7976
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -122,12 +122,12 @@ jobs:
           if-no-files-found: error
       - name: Run the selected contract
         id: check
-        uses: peteretelej/smokepod@4cd894dfe99d0db4b3fd3df6815eed570528d054 # v1.3.0
+        uses: peteretelej/smokepod@e804a641ef5c53a420803de2f28b4cb1199a65e2 # v1.4.0
         with:
           mode: check
           suite: contract/smoke/${{ env.PROFILE }}
           target: ${{ steps.build.outputs.target }}
-          cli-version: "1.3.0"
+          cli-version: "1.4.0"
           cli-sha256: ${{ matrix.sha }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always() && steps.check.outputs.report-path != ''
@@ -140,12 +140,12 @@ jobs:
         run: python -I contract/smoke/directories.py "$PROFILE" "${{ steps.build.outputs.target }}"
       - name: Check proposed file cases separately
         if: needs.plan.outputs.changed == 'true'
-        uses: peteretelej/smokepod@4cd894dfe99d0db4b3fd3df6815eed570528d054 # v1.3.0
+        uses: peteretelej/smokepod@e804a641ef5c53a420803de2f28b4cb1199a65e2 # v1.4.0
         with:
           mode: check
           suite: candidate/smoke/${{ env.PROFILE }}
           target: ${{ steps.build.outputs.target }}
-          cli-version: "1.3.0"
+          cli-version: "1.4.0"
           cli-sha256: ${{ matrix.sha }}
       - name: Check proposed directory cases separately
         if: needs.plan.outputs.changed == 'true'
@@ -166,15 +166,16 @@ jobs:
         with:
           path: evidence
       - name: Require both complete reports against the selected suite
+        id: collect
         if: needs.plan.result == 'success'
         env:
           PROFILE: ${{ needs.plan.outputs.profile }}
-          CLI_SHA: d6b2607cdc33cea037b073ab4f015a757da21cb924378907585103b3c48aedb4
+          CLI_SHA: 73575a94e8edc347b4647a81ca8e507b69ac3a3fb88e45b128a1e7c557d38813
         run: |
           set -euo pipefail
           cli="$RUNNER_TEMP/smokepod"
           curl -qfsSL --max-time 120 --proto '=https' --proto-redir '=https' \
-            https://github.com/peteretelej/smokepod/releases/download/v1.3.0/smokepod_linux_amd64 -o "$cli"
+            https://github.com/peteretelej/smokepod/releases/download/v1.4.0/smokepod_linux_amd64 -o "$cli"
           printf '%s  %s\n' "$CLI_SHA" "$cli" | sha256sum -c -
           chmod 500 "$cli"
           jq -n --arg linux "$(cat evidence/identity-linux/target.sha256)" \
@@ -183,7 +184,15 @@ jobs:
                                  {os:"windows",arch:"amd64",sha256:$windows}]}' > expected.json
           "$cli" reports --suite "smoke/$PROFILE" --expected expected.json \
             --report evidence/report-linux/report.json \
-            --report evidence/report-windows/report.json
+            --report evidence/report-windows/report.json \
+            --json --summary > "$RUNNER_TEMP/collection.json"
+      - name: Save collection errors and report details
+        if: always() && steps.collect.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: smokepod-collection
+          path: ${{ runner.temp }}/collection.json
+          if-no-files-found: ignore
       - name: Require every job to pass
         if: always() && (needs.plan.result != 'success' || needs.check.result != 'success')
         run: exit 1

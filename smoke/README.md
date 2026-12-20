@@ -9,7 +9,7 @@ Run the same customer workflows against an installed server or a new build. Choo
 
 ## Run locally
 
-Use Python 3.11 or later and the [Smokepod 1.3.0 release](https://github.com/peteretelej/smokepod/releases/tag/v1.3.0). Verify the download against the release checksums. Put the CLI on PATH or append `--smokepod PATH` to either command. The driver uses only the Python standard library. Run it from this checkout even if the server lives elsewhere.
+Use Python 3.11 or later and the [Smokepod 1.4.0 release](https://github.com/peteretelej/smokepod/releases/tag/v1.4.0). Verify the download against the release checksums. Put the CLI on PATH or append `--smokepod PATH` to either command. The driver uses only the Python standard library. Run it from this checkout even if the server lives elsewhere.
 
 ```sh
 python smoke/check.py v1 /path/to/installed/largefile-mcp
@@ -34,15 +34,15 @@ For a direct Smokepod run, use an extracted executable or make a fresh copy of t
 mkdir -p build
 cp target/release/largefile-mcp build/largefile-mcp
 smokepod check --suite smoke/v2 --target ./build/largefile-mcp --case edit.preview-conflict
-smokepod check --suite smoke/v2 --target ./build/largefile-mcp --json > report.json
+smokepod check --suite smoke/v2 --target ./build/largefile-mcp --json --summary > report.json
 python -I smoke/directories.py v2 ./build/largefile-mcp
 ```
 
-Smokepod returns 0 on success, 1 on an observed mismatch, 2 for configuration errors and 3 for execution or evidence errors. Examine the first failed step and its differences. A failure stops the remaining steps of that case. Reports contain short previews and hashes. A directory failure identifies the tool, inputs and observed path set.
+Smokepod returns 0 on success, 1 on an observed mismatch, 2 for configuration errors and 3 for execution or evidence errors. The summary on standard error names the failing case, tool and step, counts the remaining unrun steps and compares file sizes when relevant. The JSON report on standard output includes previews and hashes. Keep the streams separate. A directory failure identifies the tool, inputs and observed path set.
 
 ## Coverage inventory
 
-Each profile exercises every advertised Model Context Protocol (MCP) tool over standard input and output. The file suites perform ordered calls, inspect file bytes and test recovery across server restarts. The [companion client](directories.py) checks the exact discovery inventory, read and write annotations, and directory operations. Smokepod 1.3.0 only expands file references. An absolute directory containing staged files needs a separate client.
+Each profile exercises every advertised Model Context Protocol (MCP) tool over standard input and output. The file suites perform ordered calls, inspect file bytes and test recovery across server restarts. The [companion client](directories.py) checks the exact discovery inventory, read and write annotations, and directory operations. Smokepod 1.4.0 only expands file references. An absolute directory containing staged files needs a separate client.
 
 | Customer task | Checks | What a regression would change |
 | --- | --- | --- |
@@ -63,6 +63,8 @@ Keep host-specific checks for live Windows locks, named streams, symlinks, histo
 [Smokepod gate](../.github/workflows/smokepod.yml) runs on pull requests and pushes targeting `main`, and by manual dispatch. Each Linux and Windows x64 job installs a fresh Python wheel with locked runtime dependencies, or builds the native executable when the candidate contains `Cargo.toml`. It records the target hash before launch. For Python, the launcher depends on the environment and imported code, so the job also records the wheel hash.
 
 The collector requires both platform reports for the chosen suite and both jobs to succeed. A failed directory check, missing report, wrong digest or partial selection fails the gate. Use **Smokepod gate** as the required status check in repository rules.
+
+The check and collector step logs omit value previews. Open the job summary for a focused rerun command and escaped previews. The `report-linux` and `report-windows` artifacts contain the full JSON reports for the selected contract. If report validation fails, open `collection.json` in the `smokepod-collection` artifact for the errors. Keep secrets out of fixtures and output.
 
 On pull requests, the base revision supplies the contract. If the suite changes, the proposed checks also run separately. Initial adoption has no base suite and emits a warning. Review changes to cases and workflow together, especially removals or relaxed assertions. This workflow uses read-only repository permissions and no checkout credentials. A pull request can still change its workflow, and the tested process shares a runner identity with the verifier. Stronger enforcement requires an independently controlled workflow and execution isolation.
 
