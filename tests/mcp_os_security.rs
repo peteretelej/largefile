@@ -29,9 +29,31 @@ mod win_os {
     const UNPROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x2000_0000;
     const SE_DACL_PROTECTED: u16 = 0x1000;
     const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
+    const ERROR_NOT_ALL_ASSIGNED: i32 = 1300;
+
+    #[repr(C)]
+    struct Luid {
+        low_part: u32,
+        high_part: i32,
+    }
+
+    #[repr(C)]
+    struct LuidAndAttributes {
+        luid: Luid,
+        attributes: u32,
+    }
+
+    #[repr(C)]
+    struct TokenPrivileges {
+        privilege_count: u32,
+        privileges: [LuidAndAttributes; 1],
+    }
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
         fn LockFile(
             file: *mut c_void,
             offset_low: u32,
@@ -87,6 +109,84 @@ mod win_os {
             dacl: *mut *mut c_void,
             dacl_defaulted: *mut i32,
         ) -> i32;
+        fn OpenProcessToken(
+            process_handle: *mut c_void,
+            desired_access: u32,
+            token_handle: *mut *mut c_void,
+        ) -> i32;
+        fn LookupPrivilegeValueW(system_name: *const u16, name: *const u16, luid: *mut Luid)
+        -> i32;
+        fn AdjustTokenPrivileges(
+            token_handle: *mut c_void,
+            disable_all_privileges: i32,
+            new_state: *const TokenPrivileges,
+            buffer_length: u32,
+            previous_state: *mut c_void,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    // MSYS2/Git Bash enables `SeBackupPrivilege` on startup for elevated tokens, and child
+    // processes inherit that enabled state; `FindFirstFileExW` (`fs::read_dir`) opens
+    // directories with `FILE_OPEN_FOR_BACKUP_INTENT`, bypassing deny-list DACLs unless disabled
+    // before spawning `largefile-mcp`.
+    pub fn disable_backup_privilege() {
+        let mut token: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `GetCurrentProcess` returns a valid pseudo-handle and `token` is writable.
+        let opened =
+            unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) };
+        assert!(
+            opened != 0,
+            "OpenProcessToken failed: {}",
+            io::Error::last_os_error()
+        );
+
+        let name: Vec<u16> = "SeBackupPrivilege\0".encode_utf16().collect();
+        let mut luid = Luid {
+            low_part: 0,
+            high_part: 0,
+        };
+        // SAFETY: `name` is NUL-terminated UTF-16 and `luid` is a writable out-parameter.
+        let looked_up =
+            unsafe { LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid) };
+        if looked_up == 0 {
+            let err = io::Error::last_os_error();
+            // SAFETY: `token` was successfully opened by `OpenProcessToken`.
+            unsafe {
+                CloseHandle(token);
+            }
+            panic!("LookupPrivilegeValueW(SeBackupPrivilege) failed: {err}");
+        }
+
+        let state = TokenPrivileges {
+            privilege_count: 1,
+            privileges: [LuidAndAttributes {
+                luid,
+                attributes: 0,
+            }],
+        };
+        // SAFETY: `token` holds `TOKEN_ADJUST_PRIVILEGES`, `state` is a valid single-entry
+        // `TOKEN_PRIVILEGES`, and `previous_state`/`return_length` are null.
+        let adjusted = unsafe {
+            AdjustTokenPrivileges(
+                token,
+                0,
+                &state,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        let last_err = io::Error::last_os_error();
+        // SAFETY: `token` was successfully opened by `OpenProcessToken`.
+        unsafe {
+            CloseHandle(token);
+        }
+        assert!(adjusted != 0, "AdjustTokenPrivileges failed: {last_err}");
+        assert!(
+            matches!(last_err.raw_os_error(), Some(0 | ERROR_NOT_ALL_ASSIGNED)),
+            "AdjustTokenPrivileges(disable SeBackupPrivilege) failed: {last_err}"
+        );
     }
 
     fn wide_nul(path: &Path) -> Vec<u16> {
@@ -1856,6 +1956,9 @@ fn read_only_target_and_parent_dir_refuse_mutation_without_temp_leak() {
 // and unreadable `.gitignore` report `scope=incomplete`, `denied >= 1`, `issue=denied`.
 #[test]
 fn unreadable_directory_and_gitignore_report_incomplete_denied_scope() {
+    #[cfg(windows)]
+    win_os::disable_backup_privilege();
+
     let ws = TestWorkspace::new();
     let mut session = McpSession::spawn(&ws);
 
