@@ -1,73 +1,72 @@
 # Largefile black-box checks
 
-Run the same customer workflows against an installed server or a new build. Choose the profile explicitly. Python 1.1 and native 2.0 use different tool names, arguments and response formats.
+Run customer workflows over standard input and output against a built or installed `largefile-mcp` executable. The [declarative suite](v2/suite.json) runs through [Smokepod 1.4.0](https://github.com/peteretelej/smokepod/releases/tag/v1.4.0), and the standalone Rust companion driver in [Cargo.toml](Cargo.toml) ([src/main.rs](src/main.rs)) stages the target binary and verifies discovery and directory operations that Smokepod cannot express declaratively.
 
-| Profile | Server | Search tools | Response in `content[0].text` |
+| Component | Path | Runner | Scope |
 | --- | --- | --- | --- |
-| [v1](v1/suite.json) | Python 1.1 | `search_content`, `search_directory` | JSON text |
-| [v2](v2/suite.json) | Native 2.0 | `search` with an explicit mode and one or more paths | Status fields and text |
+| File and workflow contract | [v2/suite.json](v2/suite.json) | Smokepod 1.4.0 (`smokepod check`) | 27 cases (280 steps) covering single-file and multi-file MCP calls, captures, external writes, restarts and byte-exact file assertions |
+| Staging and directory companion | [src/main.rs](src/main.rs) | Cargo (`smoke/Cargo.toml`) | `tools/list` schema and annotation contract, directory walks, gitignore variants, directory pagination and retired/unlisted tool diagnostics |
 
 ## Run locally
 
-Use Python 3.11 or later and the [Smokepod 1.4.0 release](https://github.com/peteretelej/smokepod/releases/tag/v1.4.0). Verify the download against the release checksums. Put the CLI on PATH or append `--smokepod PATH` to either command. The driver uses only the Python standard library. Run it from this checkout even if the server lives elsewhere.
+Install the Rust toolchain (1.90 or later) and download the [Smokepod 1.4.0 release](https://github.com/peteretelej/smokepod/releases/tag/v1.4.0). Verify the Smokepod binary against the release checksums. Place `smokepod` on `PATH` or pass `--smokepod <path>`. Run the driver from this checkout even when testing an executable built elsewhere.
 
 ```sh
-python smoke/check.py v1 /path/to/installed/largefile-mcp
-python smoke/check.py v2 /path/to/native/largefile-mcp
+cargo build --release --locked --bin largefile-mcp
+cargo run --locked --manifest-path smoke/Cargo.toml -- check target/release/largefile-mcp
 ```
 
-To check a Python checkout, run `uv sync --locked --dev` there and point v1 at `.venv/bin/largefile-mcp`. For native source, run `cargo build --release --locked --bin largefile-mcp` there and point v2 at `target/release/largefile-mcp`. Use the actual executable file. Resolve symbolic links first. Keep the Python installation in place while the launcher runs.
+Both `check` and `directories` also accept an optional legacy `v2` positional argument before `<target>` (`check v2 <target>`, `directories v2 <target>`). Supply the actual regular executable file and resolve symbolic links first.
 
-On Windows, give the full filename including the extension. For example, after syncing a Python checkout and placing the verified CLI in `build`, run the following command.
+On Windows, include the `.exe` extension and pass `--smokepod` when `PATH` does not point to Smokepod 1.4.0.
 
 ```powershell
-.\.venv\Scripts\python.exe smoke/check.py v1 .\.venv\Scripts\largefile-mcp.exe --smokepod .\build\smokepod.exe
+cargo build --release --locked --bin largefile-mcp
+cargo run --locked --manifest-path smoke/Cargo.toml -- check target\release\largefile-mcp.exe --smokepod .\build\smokepod.exe
 ```
 
-Cargo may hard-link the binary to its build cache. The driver stages a temporary copy for files with multiple links. It runs the file suite, checks that the executable digest stayed the same, and runs discovery and directory assertions even after a completed file mismatch. All must pass. Each stage uses disposable files. Use only trusted local executables. Smokepod does not provide an operating-system security sandbox.
+Cargo hard-links release outputs into `target/release/deps`, while Smokepod requires a single-link target binary. The `check` subcommand verifies the `smokepod version 1.4.0` banner, copies the target executable into a disposable temporary directory, runs `smokepod check --suite smoke/v2`, verifies that the executable SHA-256 did not change, and runs the companion `directories` checks even if the file suite exits with code `1`. Use `--suite <dir>` with `check` to test a private copy of the suite directory. Use only trusted local executables. Smokepod does not provide an operating-system security sandbox.
 
 ## Reproduce a failure
 
-For a direct Smokepod run, use an extracted executable or make a fresh copy of the Cargo output first. Use a case ID to narrow a failure. This skips other cases and the directory client. To inspect the full run, save the JSON report even on a mismatch. Use a new output path each time.
+For a direct Smokepod invocation, copy the Cargo binary to a single-link path first. Pass `--case <id>` to isolate one declarative case without running the rest of the suite or the directory companion. Save a JSON report to inspect step previews and digests.
 
 ```sh
 mkdir -p build
 cp target/release/largefile-mcp build/largefile-mcp
 smokepod check --suite smoke/v2 --target ./build/largefile-mcp --case edit.preview-conflict
 smokepod check --suite smoke/v2 --target ./build/largefile-mcp --json --summary > report.json
-python -I smoke/directories.py v2 ./build/largefile-mcp
+cargo run --locked --manifest-path smoke/Cargo.toml -- directories ./build/largefile-mcp
 ```
 
-Smokepod returns 0 on success, 1 on an observed mismatch, 2 for configuration errors and 3 for execution or evidence errors. The summary on standard error names the failing case, tool and step, counts the remaining unrun steps and compares file sizes when relevant. The JSON report on standard output includes previews and hashes. Keep the streams separate. A directory failure identifies the tool, inputs and observed path set.
+Both Smokepod and the Rust driver return `0` on full pass, `1` on an observed contract mismatch, `2` on CLI or configuration errors, and `3` on execution, transport or target-immutability errors. Smokepod stops the remaining steps of a case on mismatch. The summary on standard error names the failing case, tool and step, counts the remaining unrun steps and compares file sizes when relevant. The JSON report on standard output includes previews and hashes. Keep the streams separate.
 
 ## Coverage inventory
 
-Each profile exercises every advertised Model Context Protocol (MCP) tool over standard input and output. The file suites perform ordered calls, inspect file bytes and test recovery across server restarts. The [companion client](directories.py) checks the exact discovery inventory, read and write annotations, and directory operations. Smokepod 1.4.0 only expands file references. An absolute directory containing staged files needs a separate client.
+Together, `smoke/v2/suite.json` and `smoke/src/main.rs` exercise every advertised Model Context Protocol (MCP) tool (`2025-11-25`) over stdio. Companion checks in `smoke/src/main.rs` are grouped by Smokepod's three declarative boundaries (`gap_tools_list_contract`, `gap_directory_workspaces` and `gap_undiscovered_and_unordered_protocol`) so cases can graduate into `suite.json` as Smokepod gains directory and schema matchers.
 
 | Customer task | Checks | What a regression would change |
 | --- | --- | --- |
-| Inspect and navigate source | `navigation.changed-symbols`, both `navigation.grammars-*` cases | Changed ranges, symbol names, kinds, enclosing boundaries, nested depths, context fallback. Includes all 16 language and syntax samples from Python through Kotlin. |
-| Read documentation | `navigation.markdown` | Headings inside fences, empty headings, parent sections, preamble, adjacent sections and blank lines. |
-| Read a growing log | `read.log-ranges`, `read.invalid-recovery` | Line offsets and limits, head and tail, empty files, mixed newlines, literal patterns, hashes after writes, invalid inputs and a successful follow-up. Native also covers fast reads. |
-| Identify encoding and resume | `read.encoding-and-hash`, v1 `read.token-limits`, v2 `read.unicode-continuation` and `navigation.continuation` | Binary detection, byte order marks, raw hashes, normalized text, clipped content, page boundaries and stale cursors. |
-| Search text | `search.lines`, v1 `search.fuzzy`, v2 `search.invalid` and `search.resume` | Punctuation, case, regular expressions, inversion, context, result limits, counts, character columns, overlap handling, invalid arguments and cursor reuse after rotation. |
-| Recover incomplete search results | v2 `search.interrupted` | A line over 256 KiB interrupts regex scanning. Check the earlier omitted hit, restart position, direct read and literal recovery. |
-| List, find and search directories | `directories.py`, v2 `search.literal-braces.*` | Compare exact files for two ignore-rule variants. Exercise hidden files, nested overrides, zero matches after scanning, caps, depth, globs, fuzzy filenames and overlapping roots. |
-| Apply an edit safely | `edit.*` | Preview changes no bytes, failed batches stay atomic, unrelated editor writes survive, native stale hashes fail, and BOM and CRLF bytes survive an edit and undo. Python also tests multiline fuzzy edits. |
-| Restore a specific version | `restore.path-isolation`, `restore.oldest-at-limit` | Restart, select an older backup, reject another file's ID, undo a restore and verify eviction at the default retention limit. |
+| Inspect and navigate source | `navigation.changed-symbols`, both `navigation.grammars-*` cases | Changed ranges, symbol names, kinds, enclosing boundaries, nested depths and context fallback across all 16 language samples (including Go structs/interfaces and Rust enums/traits). |
+| Read and research documentation | `navigation.markdown`, `workflow.markdown-multi-doc-research` | Headings inside backtick and tilde fences, line-leading inline backticks, 4-space indented non-headings, skipped heading levels, multi-doc search, nested section reads and semantic section edits. |
+| Read a growing log | `read.log-ranges`, `read.invalid-recovery` | Line offsets and limits, head and tail, fast windowed reads, empty files, mixed newlines, literal patterns, hashes after external appends, invalid arguments and recovery reads. |
+| Identify encoding and resume | `read.encoding-and-hash`, `read.unicode-continuation`, `navigation.continuation` | Binary detection, byte order marks, BOM-less inferred encodings, raw SHA-256 hashes, 8 KiB multibyte clipping, continuation cursors and stale cursor rejection. |
+| Search text and deprecated alias | `search.lines`, `search.invalid`, `search.resume`, `search.deprecated-alias`, `workflow.multi-file-search-paginate-and-refactor` | Literal and regex search, character columns, case sensitivity, context, inversion, overlap deduplication, `include_pattern`, multi-file cursor pagination and full `search_content` alias compatibility (including `.hidden.log` direct-file override and `fuzzy: false`). |
+| Recover incomplete search results | `search.interrupted` | Overlong (>256 KiB) lines interrupting regex scanning with provisional evidence, omitted-hit reporting, direct `read_content` follow-up and complete literal recovery. |
+| List, find and search directories | `smoke/src/main.rs` (`directories`), `search.literal-braces.{plain,mixed,bom-gitignore}` | Exact path sets for plain, glob-mixed and UTF-8 BOM `.gitignore` files, hidden files, nested `.ignore` overrides, static `node_modules` exclusion, fuzzy filenames, `newest_first` mtime ordering, directory `search` continuation across pages, directory-path `search_content` `-32602` rejection and retired `search_directory` migration diagnostics. |
+| Navigate, preview and edit safely | `edit.preview-conflict`, `edit.atomic-failures`, `edit.utf8-bom-crlf-batch`, `edit.line-ending-guards`, `edit.encoding-guards-and-roundtrip`, `workflow.navigate-preview-edit-verify` | Chained `get_overview` hash capture into `edit_content(expected_hash=...)`, zero-byte-change previews, stale hash refusals, atomic batch rollback, line-ending merge guards, read-only/decode refusal on non-BOM legacy encodings (`windows-1252` and BOM-less `UTF-16LE`), and byte-exact BOM round-trips (`UTF-8`, `UTF-16LE`, `UTF-16BE`, `UTF-7`). |
+| Restore a specific version | `restore.path-isolation`, `restore.oldest-at-limit` | Server restart persistence, cross-file `backup_id` isolation on bracketed/spaced paths, undo/redo chains and eviction at the 10-backup retention limit. |
 
-Keep host-specific checks for live Windows locks, named streams, symlinks, historical writers, low resource limits and permissions. Keep release staging, parser internals, exact wire-byte reconstruction and performance measurements in their specialized tests. A passing file suite alone proves none of those properties.
+Keep host-coupled OS checks (live Windows file locks, NTFS alternate data streams, symlinks, historical `1.1.0` backup writers, low memory/walk caps and permissions), release archive verification, parser internals, exact wire-byte budget tests and benchmarks in their dedicated Rust and packaging test suites.
 
 ## Continuous integration
 
-[Smokepod gate](../.github/workflows/smokepod.yml) runs on pull requests and pushes targeting `main`, and by manual dispatch. Each Linux and Windows x64 job installs a fresh Python wheel with locked runtime dependencies, or builds the native executable when the candidate contains `Cargo.toml`. It records the target hash before launch. For Python, the launcher depends on the environment and imported code, so the job also records the wheel hash.
+[Smokepod gate](../.github/workflows/smokepod.yml) runs on pull requests and pushes targeting `main`, and on manual dispatch. Each Linux (`ubuntu-24.04`) and Windows (`windows-2025`) x64 job builds `largefile-mcp --release --locked`, stages a single-link copy, records its SHA-256 before launch, runs the approved base `smoke/v2` contract, and runs the base companion directory verifier. When `smoke/` changes in a pull request, the proposed `candidate/smoke/v2` suite and `candidate/smoke/Cargo.toml` directory verifier also run separately.
 
-The collector requires both platform reports for the chosen suite and both jobs to succeed. A failed directory check, missing report, wrong digest or partial selection fails the gate. Use **Smokepod gate** as the required status check in repository rules.
+The `Smokepod gate` collector verifies both Linux and Windows reports against the selected suite and target SHA-256 digests via `smokepod reports`, failing if any job, report, digest or directory check fails.
 
 The check and collector step logs omit value previews. Open the job summary for a focused rerun command and escaped previews. The `report-linux` and `report-windows` artifacts contain the full JSON reports for the selected contract. If report validation fails, open `collection.json` in the `smokepod-collection` artifact for the errors. Keep secrets out of fixtures and output.
 
-On pull requests, the base revision supplies the contract. If the suite changes, the proposed checks also run separately. Initial adoption has no base suite and emits a warning. Review changes to cases and workflow together, especially removals or relaxed assertions. This workflow uses read-only repository permissions and no checkout credentials. A pull request can still change its workflow, and the tested process shares a runner identity with the verifier. Stronger enforcement requires an independently controlled workflow and execution isolation.
-
 ## Add a scenario
 
-Choose a small fixture with independently known answers. Add a named case to each applicable suite. Preserve the raw bytes of referenced fixtures and the LF line endings of the suite files. Check the relevant fields or anchored text and inspect changed files immediately, including error paths. Group calls that share a workflow within Smokepod's 32-step and 10-second case limits. Repeat the entire profile, then verify a deliberate mismatch in a private copy.
+Choose a small fixture with deterministic outputs. Put portable file and multi-file tool workflows in `smoke/v2/suite.json` first; add checks to `smoke/src/main.rs` only when a scenario requires directory path arguments, `tools/list` schema inspection or unlisted tool calls. Preserve raw fixture bytes and strict LF (`\n`) line endings in `smoke/v2/suite.json`. Keep each case within Smokepod's 32-step and 10-second limits, run the full `check` command, and verify a deliberate mismatch against a temporary copy of `suite.json`.

@@ -23,8 +23,6 @@ REPO = "peteretelej/largefile"
 TAG = f"v{VERSION}"
 CRATE = f"{PACKAGE}.crate"
 SOURCE = "x86_64-unknown-linux-gnu"
-BASELINE = "largefile-1.1.0-py3-none-any.whl"
-BASELINE_SHA = "5544f25f6544410d7dc47da916dc781a83d5852ddd8b3dbed0734554c25ca9ff"
 RUST = "1.98.0"
 TARGETS = {
     "x86_64-pc-windows-msvc": ("windows-2025", "win_amd64"),
@@ -206,21 +204,17 @@ def prepare(target: str) -> None:
     folder = Path("target/builder")
     folder.mkdir(parents=True)
     name, checksum = builder(target)
-    for package, path, expected in (
-        ("maturin/1.16.0", folder / name, checksum),
-        ("largefile/1.1.0", folder.parent / BASELINE, BASELINE_SHA),
-    ):
-        records = parse(request(f"https://pypi.org/pypi/{package}/json"))["urls"]
-        (file,) = [r for r in records if r["filename"] == path.name]
-        require(
-            not file["yanked"]
-            and file["digests"]["sha256"] == expected
-            and urlsplit(file["url"]).netloc == "files.pythonhosted.org",
-            "Unapproved wheel",
-        )
-        data = request(file["url"])
-        require(hashlib.sha256(data).hexdigest() == expected, "Wheel digest mismatch")
-        path.write_bytes(data)
+    records = parse(request("https://pypi.org/pypi/maturin/1.16.0/json"))["urls"]
+    (file,) = [r for r in records if r["filename"] == name]
+    require(
+        not file["yanked"]
+        and file["digests"]["sha256"] == checksum
+        and urlsplit(file["url"]).netloc == "files.pythonhosted.org",
+        "Unapproved wheel",
+    )
+    data = request(file["url"])
+    require(hashlib.sha256(data).hexdigest() == checksum, "Wheel digest mismatch")
+    (folder / name).write_bytes(data)
 
 
 def files(target: str) -> tuple[str, str]:
@@ -252,7 +246,7 @@ def collect(target: str) -> None:
     crate = Path("target/package") / CRATE
     receipt = parse(Path("target/smoke.json").read_bytes())
     require(
-        receipt == members([*paths, crate]) | {BASELINE: BASELINE_SHA},
+        receipt == members([*paths, crate]),
         "Missing or mismatched installed tests",
     )
     exe = "largefile-mcp.exe" if "windows" in target else "largefile-mcp"
@@ -364,12 +358,19 @@ def check_crate(path: Path, commit: str) -> None:
 
 
 def check_advisories() -> None:
+    seen = {("PyPI", "maturin", "1.16.0")}
     queries = [
         {"package": {"name": "maturin", "ecosystem": "PyPI"}, "version": "1.16.0"}
     ]
-    for lock, ecosystem in (("Cargo.lock", "crates.io"), ("uv.lock", "PyPI")):
+    for lock, ecosystem in (
+        ("Cargo.lock", "crates.io"),
+        ("smoke/Cargo.lock", "crates.io"),
+        ("uv.lock", "PyPI"),
+    ):
         for p in tomllib.loads(Path(lock).read_text("utf-8"))["package"]:
-            if p["name"] != "largefile":
+            key = (ecosystem, p["name"], p["version"])
+            if p["name"] not in {"largefile", "largefile-smoke"} and key not in seen:
+                seen.add(key)
                 queries.append(
                     {
                         "package": {"name": p["name"], "ecosystem": ecosystem},
@@ -430,8 +431,7 @@ def seal(commit: str) -> str:
         )
         smoke = report["smoke"]
         require(
-            set(smoke) == names | {BASELINE, CRATE}
-            and smoke[BASELINE] == BASELINE_SHA
+            set(smoke) == names | {CRATE}
             and re.fullmatch("[0-9a-f]{64}", smoke[CRATE]),
             "Incomplete smoke receipt",
         )

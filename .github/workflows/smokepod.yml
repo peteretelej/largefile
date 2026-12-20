@@ -18,7 +18,6 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     outputs:
-      profile: ${{ steps.select.outputs.profile }}
       suite: ${{ steps.select.outputs.suite }}
       changed: ${{ steps.select.outputs.changed }}
     steps:
@@ -32,11 +31,6 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.sha }}
         run: |
           set -euo pipefail
-          profile=v1
-          if [[ -f Cargo.toml ]]; then
-            profile=v2
-          fi
-          echo "profile=$profile" >> "$GITHUB_OUTPUT"
           git rev-parse --verify "$BASE^{commit}"
           suite=$BASE
           prior=$(git ls-tree "$BASE" -- smoke)
@@ -48,10 +42,10 @@ jobs:
             echo "::notice::Running the approved contract and the proposed changes separately."
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
-          git cat-file -e "$suite:smoke/$profile/suite.json"
-          git cat-file -e "HEAD:smoke/$profile/suite.json"
+          git cat-file -e "$suite:smoke/v2/suite.json"
+          git cat-file -e "HEAD:smoke/v2/suite.json"
           echo "suite=$suite" >> "$GITHUB_OUTPUT"
-          echo "Candidate $GITHUB_SHA, suite $suite, profile $profile" >> "$GITHUB_STEP_SUMMARY"
+          echo "Candidate $GITHUB_SHA, suite $suite" >> "$GITHUB_STEP_SUMMARY"
 
   check:
     needs: plan
@@ -68,7 +62,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
-      PROFILE: ${{ needs.plan.outputs.profile }}
       SUITE: ${{ needs.plan.outputs.suite }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -81,39 +74,24 @@ jobs:
           path: contract
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        if: hashFiles('contract/smoke/directories.py') != ''
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: env.PROFILE == 'v1'
-        with:
-          version: "0.9.24"
-          enable-cache: false
       - name: Build the server and record its identity before launch
         id: build
         working-directory: candidate
         run: |
           set -euo pipefail
           mkdir ../identity
-          if [[ "$PROFILE" == v1 ]]; then
-            uv sync --locked --no-dev --no-install-project --python 3.12
-            uv build --wheel --out-dir ../wheels
-            wheels=(../wheels/*.whl)
-            [[ ${#wheels[@]} == 1 && -f "${wheels[0]}" ]]
-            sha256sum < "${wheels[0]}" > ../identity/wheel.sha256
-            uv pip install --no-index --no-deps "${wheels[0]}"
-            bin=.venv/bin/largefile-mcp
-            if [[ "$RUNNER_OS" == Windows ]]; then bin=.venv/Scripts/largefile-mcp.exe; fi
-          else
-            cargo build --locked --release --bin largefile-mcp
-            bin=target/release/largefile-mcp
-            if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
-            # Cargo can hard-link the binary to deps. Smokepod requires a single link.
-            mkdir smoke-bin
-            cp "$bin" smoke-bin/
-            bin="smoke-bin/${bin##*/}"
-          fi
+          cargo build --locked --release --bin largefile-mcp
+          bin=target/release/largefile-mcp
+          if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
+          # Cargo can hard-link the binary to deps. Smokepod requires a single link.
+          mkdir smoke-bin
+          cp "$bin" smoke-bin/
+          bin="smoke-bin/${bin##*/}"
           sha256sum < "$bin" | cut -d ' ' -f 1 > ../identity/target.sha256
-          printf 'candidate=%s\nsuite=%s\nprofile=%s\n' "$GITHUB_SHA" "$SUITE" "$PROFILE" > ../identity/revisions.txt
+          printf 'candidate=%s\nsuite=%s\nprofile=v2\n' "$GITHUB_SHA" "$SUITE" > ../identity/revisions.txt
           echo "target=./candidate/$bin" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -125,7 +103,7 @@ jobs:
         uses: peteretelej/smokepod@e804a641ef5c53a420803de2f28b4cb1199a65e2 # v1.4.0
         with:
           mode: check
-          suite: contract/smoke/${{ env.PROFILE }}
+          suite: contract/smoke/v2
           target: ${{ steps.build.outputs.target }}
           cli-version: "1.4.0"
           cli-sha256: ${{ matrix.sha }}
@@ -137,19 +115,37 @@ jobs:
           if-no-files-found: error
       - name: Verify discovery and directory operations
         if: "!cancelled() && steps.build.outcome == 'success'"
-        run: python -I contract/smoke/directories.py "$PROFILE" "${{ steps.build.outputs.target }}"
+        env:
+          TARGET_BIN: ${{ steps.build.outputs.target }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/smoke-driver-target
+        run: |
+          set -euo pipefail
+          if [[ -f contract/smoke/Cargo.toml ]]; then
+            cargo run --locked --manifest-path contract/smoke/Cargo.toml -- directories "$TARGET_BIN"
+          else
+            python -I contract/smoke/directories.py v2 "$TARGET_BIN"
+          fi
       - name: Check proposed file cases separately
         if: needs.plan.outputs.changed == 'true'
         uses: peteretelej/smokepod@e804a641ef5c53a420803de2f28b4cb1199a65e2 # v1.4.0
         with:
           mode: check
-          suite: candidate/smoke/${{ env.PROFILE }}
+          suite: candidate/smoke/v2
           target: ${{ steps.build.outputs.target }}
           cli-version: "1.4.0"
           cli-sha256: ${{ matrix.sha }}
       - name: Check proposed directory cases separately
         if: needs.plan.outputs.changed == 'true'
-        run: python -I candidate/smoke/directories.py "$PROFILE" "${{ steps.build.outputs.target }}"
+        env:
+          TARGET_BIN: ${{ steps.build.outputs.target }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/smoke-driver-target
+        run: |
+          set -euo pipefail
+          if [[ -f candidate/smoke/Cargo.toml ]]; then
+            cargo run --locked --manifest-path candidate/smoke/Cargo.toml -- directories "$TARGET_BIN"
+          else
+            python -I candidate/smoke/directories.py v2 "$TARGET_BIN"
+          fi
 
   gate:
     name: Smokepod gate
@@ -169,7 +165,6 @@ jobs:
         id: collect
         if: needs.plan.result == 'success'
         env:
-          PROFILE: ${{ needs.plan.outputs.profile }}
           CLI_SHA: 73575a94e8edc347b4647a81ca8e507b69ac3a3fb88e45b128a1e7c557d38813
         run: |
           set -euo pipefail
@@ -182,7 +177,7 @@ jobs:
             --arg windows "$(cat evidence/identity-windows/target.sha256)" \
             '{version: 1, runs: [{os:"linux",arch:"amd64",sha256:$linux},
                                  {os:"windows",arch:"amd64",sha256:$windows}]}' > expected.json
-          "$cli" reports --suite "smoke/$PROFILE" --expected expected.json \
+          "$cli" reports --suite "smoke/v2" --expected expected.json \
             --report evidence/report-linux/report.json \
             --report evidence/report-windows/report.json \
             --json --summary > "$RUNNER_TEMP/collection.json"

@@ -933,4 +933,70 @@ mod tests {
         let partial = run(args(), &work, &config).unwrap().render(0, false);
         assert!(partial.contains("reason=timeout") && !partial.contains("total_matches"));
     }
+
+    #[test]
+    fn long_context_lines_truncate_to_snippet_chars() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("budget.txt");
+        let mut config = Config::from_env();
+        config.ignored_dirs.clear();
+        config.snippet_chars = 500;
+        let work = Work::for_test(&|| false);
+
+        let literal_body = format!(
+            "header\n{}\nMARKER_1 data\n{}\ntail\n",
+            "z".repeat(1_000_000),
+            "文".repeat(100_000)
+        );
+        fs::write(&path, literal_body).unwrap();
+        let literal_q = serde_json::from_value(json!({
+            "paths": [path],
+            "pattern": "MARKER_1",
+            "mode": "literal",
+            "context_lines": 1,
+            "include_hidden": true,
+            "respect_gitignore": false
+        }))
+        .unwrap();
+        let literal_page = run(literal_q, &work, &config).unwrap();
+        assert_eq!(literal_page.rows.len(), 1);
+        let expected_before = format!("2- {}…", "z".repeat(500));
+        let expected_after = format!("4- {}…", "文".repeat(500));
+        let lines: Vec<&str> = literal_page.rows[0].detail.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                expected_before.as_str(),
+                "3:1 MARKER_1 data",
+                expected_after.as_str()
+            ]
+        );
+
+        let regex_body = format!(
+            "{}\nMARKER_2 data\n{}\n",
+            "a".repeat(10_000),
+            "é".repeat(10_000)
+        );
+        fs::write(&path, regex_body).unwrap();
+        let regex_q = serde_json::from_value(json!({
+            "paths": [path],
+            "pattern": "^MARKER_2",
+            "mode": "regex",
+            "context_lines": 1,
+            "include_hidden": true,
+            "respect_gitignore": false
+        }))
+        .unwrap();
+        let regex_page = run(regex_q, &work, &config).unwrap();
+        assert_eq!(regex_page.rows.len(), 1);
+        let regex_lines: Vec<&str> = regex_page.rows[0].detail.lines().collect();
+        assert_eq!(
+            regex_lines,
+            vec![
+                format!("1- {}…", "a".repeat(500)).as_str(),
+                "2:1 MARKER_2 data",
+                format!("3- {}…", "é".repeat(500)).as_str()
+            ]
+        );
+    }
 }

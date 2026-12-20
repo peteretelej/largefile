@@ -507,4 +507,53 @@ mod tests {
             "@@ line 1 @@\n-first\n+FIRST\n@@ line 3 @@\n-third\n+THIRD\n"
         );
     }
+
+    #[test]
+    fn u2028_literal_and_single_to_multiline_crlf_adaptation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.py");
+        let work = Work::for_test(&|| false);
+
+        std::fs::write(&path, "value = \"a\u{2028}b\"\r\nold = 1\r\n").unwrap();
+        let mut source = Source::open(&path, None).unwrap();
+        let (_, out, preview) = apply(
+            &mut source,
+            vec![Change {
+                search: "old = 1".into(),
+                replace: "old = 2".into(),
+            }],
+            &work,
+        )
+        .unwrap();
+        assert_eq!(out, "value = \"a\u{2028}b\"\r\nold = 2\r\n".as_bytes());
+        assert_eq!(preview, "@@ line 2 @@\n-old = 1\n+old = 2\n");
+
+        std::fs::write(&path, "alpha\r\nbeta\r\n").unwrap();
+        let mut mid = Source::open(&path, None).unwrap();
+        let (_, mid_out, mid_diff) = apply(
+            &mut mid,
+            vec![Change {
+                search: "alpha".into(),
+                replace: "alpha_1\nalpha_2".into(),
+            }],
+            &work,
+        )
+        .unwrap();
+        assert_eq!(mid_out, b"alpha_1\r\nalpha_2\r\nbeta\r\n");
+        assert_eq!(mid_diff, "@@ line 1 @@\n-alpha\n+alpha_1\n+alpha_2\n");
+
+        std::fs::write(&path, "alpha\r\nbeta").unwrap();
+        let mut eof = Source::open(&path, None).unwrap();
+        let (_, eof_out, eof_diff) = apply(
+            &mut eof,
+            vec![Change {
+                search: "beta".into(),
+                replace: "beta_1\nbeta_2".into(),
+            }],
+            &work,
+        )
+        .unwrap();
+        assert_eq!(eof_out, b"alpha\r\nbeta_1\r\nbeta_2");
+        assert_eq!(eof_diff, "@@ line 2 @@\n-beta\n+beta_1\n+beta_2\n");
+    }
 }

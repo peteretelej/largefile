@@ -1429,4 +1429,89 @@ id[A-[:digit:]{1,2}[.]txt";
             assert_eq!(rules.excluded(Path::new(name), false), None, "{name}");
         }
     }
+
+    #[test]
+    fn nested_anchored_rules_comments_blanks_and_unclosed_classes_across_compilers() {
+        let work = Work::for_test(&|| false);
+
+        for (extra, expect_mixed) in [("", false), ("\n?.tmp\n", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().canonicalize().unwrap();
+            let root = base.join("root");
+            fs::create_dir(&root).unwrap();
+            fs::write(
+                root.join(".gitignore"),
+                format!("# root comment\n\n   \n/cache\n*.log\n{extra}"),
+            )
+            .unwrap();
+            fs::create_dir_all(root.join("cache")).unwrap();
+            fs::write(root.join("cache/item.txt"), "x").unwrap();
+            fs::create_dir_all(root.join("deep/cache")).unwrap();
+            fs::write(root.join("deep/cache/item.txt"), "x").unwrap();
+            fs::create_dir_all(root.join("local")).unwrap();
+            fs::write(root.join("local/keep.txt"), "x").unwrap();
+            fs::create_dir_all(root.join("sub/local")).unwrap();
+            fs::write(
+                root.join("sub/.gitignore"),
+                format!("# nested comment\n\n/local/\n{extra}"),
+            )
+            .unwrap();
+            fs::write(root.join("sub/local/x.txt"), "x").unwrap();
+            fs::write(root.join("sub/x.txt"), "x").unwrap();
+            fs::write(root.join("debug.log"), "x").unwrap();
+
+            let mut config = Config::from_env();
+            config.ignored_dirs.clear();
+            let walk = Walk {
+                config: &config,
+                work: &work,
+                include_hidden: false,
+                respect_gitignore: true,
+                traversal: Traversal::Find,
+                max_depth: usize::MAX,
+            };
+
+            let mut chain = Rules::new();
+            let mut report = Report::default();
+            walk.rules(&root, &mut chain, &mut report).unwrap();
+            walk.rules(&root.join("sub"), &mut chain, &mut report)
+                .unwrap();
+            assert_eq!(chain.len(), 2);
+            for (_, compiled) in &chain {
+                assert_eq!(matches!(compiled, IgnoreRules::Mixed { .. }), expect_mixed);
+            }
+
+            assert!(walk.excluded(&root.join("cache"), true, &chain));
+            assert!(!walk.excluded(&root.join("deep/cache"), true, &chain));
+            assert!(!walk.excluded(&root.join("local"), true, &chain));
+            assert!(walk.excluded(&root.join("sub/local"), true, &chain));
+            assert!(walk.excluded(&root.join("sub/local/x.txt"), false, &chain));
+            assert!(!walk.excluded(&root.join("sub/x.txt"), false, &chain));
+            assert!(walk.excluded(&root.join("debug.log"), false, &chain));
+            assert!(!walk.excluded(&root.join("# root comment"), false, &chain));
+
+            let mut visited = Vec::new();
+            let mut walk_report = Report::default();
+            walk.visit(&root, &mut walk_report, |entry, _| {
+                visited.push(display(&entry.relative));
+                Ok(true)
+            })
+            .unwrap();
+            assert_eq!(
+                visited,
+                vec!["deep/cache/item.txt", "local/keep.txt", "sub/x.txt"]
+            );
+        }
+
+        let malformed = IgnoreRules::compile("# header\n\nbuild/\n[!\n*.log\n", &work).unwrap();
+        assert!(matches!(malformed, IgnoreRules::Mixed { .. }));
+        assert_eq!(malformed.excluded(Path::new("build"), true), Some(true));
+        assert_eq!(malformed.excluded(Path::new("build"), false), None);
+        assert_eq!(
+            malformed.excluded(Path::new("debug.log"), false),
+            Some(true)
+        );
+        assert_eq!(malformed.excluded(Path::new("main.py"), false), None);
+        assert_eq!(malformed.excluded(Path::new("# header"), false), None);
+    }
 }

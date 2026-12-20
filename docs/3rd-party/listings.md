@@ -12,9 +12,9 @@ Navigate, search, and edit files too large for AI context windows.
 
 Largefile is an MCP server that lets AI assistants navigate, search, and edit
 files that exceed their context windows. It returns semantic outlines via
-Tree-sitter, streams matches with context, and edits by search/replace with
-fuzzy matching, automatic backups, and one-call revert, handling multi-GB
-logs, codebases, and data files without loading them whole.
+Tree-sitter, streams matches with context, and applies exact hash-checked
+search/replace edits with automatic backup and one-call undo, handling
+multi-GB logs, codebases, and data files without loading them whole.
 
 ## Install snippet
 

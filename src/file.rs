@@ -584,3 +584,110 @@ fn binary(bytes: &[u8]) -> bool {
             && bytes[6..10].is_ascii()
             && bytes[..10].iter().any(|&b| b < 9 || (14..32).contains(&b))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        config::Config,
+        navigation::{self, Output},
+    };
+    use serde_json::json;
+
+    #[test]
+    fn absolute_path_tilde_resolution_and_binary_signature_detection() {
+        let dir = tempfile::tempdir().unwrap();
+        let exact = dir.path().join("sample.txt");
+        assert_eq!(absolute(&exact).unwrap(), exact);
+
+        for rel in ["file.txt", "./file.txt", "sub/file.txt", "~other/file.txt"] {
+            assert_eq!(
+                absolute(Path::new(rel)),
+                Err("Supply an absolute path to a regular file".into()),
+                "{rel}"
+            );
+        }
+
+        if let Some(home) = std::env::home_dir().filter(|h| h.is_absolute()) {
+            assert_eq!(
+                absolute(Path::new("~/notes/todo.txt")).unwrap(),
+                home.join("notes/todo.txt")
+            );
+            assert_eq!(absolute(Path::new("~")).unwrap(), home);
+        } else {
+            assert_eq!(
+                absolute(Path::new("~/notes/todo.txt")),
+                Err("Cannot resolve home. Supply an absolute path".into())
+            );
+        }
+
+        let signatures: &[(&str, &[u8])] = &[
+            ("png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"),
+            ("zip", b"PK\x03\x04\x14\x00\x00\x00"),
+            ("zip_empty", b"PK\x05\x06\x00\x00"),
+            ("pdf", b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"),
+            ("elf", b"\x7fELF\x02\x01\x01\x00"),
+            ("sqlite", b"SQLite format 3\x00"),
+            ("bmp", b"BM\x36\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00"),
+            ("pe", b"MZ\x90\x00\x03\x00\x00\x00"),
+            ("webp", b"RIFF\x24\x00\x00\x00WEBP\x00\x00\x00\x00"),
+            ("wave", b"RIFF\x24\x00\x00\x00WAVE\x00\x00\x00\x00"),
+            ("bzip2", b"BZh91AY&SY\x01\x02\x03\x04"),
+            ("bzip2_empty", b"BZh9\x17rE8P\x90\x00\x00\x00\x00"),
+            ("id3", b"ID3\x04\x00\x00\x00\x00\x00\x10\x00\x00"),
+        ];
+        for &(name, raw) in signatures {
+            assert_eq!(
+                Source::detect(raw, raw.len() as u64).err().as_deref(),
+                Some(BINARY),
+                "{name}"
+            );
+        }
+
+        for text in [
+            "BM25 scoring notes\n",
+            "BM_long_ascii_line_without_reserved_zeroes\n",
+            "MZ_HEADER = 1\n",
+            "ID3,name,value\n",
+            "RIFF_NOTES = 'guitar'\n",
+            "BZh_header = True\n",
+            "BZh9_notes = True\n",
+        ] {
+            let codecs = Source::detect(text.as_bytes(), text.len() as u64).unwrap();
+            assert!(codecs[0] == Codec::Text(UTF_8, 0), "{text:?}");
+        }
+
+        let nul_blob = b"\x01\x02\x00\x00\x03\x04\xfe\x00\x10\x20";
+        assert_eq!(
+            Source::detect(nul_blob, nul_blob.len() as u64)
+                .err()
+                .as_deref(),
+            Some(AMBIGUOUS)
+        );
+
+        let config = Config::from_env();
+        let work = Work::for_test(&|| false);
+        for (filename, payload, expected_hint) in [
+            ("blob.xyz", nul_blob.as_slice(), "binary_hint=ambiguous_nul"),
+            (
+                "doc.pdf",
+                b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".as_slice(),
+                "binary_hint=signature",
+            ),
+        ] {
+            let path = dir.path().join(filename);
+            fs::write(&path, payload).unwrap();
+            let overview = serde_json::from_value(json!({
+                "absolute_file_path": path,
+            }))
+            .unwrap();
+            let out =
+                navigation::run(&navigation::Query::Overview(overview), &work, &config).unwrap();
+            let Output::Binary(status) = out else {
+                panic!("expected binary overview for {filename}");
+            };
+            assert!(status.contains("is_binary=true"), "{status}");
+            assert!(status.contains(expected_hint), "{status}");
+        }
+    }
+}

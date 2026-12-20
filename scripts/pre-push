@@ -14,6 +14,10 @@ cargo build --locked
 cargo clippy --locked --all-targets
 cargo test --locked
 
+cargo fmt --manifest-path smoke/Cargo.toml -- --check
+cargo clippy --manifest-path smoke/Cargo.toml --locked --all-targets
+cargo test --manifest-path smoke/Cargo.toml --locked
+
 echo "🔍 Running pre-push validation..."
 
 # Check if uv is available
@@ -26,7 +30,7 @@ echo "🔒 Checking uv.lock is up to date..."
 uv lock --check
 
 echo "📦 Installing dependencies..."
-uv sync --dev
+uv sync --locked --dev
 
 echo "🎨 Running ruff linting..."
 uv run ruff check .
@@ -34,11 +38,7 @@ uv run ruff check .
 echo "🎨 Checking code formatting..."
 uv run ruff format --check .
 
-echo "🔍 Running mypy type checking (linux + win32 typeshed)..."
-uv run mypy src
-uv run mypy --platform win32 src
-
 echo "🧪 Running tests..."
-uv run pytest --cov=src --cov-report=term-missing
+uv run python -m unittest discover -s tests/unit -p "test_*.py"
 
 echo "✅ All checks passed! Ready to push."

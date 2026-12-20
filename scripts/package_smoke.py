@@ -8,7 +8,6 @@ import os
 import shutil
 import subprocess
 import sys
-import sysconfig
 import tarfile
 import tempfile
 import tomllib
@@ -180,7 +179,7 @@ def artifacts(work: Path) -> tuple[Path, Path, str, Path]:
 
 
 @asynccontextmanager
-async def connect(command: list, work: Path, env: dict, *, old: bool = False):
+async def connect(command: list, work: Path, env: dict):
     print("Connecting", *command, flush=True)
     proc = await asyncio.create_subprocess_exec(
         *command, cwd=work, env=env, stdin=-1, stdout=-1
@@ -223,19 +222,14 @@ async def connect(command: list, work: Path, env: dict, *, old: bool = False):
         await rpc("notifications/initialized")
         tools = (await rpc("tools/list"))["result"]["tools"]
         names = [t["name"] for t in tools]
-        if old:
-            assert sorted(names) == sorted(
-                (set(TOOLS) - {"search"}) | {"search_directory", "search_content"}
-            )
-        else:
-            assert server["version"] == VERSION, server
-            assert sorted(names) == sorted(TOOLS)
-            for tool in tools:
-                write = tool["name"] in {"edit_content", "revert_edit"}
-                assert TOOLS[tool["name"]] in tool["description"].lower()
-                assert "outputSchema" not in tool
-                assert tool["annotations"]["readOnlyHint"] is not write
-                assert tool["annotations"]["destructiveHint"] is write
+        assert server["version"] == VERSION, server
+        assert sorted(names) == sorted(TOOLS)
+        for tool in tools:
+            write = tool["name"] in {"edit_content", "revert_edit"}
+            assert TOOLS[tool["name"]] in tool["description"].lower()
+            assert "outputSchema" not in tool
+            assert tool["annotations"]["readOnlyHint"] is not write
+            assert tool["annotations"]["destructiveHint"] is write
         probe = work / "probe.txt"
         probe.write_bytes(b"first\nknown evidence\nlast\n")
         text = await call(
@@ -257,62 +251,46 @@ async def connect(command: list, work: Path, env: dict, *, old: bool = False):
 
 
 async def migrate(
-    work: Path, env: dict, baseline: Path, wheel: Path, wheel_hash: str, native: Path
+    work: Path, env: dict, wheel: Path, wheel_hash: str, native: Path
 ) -> None:
     env = env | {"LARGEFILE_MAX_BACKUPS": "1"}
     root = work / "migration"
-    # Only the legacy client needs the locked comparison libraries from uv run.
-    assert sys.prefix != sys.base_prefix, "Run with uv run python"
     venv.create(root)
-    site = Path(
-        sysconfig.get_path("purelib", vars={"base": str(root), "platbase": str(root)})
-    )
-    assert site.is_relative_to(root)
-    (site / "comparison.pth").write_text(
-        f"import site; site.addsitedir({sysconfig.get_path('purelib')!a})\n",
-        encoding="utf-8",
-    )
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
     binary = root / BIN / EXE
-
-    def install(artifact: Path) -> None:
-        subprocess.run(
-            [
-                "uv",
-                "pip",
-                "install",
-                "--offline",
-                "--no-index",
-                "--no-deps",
-                "--python",
-                root,
-                artifact,
-            ],
-            cwd=work,
-            env=env,
-            check=True,
-            timeout=90,
-        )
-        executable(binary, wheel_hash if artifact == wheel else None)
+    subprocess.run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--offline",
+            "--no-index",
+            "--no-deps",
+            "--python",
+            root,
+            wheel,
+        ],
+        cwd=work,
+        env=env,
+        check=True,
+        timeout=90,
+    )
+    executable(binary, wheel_hash)
 
     target = work / "edit.py"
     original = 'def example():\r\n    return "café"\r\n'.encode()
-    target.write_bytes(original)
     changed = original.replace(b"example", b"updated")
+    target.write_bytes(changed)
+    backup_dir = Path(env["LARGEFILE_BACKUP_DIR"])
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    md5_8 = hashlib.md5(
+        os.path.normcase(os.path.abspath(str(target))).encode()
+    ).hexdigest()[:8]
+    stamp = "1730000000"
+    legacy = backup_dir / f"{target.name}.{md5_8}.{stamp}"
+    legacy.write_bytes(original)
     path = {"absolute_file_path": str(target)}
     change = {"search": "example", "replace": "updated"}
 
-    install(baseline)
-    async with connect([binary], work, env, old=True) as call:
-        result = json.loads(
-            await call("edit_content", **path, changes=[change], fuzzy=False)
-        )
-        legacy = Path(result["backup_created"])
-        assert legacy.read_bytes() == original and target.read_bytes() == changed
-        stamp = legacy.name.split(".")[-1]
-        assert stamp.isdecimal()
-
-    install(wheel)
     async with connect([binary], work, env) as call:
         assert "mode" in await call(
             "search_directory", reject=True, pattern="updated", **path
@@ -332,14 +310,10 @@ async def migrate(
         result = await call("edit_content", **path, changes=[change])
         assert "committed=true" in result and target.read_bytes() == changed
         backup = result.split("backup_id=")[1].split()[0]
-        saved = Path(env["LARGEFILE_BACKUP_DIR"]) / backup
+        saved = backup_dir / backup
         assert backup.startswith("lf2.") and list(saved.parent.iterdir()) == [saved]
         assert saved.read_bytes() == original
 
-    install(baseline)
-    async with connect([binary], work, env, old=True) as call:
-        error = await call("revert_edit", reject=True, **path, backup_id=backup)
-        assert "backup" in error.lower() and target.read_bytes() == changed
     subprocess.run(
         ["uv", "pip", "uninstall", "--python", root, "largefile"],
         cwd=work,
@@ -352,19 +326,17 @@ async def migrate(
         await call("revert_edit", **path, backup_id=backup)
         assert target.read_bytes() == original
     print(
-        "Upgrade, old ID, rollback, uninstall and recovery passed",
+        "Upgrade, old ID, uninstall and recovery passed",
         stamp,
         backup,
         digest(target),
     )
 
 
-async def smoke(work: Path, baseline: Path | None, receipt: Path | None) -> None:
+async def smoke(work: Path, receipt: Path | None) -> None:
     assert not work.is_relative_to(ROOT)
     native, wheel, wheel_hash, source = artifacts(work)
     if receipt:
-        if not baseline:
-            raise ValueError("A release receipt requires the migration test")
         (archive,) = DIST.glob(f"{PACKAGE}-*.zip")
         tested = {
             path.name: digest(path)
@@ -372,7 +344,6 @@ async def smoke(work: Path, baseline: Path | None, receipt: Path | None) -> None
                 archive,
                 wheel,
                 TARGET / "package" / f"{PACKAGE}.crate",
-                baseline,
             )
         }
     env = {
@@ -454,19 +425,11 @@ async def smoke(work: Path, baseline: Path | None, receipt: Path | None) -> None
         (installed,) = [p for p in cache.rglob(EXE) if p.parent.name == BIN]
         executable(installed, wheel_hash)
 
-    if baseline:
-        await migrate(work, env, baseline, wheel, wheel_hash, native)
+    await migrate(work, env, wheel, wheel_hash, native)
 
     if receipt:
         subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "-o",
-                "addopts=",
-                "tests/integration/test_native.py",
-            ],
+            ["cargo", "test", "--tests", "--locked", "--offline"],
             cwd=ROOT,
             env=env | {"LARGEFILE_TEST_BINARY": str(native)},
             check=True,
@@ -514,20 +477,9 @@ async def smoke(work: Path, baseline: Path | None, receipt: Path | None) -> None
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--local", action="store_true", required=True)
-    parser.add_argument("--baseline-wheel", type=Path)
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args()
     if not __debug__:
         parser.error("Verification requires Python assertions")
-    if args.baseline_wheel is not None:
-        args.baseline_wheel = args.baseline_wheel.resolve(strict=True)
-        if args.baseline_wheel.name != "largefile-1.1.0-py3-none-any.whl":
-            parser.error("Supply the original 1.1.0 wheel")
-        with zipfile.ZipFile(args.baseline_wheel) as old:
-            meta = BytesParser().parsebytes(
-                old.read("largefile-1.1.0.dist-info/METADATA")
-            )
-            assert meta["Name"] == "largefile" and meta["Version"] == "1.1.0"
-        print(args.baseline_wheel, digest(args.baseline_wheel))
     with tempfile.TemporaryDirectory() as directory:
-        asyncio.run(smoke(Path(directory).resolve(), args.baseline_wheel, args.receipt))
+        asyncio.run(smoke(Path(directory).resolve(), args.receipt))

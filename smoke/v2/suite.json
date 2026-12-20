@@ -558,8 +558,8 @@
         "web.ts": "function scale(x: number): number {\n  return x * 2;\n}\n",
         "view.jsx": "function Item() {\n  return <div/>;\n}\n",
         "view.tsx": "function Item(n: number) {\n  return <div>{n}</div>;\n}\n",
-        "math.rs": "fn scale(x: i32) -> i32 {\n    x * 2\n}\n",
-        "math.go": "package math\n\nfunc Scale(x int) int {\n    return x * 2\n}\n",
+        "math.rs": "enum Mode {\n    Fast,\n}\n\ntrait Scaler {\n    fn scale(&self, x: i32) -> i32 {\n        x * 2\n    }\n}\n",
+        "math.go": "package math\n\ntype Factor struct {\n    N int\n}\n\ntype Scaler interface {\n    Scale(x int) int\n}\n\nfunc (f Factor) Scale(x int) int {\n    return x * f.N\n}\n",
         "Math.java": "class Math {\n    int scale(int x) {\n        return x * 2;\n    }\n}\n"
       },
       "steps": [
@@ -658,16 +658,25 @@
           "arguments": {"absolute_file_path":{"path":"math.rs"}},
           "expect": {
             "match": {
-              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n1-3 function - fn scale\\(\\)\\n$"
+              "/content/0/text": "(?s)outline_status=ok .*symbols=3 .*delivery=complete.*\\n1-3 enum - enum Mode\\n5-9 trait - trait Scaler\\n6-8 function - fn scale\\(\\)\\n$"
             }
           }
         },
         {
           "call": "read_enclosing",
-          "arguments": {"absolute_file_path":{"path":"math.rs"},"line":2},
+          "arguments": {"absolute_file_path":{"path":"math.rs"},"line":7},
           "expect": {
             "values": {
-              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=b5e708a2e0b0c840b48c4abc52b106611090142b125251f27fb662fc05297fea total_lines=3 mode=enclosing enclosing_symbol=\"fn scale()\" span=1-3 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\nfn scale(x: i32) -> i32 {\n    x * 2\n}\n"
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=6daf2628fce36761828569034d9d37ecb6c7ba24e85c70afb6040afdc00a51ed total_lines=9 mode=enclosing enclosing_symbol=\"fn scale()\" span=6-8 start_line=6 end_line=8 lines_returned=3 slice=complete delivery=complete\n    fn scale(&self, x: i32) -> i32 {\n        x * 2\n    }\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.rs"},"line":7,"depth":2},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=6daf2628fce36761828569034d9d37ecb6c7ba24e85c70afb6040afdc00a51ed total_lines=9 mode=enclosing enclosing_symbol=\"trait Scaler\" span=5-9 start_line=5 end_line=9 lines_returned=5 slice=complete delivery=complete\ntrait Scaler {\n    fn scale(&self, x: i32) -> i32 {\n        x * 2\n    }\n}\n"
             }
           }
         },
@@ -676,7 +685,7 @@
           "arguments": {"absolute_file_path":{"path":"math.go"}},
           "expect": {
             "match": {
-              "/content/0/text": "(?s)outline_status=ok .*delivery=complete.*\\n3-5 function - func Scale\\(\\)\\n$"
+              "/content/0/text": "(?s)outline_status=ok .*symbols=3 .*delivery=complete.*\\n3-5 struct - struct Factor\\n7-9 interface - interface Scaler\\n11-13 method - Scale\\(\\)\\n$"
             }
           }
         },
@@ -685,7 +694,16 @@
           "arguments": {"absolute_file_path":{"path":"math.go"},"line":4},
           "expect": {
             "values": {
-              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=30efc39260221c7e43d95bd2a16760d9403443a16e0b20e5d9fc689261b0edbb total_lines=5 mode=enclosing enclosing_symbol=\"func Scale()\" span=3-5 start_line=3 end_line=5 lines_returned=3 slice=complete delivery=complete\nfunc Scale(x int) int {\n    return x * 2\n}\n"
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=442df6e3731ff2f999f4635cd36b6506941f0a9363d2a9272c6926cb7a21544e total_lines=13 mode=enclosing enclosing_symbol=\"struct Factor\" span=3-5 start_line=3 end_line=5 lines_returned=3 slice=complete delivery=complete\ntype Factor struct {\n    N int\n}\n"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"math.go"},"line":12},
+          "expect": {
+            "values": {
+              "/content/0/text": "scope=complete encoding=UTF-8 content_hash=442df6e3731ff2f999f4635cd36b6506941f0a9363d2a9272c6926cb7a21544e total_lines=13 mode=enclosing enclosing_symbol=\"Scale()\" span=11-13 start_line=11 end_line=13 lines_returned=3 slice=complete delivery=complete\nfunc (f Factor) Scale(x int) int {\n    return x * f.N\n}\n"
             }
           }
         },
@@ -2461,6 +2479,621 @@
           }
         }
       ]
+    },
+    {
+      "id": "search.deprecated-alias",
+      "input": {
+        "sample.txt": "begin\nalpha one\nmiddle\nALPHA two\nend\n",
+        ".gitignore": "*.log\n",
+        ".hidden.log": "ok\nERROR boom\n"
+      },
+      "steps": [
+        {
+          "call": "search_content",
+          "arguments": {"absolute_file_path":{"path":"sample.txt"},"pattern":"alpha"},
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=2 files_searched=1 excluded=0 .* shown=2 delivery=complete\\n\\[1\\] \"sample\\.txt\"\\n1- begin\\n2:1 alpha one\\n3- middle\\n4:1 ALPHA two\\n5- end$"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"sample.txt"},
+            "pattern": "alpha",
+            "fuzzy": false,
+            "case_sensitive": true,
+            "context_lines": 0
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=1 files_searched=1 .* shown=1 delivery=complete\\n\\[1\\] \"sample\\.txt\"\\n2:1 alpha one$"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":".hidden.log"},
+            "pattern": "ERROR",
+            "context_lines": 0
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=1 files_searched=1 excluded=0 .* shown=1 delivery=complete\\n\\[1\\] \"\\.hidden\\.log\"\\n2:1 ERROR boom$"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"sample.txt"},
+            "pattern": "^ALPHA\\s+two$",
+            "regex": true,
+            "case_sensitive": true,
+            "count_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=1 files_searched=1 .* shown=1 delivery=complete\\n\\[1\\] \"sample\\.txt\" matches=1$"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"sample.txt"},
+            "pattern": "alpha",
+            "invert": true,
+            "count_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=3 files_searched=1 .* shown=1 delivery=complete\\n\\[1\\] \"sample\\.txt\" matches=3$"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"sample.txt"},
+            "pattern": "alpha",
+            "max_results": 1,
+            "locations_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=2 .* shown=1 delivery=clipped continuation=\\S+\\n\\[1\\] \"sample\\.txt\"\\n2:1$"
+            }
+          },
+          "capture": {
+            "alias_cursor": {"from":"/content/0/text","match":" continuation=(\\S+)","group":1}
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {
+            "absolute_file_path": {"path":"sample.txt"},
+            "pattern": "alpha",
+            "max_results": 1,
+            "locations_only": true,
+            "continuation": {"ref":"alias_cursor"}
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=suffix observed_matches=1 .* counts=from_cursor .* shown=1 delivery=complete\\n\\[1\\] \"sample\\.txt\"\\n4:1$"
+            }
+          }
+        },
+        {
+          "call": "search_content",
+          "arguments": {"absolute_file_path":{"path":"sample.txt"},"pattern":"alpha","fuzzy":true},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search_content",
+          "arguments": {"absolute_file_path":{"path":"sample.txt"},"pattern":"alpha","fuzzy":"false"},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search_content",
+          "arguments": {"absolute_file_path":"sample.txt","pattern":"alpha"},
+          "expect": {"errorCode":-32602}
+        },
+        {
+          "call": "search_content",
+          "arguments": {"absolute_file_path":{"path":"sample.txt"},"pattern":"alpha","extra":1},
+          "expect": {"errorCode":-32602}
+        }
+      ]
+    },
+    {
+      "id": "search.literal-braces.bom-gitignore",
+      "input": {
+        ".gitignore": "\ufefffile{1,2}.txt\n",
+        "file1.txt": "hit\n",
+        "file2.txt": "hit\n",
+        "file{1,2}.txt": "hit\n"
+      },
+      "steps": [
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"file1.txt"},{"path":"file2.txt"},{"path":"file{1,2}.txt"}],
+            "pattern": "hit",
+            "mode": "literal",
+            "locations_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=2 files_searched=2 excluded=1 .*shown=2 delivery=complete\\n\\[1\\] \"file1\\.txt\"\\n1:1\\n\\[2\\] \"file2\\.txt\"\\n1:1$"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "edit.encoding-guards-and-roundtrip",
+      "input": {
+        "cp.txt": {"file":"read-data/cp.bin"},
+        "no16.txt": {"file":"read-data/no16.bin"},
+        "u16le.txt": {"file":"read-data/u16le.bin"},
+        "u16be.txt": {"file":"read-data/u16be.bin"},
+        "u7.txt": "+/v8-caf+AOk\n"
+      },
+      "steps": [
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"cp.txt"},
+            "changes": [{"search":"café","replace":"tea"}]
+          },
+          "expect": {
+            "files": {"cp.txt":{"file":"read-data/cp.bin"}},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {
+              "/content/0/text": "^committed=false\\nInvalid or incomplete encoded text\\. Check the file encoding"
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"no16.txt"},
+            "changes": [{"search":"A long test line without signature.","replace":"changed"}]
+          },
+          "expect": {
+            "files": {"no16.txt":{"file":"read-data/no16.bin"}},
+            "values": {"/content/0/type":"text"},
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nAmbiguous encoding is read-only"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"u16le.txt"},
+            "changes": [{"search":"café ☕","replace":"tea 🍵"}]
+          },
+          "expect": {
+            "values": {"/content/0/type":"text"},
+            "match": {"/content/0/text":"^committed=true backup_id=lf2\\.\\S+ content_hash=[0-9a-f]{64}\\n@@ line "}
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u16le.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "^encoding=UTF-16LE scope=complete total_lines=3 content_hash=[0-9a-f]{64} start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\\none\\ntea 🍵\\nfinal$"
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"u16le.txt"}},
+          "expect": {
+            "files": {"u16le.txt":{"file":"read-data/u16le.bin"}},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b$"
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"u16be.txt"},
+            "changes": [{"search":"café ☕","replace":"tea 🍵"}]
+          },
+          "expect": {
+            "values": {"/content/0/type":"text"},
+            "match": {"/content/0/text":"^committed=true backup_id=lf2\\.\\S+ content_hash=[0-9a-f]{64}\\n@@ line "}
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"u16be.txt"}},
+          "expect": {
+            "files": {"u16be.txt":{"file":"read-data/u16be.bin"}},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9$"
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"u7.txt"},
+            "changes": [{"search":"café","replace":"thé"}]
+          },
+          "expect": {
+            "files": {"u7.txt":"+/v8-th+AOk-\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {"/content/0/text":"^committed=true backup_id=lf2\\.\\S+ content_hash=[0-9a-f]{64}\\n@@ line "}
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {"absolute_file_path":{"path":"u7.txt"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "^encoding=UTF-7 scope=complete total_lines=1 content_hash=[0-9a-f]{64} start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\\nthé\\n$"
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"u7.txt"}},
+          "expect": {
+            "files": {"u7.txt":"+/v8-caf+AOk\n"},
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "^committed=true backup_id=lf2\\.\\S+ content_hash=12c72fb92328b860b4e07ac376595c9d4e19b427fa667b62d1f8af7664654e4f$"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "files": {
+          "cp.txt": {"file":"read-data/cp.bin"},
+          "no16.txt": {"file":"read-data/no16.bin"},
+          "u16le.txt": {"file":"read-data/u16le.bin"},
+          "u16be.txt": {"file":"read-data/u16be.bin"},
+          "u7.txt": "+/v8-caf+AOk\n"
+        }
+      }
+    },
+    {
+      "id": "workflow.navigate-preview-edit-verify",
+      "input": {
+        "src/OrderService.java": "package orders;\n\npublic class OrderService {\n    public String findOrder(String id) {\n        return id.trim();\n    }\n\n    public int applyDiscount(int subtotal) {\n        int discountRate = 5;\n        return subtotal - (subtotal * discountRate / 100);\n    }\n\n    public boolean cancelOrder(String id) {\n        return !id.isEmpty();\n    }\n}\n"
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"src/OrderService.java"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)^scope=complete encoding=UTF-8 content_hash=[0-9a-f]{64} total_lines=16 outline_status=ok .*symbols=4 changed_symbols=0 .*delivery=complete\\n3-16 class - class OrderService\\n4-6 method - findOrder\\(\\)\\n8-11 method - applyDiscount\\(\\)\\n13-15 method - cancelOrder\\(\\)\\n$"
+            }
+          },
+          "capture": {
+            "overview_hash": {"from":"/content/0/text","match":"content_hash=([0-9a-f]{64}) ","group":1}
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"src/OrderService.java"}],
+            "pattern": "discountRate = 5",
+            "mode": "literal",
+            "context_lines": 1
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=1 files_searched=1 .* shown=1 delivery=complete\\n\\[1\\] \"OrderService\\.java\"\\n8-     public int applyDiscount\\(int subtotal\\) \\{\\n9:13         int discountRate = 5;\\n10-         return subtotal - \\(subtotal \\* discountRate / 100\\);$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"src/OrderService.java"},"line":9},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)^scope=complete encoding=UTF-8 content_hash=[0-9a-f]{64} total_lines=16 mode=enclosing enclosing_symbol=\"applyDiscount\\(\\)\" span=8-11 start_line=8 end_line=11 lines_returned=4 slice=complete delivery=complete\\n    public int applyDiscount\\(int subtotal\\) \\{\\n        int discountRate = 5;\\n        return subtotal - \\(subtotal \\* discountRate / 100\\);\\n    \\}\\n$"
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"src/OrderService.java"},
+            "changes": [
+              {
+                "search": "        int discountRate = 5;",
+                "replace": "        int discountRate = 10;\n        int cap = 50;"
+              }
+            ],
+            "preview": true
+          },
+          "expect": {
+            "files": {
+              "src/OrderService.java": "package orders;\n\npublic class OrderService {\n    public String findOrder(String id) {\n        return id.trim();\n    }\n\n    public int applyDiscount(int subtotal) {\n        int discountRate = 5;\n        return subtotal - (subtotal * discountRate / 100);\n    }\n\n    public boolean cancelOrder(String id) {\n        return !id.isEmpty();\n    }\n}\n"
+            },
+            "values": {"/content/0/type":"text"},
+            "match": {
+              "/content/0/text": "(?s)^committed=false preview=true content_hash=[0-9a-f]{64} proposed_hash=[0-9a-f]{64}\\n@@ line .*\\-        int discountRate = 5;\\n\\+        int discountRate = 10;\\n\\+        int cap = 50;"
+            }
+          }
+        },
+        {
+          "call": "revert_edit",
+          "arguments": {"absolute_file_path":{"path":"src/OrderService.java"}},
+          "expect": {
+            "isError": true,
+            "match": {"/content/0/text":"^committed=false\\nNo matching backup"}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"src/OrderService.java"},
+            "changes": [
+              {
+                "search": "        int discountRate = 5;",
+                "replace": "        int discountRate = 10;\n        int cap = 50;"
+              }
+            ],
+            "expected_hash": {"ref":"overview_hash"}
+          },
+          "expect": {
+            "files": {
+              "src/OrderService.java": "package orders;\n\npublic class OrderService {\n    public String findOrder(String id) {\n        return id.trim();\n    }\n\n    public int applyDiscount(int subtotal) {\n        int discountRate = 10;\n        int cap = 50;\n        return subtotal - (subtotal * discountRate / 100);\n    }\n\n    public boolean cancelOrder(String id) {\n        return !id.isEmpty();\n    }\n}\n"
+            },
+            "values": {"/content/0/type":"text"},
+            "match": {"/content/0/text":"^committed=true backup_id=lf2\\.\\S+ content_hash=[0-9a-f]{64}\\n@@ line "}
+          }
+        },
+        {
+          "call": "get_overview",
+          "arguments": {
+            "absolute_file_path": {"path":"src/OrderService.java"},
+            "changed_lines": [[9,10]]
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)total_lines=17 outline_status=ok .*symbols=4 changed_symbols=2 .*delivery=complete\\n3-17 class modified class OrderService\\n4-6 method - findOrder\\(\\)\\n8-12 method modified applyDiscount\\(\\)\\n14-16 method - cancelOrder\\(\\)\\n$"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "files": {
+          "src/OrderService.java": "package orders;\n\npublic class OrderService {\n    public String findOrder(String id) {\n        return id.trim();\n    }\n\n    public int applyDiscount(int subtotal) {\n        int discountRate = 10;\n        int cap = 50;\n        return subtotal - (subtotal * discountRate / 100);\n    }\n\n    public boolean cancelOrder(String id) {\n        return !id.isEmpty();\n    }\n}\n"
+        }
+      }
+    },
+    {
+      "id": "workflow.markdown-multi-doc-research",
+      "input": {
+        "docs/auth.md": "# SDK Guide\n\n## Authentication\n```inline``` header token format:\n    ## not a heading\n\n```sh\n# comment inside fence\nexport TOKEN=dev\n```\n\n### Bearer Tokens\nSend `Authorization: Bearer <token>` with a 15m TTL.\n\n## Retries\nUse exponential backoff on HTTP 429.\n",
+        "docs/chat.md": "# Chat API\n\n## Streaming\nEvents arrive over SSE frames.\n",
+        "docs/cli.md": "# CLI Reference\n\n## Login\nPass `--auth Bearer` for CI jobs.\n"
+      },
+      "steps": [
+        {
+          "call": "get_overview",
+          "arguments": {"absolute_file_path":{"path":"docs/auth.md"}},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)total_lines=16 outline_status=ok .*symbols=4 changed_symbols=0 search_hints=\\[\"# \",\"## \",\"### \"\\] slice=complete delivery=complete\\n1-16 h1 - SDK Guide\\n3-14 h2 - Authentication\\n12-14 h3 - Bearer Tokens\\n15-16 h2 - Retries\\n$"
+            }
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"docs/auth.md"},{"path":"docs/chat.md"},{"path":"docs/cli.md"}],
+            "pattern": "Bearer",
+            "mode": "literal"
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=3 files_searched=3 .* shown=3 delivery=complete\\n\\[1\\] \"auth\\.md\"\\n12:5 ### Bearer Tokens\\n13:22 Send `Authorization: Bearer <token>` with a 15m TTL\\.\\n\\[3\\] \"cli\\.md\"\\n4:14 Pass `--auth Bearer` for CI jobs\\.$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"docs/auth.md"},"line":13,"depth":1},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)^scope=complete encoding=UTF-8 content_hash=[0-9a-f]{64} total_lines=16 mode=enclosing enclosing_symbol=\"### Bearer Tokens\" span=12-14 start_line=12 end_line=14 lines_returned=3 slice=complete delivery=complete\\n### Bearer Tokens\\nSend `Authorization: Bearer <token>` with a 15m TTL\\.\\n\\n$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"docs/auth.md"},"line":13,"depth":2},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)^scope=complete encoding=UTF-8 content_hash=[0-9a-f]{64} total_lines=16 mode=enclosing enclosing_symbol=\"## Authentication\" span=3-14 start_line=3 end_line=14 lines_returned=12 slice=complete delivery=complete\\n## Authentication\\n```inline``` header token format:\\n"
+            }
+          },
+          "capture": {
+            "auth_hash": {"from":"/content/0/text","match":"content_hash=([0-9a-f]{64}) ","group":1}
+          }
+        },
+        {
+          "call": "read_content",
+          "arguments": {
+            "absolute_file_path": {"path":"docs/auth.md"},
+            "mode": "semantic",
+            "pattern": "## Retries"
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)match_line=15 mode=semantic enclosing_symbol=\"## Retries\" span=15-16 start_line=15 end_line=16 lines_returned=2 slice=complete delivery=complete\\n## Retries\\nUse exponential backoff on HTTP 429\\.\\n$"
+            }
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"docs/auth.md"},
+            "changes": [
+              {
+                "search": "with a 15m TTL.",
+                "replace": "with a 5m TTL.\nRotate refresh tokens daily."
+              }
+            ],
+            "expected_hash": {"ref":"auth_hash"}
+          },
+          "expect": {
+            "values": {"/content/0/type":"text"},
+            "match": {"/content/0/text":"^committed=true backup_id=lf2\\.\\S+ content_hash=[0-9a-f]{64}\\n@@ line "}
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"docs/auth.md"},"line":13,"depth":1},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)total_lines=17 mode=enclosing enclosing_symbol=\"### Bearer Tokens\" span=12-15 start_line=12 end_line=15 lines_returned=4 slice=complete delivery=complete\\n### Bearer Tokens\\nSend `Authorization: Bearer <token>` with a 5m TTL\\.\\nRotate refresh tokens daily\\.\\n\\n$"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "files": {
+          "docs/auth.md": "# SDK Guide\n\n## Authentication\n```inline``` header token format:\n    ## not a heading\n\n```sh\n# comment inside fence\nexport TOKEN=dev\n```\n\n### Bearer Tokens\nSend `Authorization: Bearer <token>` with a 5m TTL.\nRotate refresh tokens daily.\n\n## Retries\nUse exponential backoff on HTTP 429.\n"
+        }
+      }
+    },
+    {
+      "id": "workflow.multi-file-search-paginate-and-refactor",
+      "input": {
+        "src/auth.py": "LEGACY_TIMEOUT = 30\n\ndef check_token(tok):\n    return len(tok) > 0\n",
+        "src/routes.py": "def get_user():\n    return fetch(timeout=LEGACY_TIMEOUT)\n\ndef list_users():\n    return fetch_all(timeout=LEGACY_TIMEOUT)\n",
+        "src/util.py": "def default_budget():\n    return LEGACY_TIMEOUT * 2\n",
+        "docs/notes.md": "# Migration\nReplace LEGACY_TIMEOUT in Python modules.\n"
+      },
+      "steps": [
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [
+              {"path":"src/auth.py"},
+              {"path":"src/routes.py"},
+              {"path":"src/util.py"},
+              {"path":"docs/notes.md"}
+            ],
+            "pattern": "LEGACY_TIMEOUT",
+            "mode": "literal",
+            "include_pattern": "*.py",
+            "max_results": 2
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=4 files_searched=3 excluded=1 .* shown=2 delivery=clipped continuation=\\S+\\n\\[1\\] \"auth\\.py\"\\n1:1 LEGACY_TIMEOUT = 30\\n\\[2\\] \"routes\\.py\"\\n2:26     return fetch\\(timeout=LEGACY_TIMEOUT\\)$"
+            }
+          },
+          "capture": {
+            "next_page": {"from":"/content/0/text","match":" continuation=(\\S+)","group":1}
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [
+              {"path":"src/auth.py"},
+              {"path":"src/routes.py"},
+              {"path":"src/util.py"},
+              {"path":"docs/notes.md"}
+            ],
+            "pattern": "LEGACY_TIMEOUT",
+            "mode": "literal",
+            "include_pattern": "*.py",
+            "max_results": 2,
+            "continuation": {"ref":"next_page"}
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=suffix observed_matches=2 files_searched=2 .* counts=from_cursor .* shown=2 delivery=complete\\n\\[2\\] \"routes\\.py\"\\n5:30     return fetch_all\\(timeout=LEGACY_TIMEOUT\\)\\n\\[3\\] \"util\\.py\"\\n2:12     return LEGACY_TIMEOUT \\* 2$"
+            }
+          }
+        },
+        {
+          "call": "read_enclosing",
+          "arguments": {"absolute_file_path":{"path":"src/routes.py"},"line":2},
+          "expect": {
+            "match": {
+              "/content/0/text": "(?s)^scope=complete encoding=UTF-8 content_hash=[0-9a-f]{64} total_lines=5 mode=enclosing enclosing_symbol=\"def get_user\\(\\)\" span=1-2 "
+            }
+          },
+          "capture": {
+            "routes_hash": {"from":"/content/0/text","match":"content_hash=([0-9a-f]{64}) ","group":1}
+          }
+        },
+        {
+          "call": "edit_content",
+          "arguments": {
+            "absolute_file_path": {"path":"src/routes.py"},
+            "changes": [
+              {"search":"fetch(timeout=LEGACY_TIMEOUT)","replace":"fetch(timeout=DEFAULT_TIMEOUT)"},
+              {"search":"fetch_all(timeout=LEGACY_TIMEOUT)","replace":"fetch_all(timeout=DEFAULT_TIMEOUT)"}
+            ],
+            "expected_hash": {"ref":"routes_hash"}
+          },
+          "expect": {
+            "values": {"/content/0/type":"text"},
+            "match": {"/content/0/text":"^committed=true backup_id=lf2\\.\\S+ content_hash=[0-9a-f]{64}\\n@@ line "}
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [
+              {"path":"src/auth.py"},
+              {"path":"src/routes.py"},
+              {"path":"src/util.py"},
+              {"path":"docs/notes.md"}
+            ],
+            "pattern": "LEGACY_TIMEOUT",
+            "mode": "literal",
+            "include_pattern": "*.py",
+            "count_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=2 files_searched=3 excluded=1 .* shown=2 delivery=complete\\n\\[1\\] \"auth\\.py\" matches=1\\n\\[3\\] \"util\\.py\" matches=1$"
+            }
+          }
+        },
+        {
+          "call": "search",
+          "arguments": {
+            "paths": [{"path":"src/routes.py"}],
+            "pattern": "DEFAULT_TIMEOUT",
+            "mode": "literal",
+            "count_only": true
+          },
+          "expect": {
+            "match": {
+              "/content/0/text": "^scope=complete total_matches=2 files_searched=1 .* shown=1 delivery=complete\\n\\[1\\] \"routes\\.py\" matches=2$"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "files": {
+          "src/routes.py": "def get_user():\n    return fetch(timeout=DEFAULT_TIMEOUT)\n\ndef list_users():\n    return fetch_all(timeout=DEFAULT_TIMEOUT)\n"
+        }
+      }
     }
   ]
 }

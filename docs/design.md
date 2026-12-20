@@ -2,7 +2,7 @@
 
 ## Process and protocol
 
-The native ZIP, Cargo package and platform wheel provide the same Rust command, `largefile-mcp`. The Python implementation and its dependencies remain available for [performance comparisons](performance.md) and migration tests. The server runs locally and inherits the launching user's filesystem access. Restrict its privileges and protect the backup store. Ignore rules filter directory walks and provide no security boundary.
+The native ZIP, Cargo package and platform wheel provide the same Rust command, `largefile-mcp`. The server runs locally and inherits the launching user's filesystem access. Restrict its privileges and protect the backup store. Ignore rules filter directory walks and provide no security boundary.
 
 [`main.rs`](../src/main.rs) connects standard input and output to the Rust MCP SDK. Standard output carries only protocol messages. [`server.rs`](../src/server.rs) handles discovery, validation, dispatch and cancellation. The transport allows 16 in-flight requests and holds a slot until the reply is sent. Up to four workers run blocking operations. Excess work can receive a busy error. Send distinct request IDs and correlate replies by ID.
 
