@@ -27,8 +27,6 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then add 
 
 Prebuilt wheels cover Windows (x64, ARM64), macOS 11+ (Intel, Apple silicon), and Linux (x64/ARM64 glibc 2.35+, x64 musl 1.2+); unsupported platforms fall back to Python 1.1.0 unless pinned to `largefile>=2.0.0`.
 
-If a Windows upgrade left `largefile-mcp` reporting `No module named 'src'`, see [Windows upgrade recovery](docs/configuration.md#windows-upgrade-recovery).
-
 ### Without Python
 
 ```bash
