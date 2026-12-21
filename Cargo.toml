@@ -7,7 +7,7 @@ license = "MIT"
 description = "Local MCP server for reading, searching and editing large files"
 repository = "https://github.com/peteretelej/largefile"
 readme = "README.md"
-include = ["/src/**/*.rs", "/Cargo.lock", "/README.md", "/LICENSE", "/THIRD_PARTY_NOTICES.txt"]
+include = ["/src/**/*.rs", "/build.rs", "/windows/legacy.py", "/Cargo.lock", "/README.md", "/LICENSE", "/THIRD_PARTY_NOTICES.txt"]
 
 [[bin]]
 name = "largefile-mcp"

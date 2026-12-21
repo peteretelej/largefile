@@ -41,6 +41,8 @@ python scripts/package_smoke.py --local --receipt target/smoke.json
 
 This checks a native ZIP, Cargo installation from the extracted crate, pip, uv tool and uvx outside the checkout. It connects, discovers the tools, reads a known line and checks shutdown. The migration test installs the wheel into an isolated virtual environment, restores a legacy 1.1.0 decimal backup, creates a native `lf2.*` backup, uninstalls the wheel, and recovers using the standalone native executable. Requesting a new receipt also runs the Rust integration test suite against the extracted ZIP executable (`LARGEFILE_TEST_BINARY`). The receipt is created only on success. Keep the previous evidence separately before repeating the check.
 
+On Windows, the package check also asks uv to generate the 1.1.0 launcher from a minimal offline wheel. It keeps that launcher running during an upgrade, connects through the public command, then verifies that a forced reinstall restores direct native launch. Only Windows wheels contain the compatibility module and its path-only `.pth` file.
+
 Run the [Smokepod black-box checks](../smoke/README.md) against an installed server to verify the public tool contract on disposable files.
 
 ## Changes and review
