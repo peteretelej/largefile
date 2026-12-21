@@ -3,6 +3,10 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
+## 2.0.2 (2026-12-21)
+
+- Keep `largefile-mcp` working on Windows when `uv` upgrades the server but cannot replace a running 1.x launcher.
+
 ## 2.0.1 (2026-12-20)
 
 - Keep `search_content` as a temporary deprecated single-file alias delegating to `search` (`regex` maps to `mode`, explicit `fuzzy=true` returns a clear error, directories point to `search`) so existing prompts and repo instructions keep working while migrating to `search`. `search_directory` remains retired.
