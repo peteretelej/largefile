@@ -39,6 +39,10 @@ build-backend = "maturin"
 [tool.maturin]
 bindings = "bin"
 locked = true
+include = [
+    { path = "main.py", from = "out-dir", to = "_largefile_legacy/src/" },
+    { path = "largefile_legacy.pth", from = "out-dir", to = "" },
+]
 
 [tool.uv]
 package = false

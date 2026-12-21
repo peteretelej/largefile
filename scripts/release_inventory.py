@@ -17,7 +17,14 @@ import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from scripts.package_smoke import NOTICES, PACKAGE, VERSION, architecture, digest
+from scripts.package_smoke import (
+    NOTICES,
+    PACKAGE,
+    VERSION,
+    WHEEL_BUILD_FILES,
+    architecture,
+    digest,
+)
 
 REPO = "peteretelej/largefile"
 TAG = f"v{VERSION}"
@@ -303,6 +310,7 @@ def check_crate(path: Path, commit: str) -> None:
         "Cargo.lock",
         "README.md",
         ".cargo_vcs_info.json",
+        *WHEEL_BUILD_FILES,
         *NOTICES,
     }
     expected.update(p.as_posix() for p in Path("src").rglob("*.rs"))
@@ -325,7 +333,6 @@ def check_crate(path: Path, commit: str) -> None:
                 normalized = tomllib.loads(data.decode())
                 generated = dict.fromkeys(
                     (
-                        "build",
                         "autolib",
                         "autobins",
                         "autoexamples",
@@ -334,6 +341,7 @@ def check_crate(path: Path, commit: str) -> None:
                     ),
                     False,
                 )
+                generated["build"] = "build.rs"
                 deps = {
                     k: ({"version": v} if isinstance(v, str) else v)
                     for k, v in source["dependencies"].items()

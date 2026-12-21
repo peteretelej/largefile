@@ -33,3 +33,5 @@ scripts/native-build text eol=lf
 /LICENSE text eol=lf
 /THIRD_PARTY_NOTICES.txt text eol=lf
 /src/**/*.rs text eol=lf
+/build.rs text eol=lf
+/windows/legacy.py text eol=lf

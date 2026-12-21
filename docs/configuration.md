@@ -59,3 +59,11 @@ Positive integer settings clamp to at least one. For the two boolean settings, o
 ## Moving from Python 1.1.0
 
 The native reader streams data. You can remove `LARGEFILE_MEMORY_THRESHOLD_MB`, `LARGEFILE_MMAP_THRESHOLD_MB` and `LARGEFILE_STREAMING_CHUNK_SIZE`. The native server also ignores `LARGEFILE_SIMILAR_MATCH_LIMIT`, `LARGEFILE_SIMILAR_MATCH_THRESHOLD` and `LARGEFILE_LOG_LEVEL`. Only [filename matching](API.md#find_files) supports fuzzy search.
+
+### Windows upgrade recovery
+
+If you use the [uvx configuration](../README.md#quick-start), keep it unchanged.
+
+If you installed with `uv tool install largefile` and run `largefile-mcp` directly, close all clients using Largefile before upgrading. Windows can prevent uv from replacing a running launcher (error 32). The old launcher may then report `ModuleNotFoundError: No module named 'src'` even when `uv tool list` shows 2.x.
+
+After closing the clients, run `uv tool install --force largefile` to replace the launcher. A plain `uv tool upgrade` can report `Nothing to upgrade` while the old launcher remains. Reconnect and refresh the tool list. If the error persists, compare `where.exe largefile-mcp` with `uv tool dir --bin` to check for another installation earlier on `PATH`.

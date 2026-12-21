@@ -27,6 +27,7 @@ PACKAGE = f"largefile-{VERSION}"
 BIN = "Scripts" if os.name == "nt" else "bin"
 EXE = "largefile-mcp.exe" if os.name == "nt" else "largefile-mcp"
 NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES.txt")
+WHEEL_BUILD_FILES = ("build.rs", "windows/legacy.py")
 TOOLS = {
     "read_content": "line",
     "read_enclosing": "definition",
@@ -100,6 +101,7 @@ def artifacts(work: Path) -> tuple[Path, Path, str, Path]:
             "Cargo.toml",
             "Cargo.toml.orig",
             ".cargo_vcs_info.json",
+            *WHEEL_BUILD_FILES,
             "README.md",
             *NOTICES,
         }
@@ -144,9 +146,16 @@ def artifacts(work: Path) -> tuple[Path, Path, str, Path]:
     with zipfile.ZipFile(wheel) as package:
         info_dir = f"{PACKAGE}.dist-info/"
         script = f"{PACKAGE}.data/scripts/{EXE}"
-        assert [
+        files = [script]
+        if host.endswith("-windows-msvc"):
+            bridge = "_largefile_legacy/src/main.py"
+            paths = "largefile_legacy.pth"
+            files.extend([bridge, paths])
+            assert package.read(bridge) == (ROOT / "windows/legacy.py").read_bytes()
+            assert package.read(paths) == b"_largefile_legacy\n"
+        assert sorted(
             name for name in package.namelist() if not name.startswith(info_dir)
-        ] == [script]
+        ) == sorted(files)
         assert info_dir + "entry_points.txt" not in package.namelist()
         assert (package.getinfo(script).external_attr >> 16) & 0o111
         metadata = BytesParser().parsebytes(package.read(info_dir + "METADATA"))
@@ -333,6 +342,94 @@ async def migrate(
     )
 
 
+def legacy_wheel(folder: Path) -> None:
+    # Let uv generate the actual 1.1.0 launcher without fetching the old server's dependencies.
+    info = "largefile-1.1.0.dist-info"
+    with zipfile.ZipFile(folder / "largefile-1.1.0-py3-none-any.whl", "w") as package:
+        package.writestr(
+            f"{info}/METADATA",
+            "Metadata-Version: 2.1\nName: largefile\nVersion: 1.1.0\n",
+        )
+        package.writestr(
+            f"{info}/WHEEL",
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        package.writestr(
+            f"{info}/entry_points.txt",
+            "[console_scripts]\nlargefile-mcp = src.main:cli_main\n",
+        )
+        package.writestr("src/__init__.py", "")
+        package.writestr(
+            "src/main.py",
+            "def cli_main():\n    print('ready', flush=True)\n    input()\n",
+        )
+        record = f"{info}/RECORD"
+        package.writestr(
+            record, "".join(f"{p},,\n" for p in [*package.namelist(), record])
+        )
+
+
+async def windows_upgrade(work: Path, env: dict, wheel: Path, wheel_hash: str) -> None:
+    folder = work / "upgrade"
+    folder.mkdir()
+    legacy_wheel(folder)
+    env = env | {
+        "UV_TOOL_DIR": str(folder / "tools"),
+        "UV_TOOL_BIN_DIR": str(folder / "bin"),
+    }
+
+    async def tool(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return await asyncio.to_thread(
+            subprocess.run,
+            [
+                "uv",
+                "tool",
+                *args,
+                "--offline",
+                "--no-index",
+                "--find-links",
+                folder,
+                "largefile",
+            ],
+            cwd=work,
+            env=env,
+            check=check,
+            timeout=90,
+            stderr=subprocess.PIPE if not check else None,
+        )
+
+    await tool("install")
+    public = folder / "bin" / EXE
+    old_hash = digest(public)
+    shutil.copyfile(wheel, folder / wheel.name)
+    old = await asyncio.create_subprocess_exec(
+        public, cwd=work, env=env, stdin=-1, stdout=-1
+    )
+    try:
+        assert (await asyncio.wait_for(old.stdout.readline(), 15)).strip() == b"ready"
+        upgrade = await tool("upgrade", check=False)
+        executable(folder / "tools" / "largefile" / BIN / EXE, wheel_hash)
+        if upgrade.returncode:
+            assert b"os error 32" in upgrade.stderr, upgrade.stderr
+            executable(public, old_hash)
+        else:
+            executable(public, wheel_hash)
+        async with connect([public], work, env):
+            pass
+    finally:
+        try:
+            await asyncio.wait_for(old.communicate(b"\n"), 15)
+        except TimeoutError:
+            old.kill()
+            await old.wait()
+            raise
+    assert old.returncode == 0
+    await tool("install", "--force")
+    executable(public, wheel_hash)
+    async with connect([public], work, env):
+        pass
+
+
 async def smoke(work: Path, receipt: Path | None) -> None:
     assert not work.is_relative_to(ROOT)
     native, wheel, wheel_hash, source = artifacts(work)
@@ -409,6 +506,9 @@ async def smoke(work: Path, receipt: Path | None) -> None:
     executable(work / "bin" / EXE, wheel_hash)
     async with connect([work / "bin" / EXE], work, env):
         pass
+
+    if os.name == "nt":
+        await windows_upgrade(work, env, wheel, wheel_hash)
 
     cache = work / "uvx-cache"
     launcher = shutil.which("uvx")

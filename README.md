@@ -25,31 +25,9 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then add 
 }
 ```
 
-### Faster Startup
-
-`uvx` adds launcher overhead on every connection. Install `largefile` once so your MCP client runs the native Rust `largefile-mcp` binary directly:
-
-```bash
-# Install with uv (adds largefile-mcp to PATH)
-uv tool install largefile
-
-# Or install with pip (Python 3.11+)
-pip install largefile
-```
-
-Then update your MCP client config to call `largefile-mcp` directly:
-
-```json
-{
-  "mcpServers": {
-    "largefile": {
-      "command": "largefile-mcp"
-    }
-  }
-}
-```
-
 Prebuilt wheels cover Windows (x64, ARM64), macOS 11+ (Intel, Apple silicon), and Linux (x64/ARM64 glibc 2.35+, x64 musl 1.2+); unsupported platforms fall back to Python 1.1.0 unless pinned to `largefile>=2.0.0`.
+
+If a Windows upgrade left `largefile-mcp` reporting `No module named 'src'`, see [Windows upgrade recovery](docs/configuration.md#windows-upgrade-recovery).
 
 ### Without Python
 
