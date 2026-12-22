@@ -4,11 +4,13 @@ use std::{
     path::PathBuf,
 };
 
+use encodify::base64::URL_SAFE_NO_PAD;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::{
     config::Config,
-    edit, navigation,
+    edit, navigation, outline,
     read::{self, Mode},
     search,
     server::Work,
@@ -50,6 +52,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "revert",
         "revert PATH --backup-id ID --apply --expected-hash HASH [--text]",
     ),
+    (
+        "lookup",
+        "lookup --root DIR --manifest FILE (--name NAME [--path PATH] | --path PATH --line N) [--continuation TOKEN] [--text]",
+    ),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,6 +91,7 @@ struct Info {
     readable_snapshot_formats: Vec<u32>,
     writable_snapshot_formats: Vec<u32>,
     extractor_compatibility: Option<&'static str>,
+    extractor_policy: outline::Policy,
 }
 
 #[derive(Serialize)]
@@ -109,6 +116,7 @@ enum Command {
     Navigate(navigation::Query),
     Edit(edit::Edit),
     Revert(edit::Revert, String),
+    Lookup(Lookup),
 }
 
 enum Invocation {
@@ -130,7 +138,7 @@ fn help(command: Option<&str>) -> String {
     text
 }
 
-fn cli_path(raw: OsString) -> Result<String, String> {
+fn native_cli_path(raw: OsString) -> Result<PathBuf, String> {
     if raw.is_empty() {
         return Err("Use a nonempty path".into());
     }
@@ -144,14 +152,17 @@ fn cli_path(raw: OsString) -> Result<String, String> {
     {
         return Err("Use a relative or fully qualified absolute path".into());
     }
-    let absolute = if path.is_absolute() {
+    Ok(if path.is_absolute() {
         path
     } else {
         std::env::current_dir()
             .map_err(|e| format!("Cannot resolve invocation directory: {e}"))?
             .join(path)
-    };
-    absolute
+    })
+}
+
+fn cli_path(raw: OsString) -> Result<String, String> {
+    native_cli_path(raw)?
         .into_os_string()
         .into_string()
         .map_err(|_| "Path cannot be represented in UTF-8".into())
@@ -189,6 +200,9 @@ fn parse(args: Vec<OsString>, config: &Config) -> Result<Invocation, String> {
     }
     if matches!(command, "edit" | "revert") {
         return parse_mutation(command, args, config);
+    }
+    if command == "lookup" {
+        return parse_lookup(args);
     }
     let mut format = Format::Json;
     let mut path = None;
@@ -251,6 +265,72 @@ fn parse(args: Vec<OsString>, config: &Config) -> Result<Invocation, String> {
         Command::Read(query)
     };
     Ok(Invocation::Operation(operation, format))
+}
+
+struct Lookup {
+    root: PathBuf,
+    manifest: PathBuf,
+    query: outline::Query,
+    continuation: Option<String>,
+}
+
+fn parse_lookup(mut args: std::vec::IntoIter<OsString>) -> Result<Invocation, String> {
+    let (mut root, mut manifest, mut name, mut path, mut line, mut continuation) =
+        (None, None, None, None, None, None);
+    let mut format = Format::Json;
+    let mut seen = std::collections::HashSet::new();
+    while let Some(arg) = args.next() {
+        let option = arg.into_string().map_err(|_| "Invalid option")?;
+        if !seen.insert(option.clone()) {
+            return Err(format!("Duplicate option {option}"));
+        }
+        if option == "--text" {
+            format = Format::Text;
+            continue;
+        }
+        let value = args
+            .next()
+            .ok_or_else(|| format!("Missing value for {option}"))?;
+        match option.as_str() {
+            "--root" => root = Some(native_cli_path(value)?),
+            "--manifest" => manifest = Some(native_cli_path(value)?),
+            _ => {
+                let value = value
+                    .into_string()
+                    .map_err(|_| format!("Invalid UTF-8 for {option}"))?;
+                match option.as_str() {
+                    "--name" if !value.is_empty() => name = Some(value),
+                    "--path" => {
+                        outline::PathConvention::native().validate(&value)?;
+                        path = Some(value);
+                    }
+                    "--line" => {
+                        line = Some(
+                            value
+                                .parse::<u64>()
+                                .ok()
+                                .filter(|n| *n > 0)
+                                .ok_or("Use a positive line")?,
+                        )
+                    }
+                    "--continuation" => continuation = Some(value),
+                    _ => return Err(format!("Invalid option or value for {option}")),
+                }
+            }
+        }
+    }
+    let query = match (name, path, line) {
+        (Some(name), path, None) => outline::Query::Name { name, path },
+        (None, Some(path), Some(line)) => outline::Query::Line { path, line },
+        _ => return Err("Choose --name NAME [--path PATH] or --path PATH --line N".into()),
+    };
+    let lookup = Lookup {
+        root: root.ok_or("Supply --root DIR")?,
+        manifest: manifest.ok_or("Supply --manifest FILE")?,
+        query,
+        continuation,
+    };
+    Ok(Invocation::Operation(Command::Lookup(lookup), format))
 }
 
 fn parse_mutation(
@@ -585,16 +665,19 @@ fn deliver(bytes: &[u8], budget: usize) -> Result<(), String> {
         .map_err(|e| format!("Cannot deliver response: {e}"))
 }
 
-fn info(format: Format) -> Result<Vec<u8>, String> {
+fn info(format: Format, config: &Config) -> Result<Vec<u8>, String> {
     let result = Info {
         package_version: env!("CARGO_PKG_VERSION"),
         commands: COMMANDS.iter().map(|(name, _)| *name).collect(),
         readable_snapshot_formats: vec![],
         writable_snapshot_formats: vec![],
-        extractor_compatibility: None,
+        extractor_compatibility: Some(outline::COMPATIBILITY),
+        extractor_policy: outline::Policy::from_config(config),
     };
     if format == Format::Text {
-        Ok(format!("largefile-mcp {}\nresponse_version={} commands={} readable_snapshot_formats=[] writable_snapshot_formats=[] extractor_compatibility=none\n", result.package_version, VERSION, result.commands.join(",")).into_bytes())
+        let policy =
+            serde_json::to_string(&result.extractor_policy).map_err(|error| error.to_string())?;
+        Ok(format!("largefile-mcp {}\nresponse_version={} commands={} readable_snapshot_formats=[] writable_snapshot_formats=[] extractor_compatibility={} extractor_policy={}\n", result.package_version, VERSION, result.commands.join(","), outline::COMPATIBILITY, policy).into_bytes())
     } else {
         encode(&Response {
             response_version: VERSION,
@@ -755,6 +838,120 @@ fn render_rows(
         text.extend(encode(row)?);
     }
     Ok(text)
+}
+
+const LOOKUP_STALE: &str = "Invalid or stale continuation. Restart without continuation";
+
+fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> Result<Vec<u8>, String> {
+    let cursor: Option<(usize, String)> = lookup
+        .continuation
+        .as_deref()
+        .map(|token| {
+            if token.len() > 160 {
+                return Err(LOOKUP_STALE);
+            }
+            let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| LOOKUP_STALE)?;
+            serde_json::from_slice(&bytes).map_err(|_| LOOKUP_STALE)
+        })
+        .transpose()?;
+    let start = cursor.as_ref().map_or(0, |cursor| cursor.0);
+    let manifest = outline::Manifest::read(&lookup.manifest)?;
+    let budget = config.output_bytes;
+    let mut remaining = budget;
+    let mut rows = Vec::new();
+    let mut total = 0usize;
+    let mut path_state = lookup.query.path().map(|_| "out_of_set");
+    let mut omission = None;
+    let mut path_identity = serde_json::Value::Null;
+    let summary = outline::prepare(&lookup.root, manifest, config, |member| {
+        if lookup.query.path() == Some(member.path.as_str()) {
+            omission = member.omission;
+            path_identity =
+                serde_json::to_value(&member.identity).map_err(|error| error.to_string())?;
+            path_state = Some(if omission.is_some() {
+                "omitted"
+            } else {
+                "parsed"
+            });
+        }
+        lookup.query.select(member, |row| {
+            let position = total;
+            total += 1;
+            if position < start || remaining == 0 {
+                return Ok(());
+            }
+            let encoded = encode(&row)?;
+            if encoded.len() > remaining {
+                remaining = 0;
+            } else {
+                remaining -= encoded.len();
+                rows.push(
+                    serde_json::from_slice::<serde_json::Value>(&encoded)
+                        .map_err(|error| error.to_string())?,
+                );
+            }
+            Ok(())
+        })
+    })?;
+    let domain = if format == Format::Json {
+        "json"
+    } else {
+        "text"
+    };
+    let binding = Sha256::new().chain_update(
+        serde_json::to_vec(&(
+            "live-lookup",
+            VERSION,
+            domain,
+            &lookup.query,
+            &summary.snapshot_id,
+        ))
+        .map_err(|error| error.to_string())?,
+    );
+    let tag = |next: usize| {
+        URL_SAFE_NO_PAD.encode(
+            binding
+                .clone()
+                .chain_update((next as u64).to_le_bytes())
+                .finalize(),
+        )
+    };
+    if let Some((next, actual_tag)) = cursor
+        && (next == 0 || next >= total || actual_tag != tag(next))
+    {
+        return Err(LOOKUP_STALE.into());
+    }
+    if total > start && rows.is_empty() {
+        return Err("Raise output budget: metadata and a complete row do not fit".into());
+    }
+    let mut metadata = serde_json::to_value(&summary).map_err(|error| error.to_string())?;
+    metadata["scope"] = serde_json::json!(summary.scope());
+    metadata["observed_matches"] = serde_json::json!(total);
+    metadata["total_matches"] = serde_json::json!((summary.omitted == 0).then_some(total));
+    metadata["path"] = serde_json::json!(lookup.query.path());
+    metadata["path_status"] = serde_json::json!(path_state);
+    metadata["path_omission"] = serde_json::json!(omission);
+    metadata["path_identity"] = path_identity;
+    metadata["match_status"] = serde_json::json!(if total > 0 {
+        "matched"
+    } else if matches!(path_state, Some("omitted" | "out_of_set")) {
+        "unavailable"
+    } else if path_state.is_none() && summary.omitted != 0 {
+        "unknown"
+    } else {
+        "no_match"
+    });
+    fit_rows(rows.len(), budget, None, |n| {
+        let mut metadata = metadata.clone();
+        let next = start + n;
+        let clipped = next < total;
+        metadata["shown"] = serde_json::json!(n);
+        metadata["delivery"] = serde_json::json!(if clipped { "clipped" } else { "complete" });
+        metadata["continuation"] = serde_json::json!(
+            clipped.then(|| URL_SAFE_NO_PAD.encode(format!("[{next},\"{}\"]", tag(next))))
+        );
+        render_rows("lookup", metadata, &rows[..n], format)
+    })
 }
 
 fn fit_rows(
@@ -1036,7 +1233,13 @@ pub fn run(args: Vec<OsString>) -> i32 {
             usize::MAX,
         ),
         Invocation::Operation(Command::Info, format) => {
-            info(format).and_then(|bytes| deliver(&bytes, budget))
+            info(format, &config).and_then(|bytes| deliver(&bytes, budget))
+        }
+        Invocation::Operation(Command::Lookup(lookup), format) => {
+            match lookup_page(lookup, format, &config) {
+                Ok(bytes) => deliver(&bytes, budget),
+                Err(reason) => return failure("lookup", &reason, format, budget),
+            }
         }
         Invocation::Operation(Command::List(query), format) => {
             match run_discovery(walk::Query::List(query), "list", format, &config) {

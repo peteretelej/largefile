@@ -1,10 +1,10 @@
-use std::ops::ControlFlow;
+use std::{ops::ControlFlow, sync::Arc};
 
 use tree_sitter::{Language, Node, ParseOptions, Parser};
 
 use crate::server::Work;
 
-use super::Symbol;
+use super::{Name, Symbol};
 
 pub fn grammar(ext: &str) -> Option<Language> {
     let language = match ext {
@@ -34,6 +34,7 @@ pub fn outline(
     language: Language,
     work: &Work<'_>,
 ) -> Result<Vec<Symbol>, &'static str> {
+    let source = Arc::<str>::from(text);
     let mut parser = Parser::new();
     parser
         .set_language(&language)
@@ -66,7 +67,7 @@ pub fn outline(
         let mut enclosing = parent;
         if node.is_named()
             && let Some((kind, label, name)) =
-                definition(node, ancestors.last().map(|&(n, _)| n), text, ext)
+                definition(node, ancestors.last().map(|&(n, _)| n), &source, ext)
         {
             if items.len() == super::MAX_SYMBOLS {
                 return Err("symbol_limit");
@@ -82,7 +83,7 @@ pub fn outline(
                 last,
                 kind,
                 label,
-                name,
+                name: name.map(|name| Name::source(&source, name)),
                 parent,
             });
         }
@@ -128,27 +129,27 @@ fn declarator(mut node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-type Definition = (&'static str, String, Option<String>);
+type Definition<'a> = (&'static str, String, Option<&'a str>);
 
-fn named(kind: &'static str, prefix: &str, name: String, suffix: &str) -> Definition {
-    let label = format!("{prefix}{}{suffix}", super::label(&name));
+fn named<'a>(kind: &'static str, prefix: &str, name: &'a str, suffix: &str) -> Definition<'a> {
+    let label = format!("{prefix}{}{suffix}", super::label(name));
     (kind, label, Some(name))
 }
 
-fn prefixed_label(kind: &'static str, name: Option<String>) -> Definition {
+fn prefixed_label<'a>(kind: &'static str, name: Option<&'a str>) -> Definition<'a> {
     match name {
         Some(name) => named(kind, &format!("{kind} "), name, ""),
         None => ("anonymous", kind.into(), None),
     }
 }
 
-fn definition<'a>(
+fn definition<'a, 'text>(
     node: Node<'a>,
     parent: Option<Node<'a>>,
-    text: &str,
+    text: &'text str,
     ext: &str,
-) -> Option<Definition> {
-    let name = |n: Node<'a>| text.get(n.byte_range()).map(str::to_owned);
+) -> Option<Definition<'text>> {
+    let name = |n: Node<'a>| text.get(n.byte_range());
     let child = |kinds: &[&str]| {
         node.named_children(&mut node.walk())
             .find(|c| kinds.contains(&c.kind()))
@@ -211,7 +212,7 @@ fn definition<'a>(
             "method",
             &format!(
                 "def {}.",
-                super::label(&name(node.child_by_field_name("object")?)?)
+                super::label(name(node.child_by_field_name("object")?)?)
             ),
             field()?,
             "",
@@ -225,7 +226,7 @@ fn definition<'a>(
             };
             match variable.and_then(|node| name(node).map(|name| (node, name))) {
                 Some((node, name)) => {
-                    let label = format!("const {}()", super::label(&name));
+                    let label = format!("const {}()", super::label(name));
                     (
                         "function",
                         label,

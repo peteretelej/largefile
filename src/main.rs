@@ -3,6 +3,7 @@ mod config;
 mod edit;
 mod file;
 mod navigation;
+mod outline;
 mod read;
 mod reply;
 mod search;

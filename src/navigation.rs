@@ -1,6 +1,10 @@
 mod syntax;
 
-use std::path::Path;
+use std::{
+    ops::{Deref, Range as ByteRange},
+    path::Path,
+    sync::Arc,
+};
 
 use encodify::base64::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
@@ -13,8 +17,8 @@ use crate::{
     server::Work,
 };
 
-const MAX_SYNTAX_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SYMBOLS: usize = 50_000;
+pub const MAX_SYNTAX_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_SYMBOLS: usize = 50_000;
 
 #[derive(Serialize)]
 pub enum Query {
@@ -139,8 +143,57 @@ pub struct Symbol {
     pub last: u64,
     pub kind: &'static str,
     pub label: String,
-    pub name: Option<String>,
+    pub name: Option<Name>,
     pub parent: Option<usize>,
+}
+
+#[derive(Clone)]
+pub enum Name {
+    Owned(String),
+    Source {
+        text: Arc<str>,
+        range: ByteRange<usize>,
+    },
+}
+
+impl Name {
+    fn source(text: &Arc<str>, name: &str) -> Self {
+        // Syntax names are slices of this same normalized source, including nested names.
+        let start = name.as_ptr() as usize - text.as_ptr() as usize;
+        Self::Source {
+            text: text.clone(),
+            range: start..start + name.len(),
+        }
+    }
+}
+
+impl Deref for Name {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Owned(name) => name,
+            Self::Source { text, range } => &text[range.clone()],
+        }
+    }
+}
+
+impl From<&str> for Name {
+    fn from(name: &str) -> Self {
+        Self::Owned(name.to_owned())
+    }
+}
+
+impl Serialize for Name {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Name {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::Owned)
+    }
 }
 
 fn label(text: &str) -> String {
@@ -206,7 +259,7 @@ fn markdown(text: &str, lines: u64, work: &Work<'_>) -> Result<Vec<Symbol>, &'st
             last: lines,
             kind,
             label: label(title.trim()),
-            name: (!title.trim().is_empty()).then(|| title.trim().to_owned()),
+            name: (!title.trim().is_empty()).then(|| title.trim().into()),
             parent: stack.last().map(|&(_, index)| index),
         });
         stack.push((level, headings.len() - 1));
@@ -386,22 +439,76 @@ impl Document {
     }
 }
 
-fn enclosing(items: &[Symbol], line: u64, depth: u64) -> Option<&Symbol> {
+pub fn enclosing_index<'a>(
+    items: impl Iterator<Item = (&'a str, u64, u64, Option<usize>)>,
+    line: u64,
+) -> Option<usize> {
     let mut index = None;
-    for (i, s) in items.iter().enumerate() {
-        if s.first > line {
+    for (i, (kind, first, last, parent)) in items.enumerate() {
+        if first > line {
             break;
         }
-        if s.last >= line && !matches!(s.kind, "import" | "prototype") && s.parent == index {
+        if last >= line && !matches!(kind, "import" | "prototype") && parent == index {
             index = Some(i);
         }
     }
-    let mut symbol = &items[index?];
+    index
+}
+
+fn enclosing(items: &[Symbol], line: u64, depth: u64) -> Option<&Symbol> {
+    let index = enclosing_index(
+        items.iter().map(|s| (s.kind, s.first, s.last, s.parent)),
+        line,
+    )?;
+    let mut symbol = &items[index];
     for _ in 1..depth {
         let Some(parent) = symbol.parent else { break };
         symbol = &items[parent];
     }
     Some(symbol)
+}
+
+pub struct Extraction {
+    pub content_hash: String,
+    pub total_lines: u64,
+    pub encoding: &'static str,
+    pub symbols: Result<Vec<Symbol>, &'static str>,
+}
+
+pub fn extract(
+    source: &mut Source,
+    ext: &str,
+    work: &Work<'_>,
+    config: &Config,
+) -> Result<Extraction, String> {
+    work.check()?;
+    for codec in source.codecs()? {
+        let doc = match Document::scan(source, codec, None, config.max_line_length, work) {
+            Err(error) if error == file::INVALID => {
+                source.verify(false)?;
+                continue;
+            }
+            other => other?,
+        };
+        let symbols = doc.symbols(ext, config.enable_tree_sitter, work);
+        if let Err(reason) = symbols
+            && (reason == "parse_interrupted" || work.check().is_err())
+        {
+            return Err("parse_interrupted".into());
+        }
+        if source.fingerprint(work, 0, source.end)? != doc.scan {
+            return Err(file::CHANGED.into());
+        }
+        source.verify(false)?;
+        work.check()?;
+        return Ok(Extraction {
+            content_hash: doc.scan.hash,
+            total_lines: doc.total,
+            encoding: codec.name(),
+            symbols,
+        });
+    }
+    Err(file::INVALID.into())
 }
 
 pub enum Output {

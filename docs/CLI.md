@@ -9,10 +9,61 @@ largefile-mcp cli info
 ```
 
 ```json
-{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search","overview","enclosing","edit","revert"],"readable_snapshot_formats":[],"writable_snapshot_formats":[],"extractor_compatibility":null}}
+{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search","overview","enclosing","edit","revert","lookup"],"readable_snapshot_formats":[],"writable_snapshot_formats":[],"extractor_compatibility":"outline-1","extractor_policy":{"extractor_compatibility":"outline-1","path_convention":"windows","tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":5}}}
 ```
 
-`response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. Snapshot format lists are empty and extractor compatibility is null in this implementation.
+`response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. `extractor_compatibility` identifies the extraction semantics and `extractor_policy` reports the effective local settings. Snapshot format lists are empty in this implementation.
+
+## Look up declarations in a named file set
+
+Create `files.json` with an explicit revision and exact root-relative UTF-8 paths. The following example uses a copy of the TypeScript test fixture.
+
+```json
+{"revision":"example","files":["fixture.ts"]}
+```
+
+```bash
+largefile-mcp cli lookup --root . --manifest files.json --name wrap
+largefile-mcp cli lookup --root . --manifest files.json --name wrap --path fixture.ts
+largefile-mcp cli lookup --root . --manifest files.json --path fixture.ts --line 52
+```
+
+The first command on a Windows checkout with the default extraction settings returns:
+
+```json
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{},"omitted":0,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-1","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":1,"revision":"example","scope":"complete","shown":1,"snapshot_id":"1da28192552ebe9713784aa6590de88bb8676e1ff6bffabe8e98bb08e685b630","total_matches":1,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
+```
+
+For a second example, include a missing member and query an absent declaration.
+
+```json
+{"revision":"example","files":["fixture.ts","missing.rs"]}
+```
+
+```bash
+largefile-mcp cli lookup --root . --manifest files.json --name missing
+```
+
+```json
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"unknown","observed_matches":0,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-1","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":0,"snapshot_id":"2d0b5a65192e55b991df4ef58f684a8d3e78d3f55fb39c70995bd238ba7bfef7","total_matches":null,"rows":[]}}
+```
+
+- Supply either an exact case-sensitive `--name` with an optional `--path`, or `--path` and a positive `--line`. Named declarations include prototypes. Line selection returns the innermost containing definition or Markdown section using source order for competing siblings. Every result includes the immediate parent when present, including anonymous parents.
+- The manifest can have an empty file array. Member keys use forward slashes, with no empty, dot or parent components, drive prefixes or absolute paths. On Windows keys also reject backslashes and native filename aliases such as trailing dots, alternate data streams and device names. POSIX internal backslashes are literal filename characters. Duplicate keys and opened physical aliases fail the operation. Paths are sorted by exact UTF-8 bytes, followed by source order within each file.
+- The root is a stable directory supplied by the caller. Explicit hidden and ignored files are eligible. Links, reparse points, nonregular entries and inaccessible or unparseable files are omitted. The revision is a caller label. Source files are observed sequentially, without verifying a repository pin or producing an atomic view of concurrent writes.
+- A verified result uses raw byte size and SHA-256, decoded encoding and one-based inclusive lines. LF, CRLF and lone CR each count as one line break. An unterminated final line counts, while an empty file has zero lines. With a path query, `path_status` reports parsed, omitted or out_of_set. `path_identity` contains the verified identity when available, and `path_omission` reports the specific omission. A line beyond the last line in a parsed file fails the operation.
+- The scope is complete only when every member was parsed, including recognized empty syntax. Examine `omitted` and `omission_counts` even when delivery is complete. A zero-match result with incomplete scope and no selected path is unknown. A no-match result for a parsed path is evidence for that path. An omitted or out-of-set path has unavailable evidence.
+- Each invocation recomputes source-set identity from the revision, sorted keys, verified metadata, semantic outcomes and exact syntax facts using the recorded policy. Changes to line normalization, decoder, grammar, extraction or effective limits require compatible policy or a new extraction compatibility identifier. Changes to output format or budget do not change `snapshot_id`.
+- For clipped results, repeat the query and output format with the unchanged `--continuation`. Each page re-observes the set and verifies the cursor against `snapshot_id`. If one complete row cannot fit, raise the byte budget. `--text` renders status followed by JSON rows.
+
+Before relying on a result on any page, compare its `content_hash` with a verified read of its exact path and requested range. For the first example:
+
+```bash
+largefile-mcp cli read fixture.ts --offset 45 --limit 12
+largefile-mcp cli search --literal wrap fixture.ts --case-sensitive --locations-only
+```
+
+The spelling search answers where text matches occur. Declaration lookup identifies recognized syntax ranges and parent relationships. Neither resolves references.
 
 ## Read text
 

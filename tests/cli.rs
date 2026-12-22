@@ -131,7 +131,8 @@ fn discovery_help_and_usage() {
             "overview",
             "enclosing",
             "edit",
-            "revert"
+            "revert",
+            "lookup"
         ]
         .map(Value::from)
     );
@@ -1575,4 +1576,566 @@ fn unrepresentable_path_is_usage_error() {
     );
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
+}
+fn lookup_args<'a>(query: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["cli", "lookup", "--root", ".", "--manifest", "files.json"];
+    args.extend_from_slice(query);
+    args
+}
+
+fn write_manifest(ws: &TestWorkspace, files: &[&str]) {
+    ws.write_text(
+        "files.json",
+        &serde_json::json!({"revision":"rev-1","files":files}).to_string(),
+    );
+}
+
+#[test]
+fn lookup_live_source_facts_and_identity() {
+    let ws = TestWorkspace::new();
+    let bytes = include_bytes!("test_data/typescript/vscode-extension.ts");
+    ws.write_bytes("fixture.ts", bytes);
+    write_manifest(&ws, &["fixture.ts"]);
+    let result = json(&invoke(&ws, &lookup_args(&["--name", "wrap"]), None), 0);
+    let body = &result["result"];
+    assert_eq!(body["scope"], "complete");
+    assert_eq!(body["requested"], 1);
+    assert_eq!(body["parsed"], 1);
+    let row = &body["rows"][0];
+    assert_eq!(row["name"], "wrap");
+    assert_eq!(row["first"], 45);
+    assert_eq!(row["last"], 56);
+    assert_eq!(row["parent"]["first"], 39);
+    assert_eq!(row["parent"]["last"], 60);
+    assert_eq!(row["content_hash"], sha256_hex(bytes));
+    let read = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "read",
+                "fixture.ts",
+                "--offset",
+                "45",
+                "--limit",
+                "12",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(row["content_hash"], read["result"]["content_hash"]);
+    for (line, first, last) in [("52", 45, 56), ("58", 39, 60)] {
+        let data = json(
+            &invoke(
+                &ws,
+                &lookup_args(&["--path", "fixture.ts", "--line", line]),
+                None,
+            ),
+            0,
+        );
+        assert_eq!(data["result"]["snapshot_id"], body["snapshot_id"]);
+        let selected = &data["result"]["rows"][0];
+        assert_eq!(selected["first"], first);
+        assert_eq!(selected["last"], last);
+        assert_eq!(selected["content_hash"], row["content_hash"]);
+    }
+    assert_eq!(ws.root().read_dir().unwrap().count(), 2);
+    let second_root = TestWorkspace::new();
+    second_root.write_bytes("fixture.ts", bytes);
+    write_manifest(&second_root, &["fixture.ts"]);
+    let second = json(
+        &invoke(&second_root, &lookup_args(&["--name", "wrap"]), None),
+        0,
+    );
+    assert_eq!(second["result"]["snapshot_id"], body["snapshot_id"]);
+}
+#[test]
+fn lookup_live_membership_and_coverage() {
+    let ws = TestWorkspace::new();
+    ws.write_text(".gitignore", "hidden/\n");
+    ws.write_text("hidden/.empty.rs", "");
+    ws.write_text("blank.rs", "\r\n\n");
+    ws.write_text("bad.py", "def bad(:\n");
+    ws.write_text("notes.txt", "TODO\n");
+    ws.write_bytes("binary.rs", b"\x89PNG\r\n\x1a\n");
+    ws.write_bytes("ambiguous.rs", b"\0\0\0");
+    ws.write_bytes("broken.rs", b"\xff\xfe\x61");
+    ws.write_text("too_large.rs", &" ".repeat(2 * 1024 * 1024 + 1));
+    ws.write_text("too_many.md", &"# a\n".repeat(50_001));
+    ws.write_text("valid.rs", "// header\r\nfn hit() {}\r\n\n// end");
+    let files = [
+        "notes.txt",
+        "missing.rs",
+        "bad.py",
+        "binary.rs",
+        "ambiguous.rs",
+        "broken.rs",
+        "too_large.rs",
+        "too_many.md",
+        "hidden/.empty.rs",
+        "blank.rs",
+        "valid.rs",
+    ];
+    write_manifest(&ws, &files);
+    let data = json(&invoke(&ws, &lookup_args(&["--name", "absent"]), None), 0);
+    let body = &data["result"];
+    assert_eq!(body["scope"], "incomplete");
+    assert_eq!(body["delivery"], "complete");
+    assert_eq!(body["match_status"], "unknown");
+    assert_eq!(body["requested"], 11);
+    assert_eq!(body["parsed"], 3);
+    assert_eq!(body["omitted"], 8);
+    for reason in [
+        "unsupported_language",
+        "missing",
+        "syntax_error",
+        "binary",
+        "ambiguous",
+        "undecodable",
+        "size_limit",
+        "symbol_limit",
+    ] {
+        assert_eq!(body["omission_counts"][reason], 1, "{reason}: {body}");
+    }
+    for (file, line, expected) in [
+        ("missing.rs", "100", "omitted"),
+        ("different.rs", "100", "out_of_set"),
+        ("valid.rs", "4", "parsed"),
+        ("blank.rs", "2", "parsed"),
+    ] {
+        let response = json(
+            &invoke(&ws, &lookup_args(&["--path", file, "--line", line]), None),
+            0,
+        );
+        assert_eq!(response["result"]["path_status"], expected);
+        assert_eq!(response["result"]["rows"], serde_json::json!([]));
+    }
+    for (file, line) in [
+        ("valid.rs", "5"),
+        ("blank.rs", "3"),
+        ("hidden/.empty.rs", "1"),
+    ] {
+        let response = json(
+            &invoke(&ws, &lookup_args(&["--path", file, "--line", line]), None),
+            1,
+        );
+        assert!(
+            response["failure"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("beyond end")
+        );
+    }
+    let row = json(&invoke(&ws, &lookup_args(&["--name", "hit"]), None), 0);
+    assert_eq!(row["result"]["rows"][0]["total_lines"], 4);
+    assert_eq!(row["result"]["rows"][0]["first"], 2);
+    assert_eq!(
+        row["result"]["rows"][0]["content_hash"],
+        sha256_hex(b"// header\r\nfn hit() {}\r\n\n// end")
+    );
+    ws.write_text(".ignored.rs", "fn hidden() {}");
+    write_manifest(&ws, &[".ignored.rs"]);
+    let visible = json(&invoke(&ws, &lookup_args(&["--name", "hidden"]), None), 0);
+    assert_eq!(visible["result"]["scope"], "complete");
+    assert_eq!(visible["result"]["rows"][0]["path"], ".ignored.rs");
+    write_manifest(&ws, &[]);
+    let empty = json(&invoke(&ws, &lookup_args(&["--name", "hit"]), None), 0);
+    assert_eq!(empty["result"]["scope"], "complete");
+    assert_eq!(empty["result"]["requested"], 0);
+    assert_eq!(empty["result"]["match_status"], "no_match");
+}
+
+#[test]
+fn lookup_live_exact_selection_and_disabled_parser() {
+    let ws = TestWorkspace::new();
+    let prefix = "é".repeat(165);
+    let (first, second) = (format!("{prefix}a"), format!("{prefix}b"));
+    ws.write_text("names.ts", &format!("import foo from 'foo';\nconst outer = () => {{\n  [1].map(() => {{\n    function {first}() {{}}\n    function {second}() {{}}\n  }});\n}};\nconst {{ a }} = () => a;"));
+    ws.write_text("same.ts", "function outer() {\n function child() {}\n}\nfunction outer() {\n function child() {}\n}\nfunction a() {} function b() {}\n");
+    ws.write_text(
+        "qualified.cpp",
+        "int ns::run() { return 0; }\nint proto();\n",
+    );
+    ws.write_text("single.rb", "class C\n  def self.run\n    1\n  end\nend\n");
+    ws.write_text(
+        "headings.md",
+        "# Parent\r\n## Child\r```\r\n## ignored\r\n```\n##\n",
+    );
+    write_manifest(
+        &ws,
+        &[
+            "names.ts",
+            "same.ts",
+            "qualified.cpp",
+            "single.rb",
+            "headings.md",
+        ],
+    );
+    for (name, path, first_line, kind) in [
+        (&first[..], "names.ts", 4, "function"),
+        (&second[..], "names.ts", 5, "function"),
+        ("ns::run", "qualified.cpp", 1, "function"),
+        ("proto", "qualified.cpp", 2, "prototype"),
+        ("run", "single.rb", 2, "method"),
+        ("Child", "headings.md", 2, "h2"),
+    ] {
+        let data = json(
+            &invoke(&ws, &lookup_args(&["--name", name, "--path", path]), None),
+            0,
+        );
+        let rows = data["result"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], name);
+        assert_eq!(rows[0]["first"], first_line);
+        assert_eq!(rows[0]["kind"], kind);
+        if path == "names.ts" {
+            assert_eq!(rows[0]["parent"]["kind"], "anonymous");
+            assert!(rows[0]["parent"]["name"].is_null());
+        }
+    }
+    for absent in ["foo", "a"] {
+        let data = json(
+            &invoke(
+                &ws,
+                &lookup_args(&["--name", absent, "--path", "names.ts"]),
+                None,
+            ),
+            0,
+        );
+        assert_eq!(data["result"]["match_status"], "no_match");
+    }
+    let result = json(&invoke(&ws, &lookup_args(&["--name", "child"]), None), 0);
+    let rows = result["result"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["parent"]["first"], 1);
+    assert_eq!(rows[1]["parent"]["first"], 4);
+    let line = json(
+        &invoke(
+            &ws,
+            &lookup_args(&["--path", "same.ts", "--line", "7"]),
+            None,
+        ),
+        0,
+    );
+    assert_eq!(line["result"]["rows"][0]["name"], "a");
+    let proto = json(
+        &invoke(
+            &ws,
+            &lookup_args(&["--path", "qualified.cpp", "--line", "2"]),
+            None,
+        ),
+        0,
+    );
+    assert_eq!(proto["result"]["match_status"], "no_match");
+    let args = lookup_args(&["--name", "Child"]);
+    let native: Vec<_> = args.iter().map(OsStr::new).collect();
+    let disabled = json(
+        &invoke_with_env(
+            &ws,
+            &native,
+            None,
+            &[("LARGEFILE_ENABLE_TREE_SITTER", "false")],
+        ),
+        0,
+    );
+    assert_eq!(disabled["result"]["parsed"], 1);
+    assert_eq!(disabled["result"]["omission_counts"]["parser_disabled"], 4);
+    assert_eq!(disabled["result"]["rows"][0]["parent"]["name"], "Parent");
+    assert_eq!(disabled["result"]["rows"][0]["last"], 5);
+    assert_ne!(
+        disabled["result"]["snapshot_id"],
+        result["result"]["snapshot_id"]
+    );
+}
+
+#[test]
+fn lookup_live_rejects_invalid_membership_and_aliases() {
+    use std::fs;
+    let ws = TestWorkspace::new();
+    ws.write_text("actual.rs", "fn a() {}");
+    for invalid in [
+        "",
+        "{}",
+        r#"{"revision":"r","files":[],"files":[]}"#,
+        r#"{"revision":"","files":[]}"#,
+        r#"{"revision":"r","files":null}"#,
+        r#"{"revision":"r","files":[],"extra":0}"#,
+    ] {
+        ws.write_text("files.json", invalid);
+        assert_eq!(
+            invoke(&ws, &lookup_args(&["--name", "a"]), None)
+                .status
+                .code(),
+            Some(1)
+        );
+    }
+    for key in [
+        "",
+        "..",
+        "./actual.rs",
+        "sub/../actual.rs",
+        "/actual.rs",
+        "C:actual.rs",
+        "C:/actual.rs",
+        r"\\server\share\actual.rs",
+        "sub//actual.rs",
+        "sub/",
+        "a\0b",
+    ] {
+        write_manifest(&ws, &[key]);
+        assert_eq!(
+            invoke(&ws, &lookup_args(&["--name", "a"]), None)
+                .status
+                .code(),
+            Some(1),
+            "{key:?}"
+        );
+    }
+    for duplicate in ["actual.rs", "missing.rs"] {
+        write_manifest(&ws, &[duplicate, duplicate]);
+        assert_eq!(
+            invoke(&ws, &lookup_args(&["--name", "a"]), None)
+                .status
+                .code(),
+            Some(1)
+        );
+    }
+    fs::hard_link(ws.path("actual.rs"), ws.path("hard.rs")).unwrap();
+    write_manifest(&ws, &["actual.rs", "hard.rs"]);
+    assert_eq!(
+        invoke(&ws, &lookup_args(&["--name", "a"]), None)
+            .status
+            .code(),
+        Some(1)
+    );
+    #[cfg(windows)]
+    {
+        for invalid in [
+            "dir\\actual.rs",
+            "actual.rs:stream",
+            "CON",
+            "dir/LPT¹.rs",
+            "actual.rs.",
+            "dir /actual.rs",
+        ] {
+            write_manifest(&ws, &[invalid]);
+            assert_eq!(
+                invoke(&ws, &lookup_args(&["--name", "a"]), None)
+                    .status
+                    .code(),
+                Some(1),
+                "{invalid}"
+            );
+        }
+        write_manifest(&ws, &["actual.rs", "ACTUAL.RS"]);
+        assert_eq!(
+            invoke(&ws, &lookup_args(&["--name", "a"]), None)
+                .status
+                .code(),
+            Some(1)
+        );
+        std::os::windows::fs::symlink_file(ws.path("actual.rs"), ws.path("link.rs")).unwrap();
+        std::os::windows::fs::symlink_dir(ws.root(), ws.path("linkdir")).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(ws.path("actual.rs"), ws.path("link.rs")).unwrap();
+        std::os::unix::fs::symlink(ws.root(), ws.path("linkdir")).unwrap();
+        ws.write_text("literal\\path.rs", "fn literal() {}");
+        write_manifest(&ws, &["literal\\path.rs"]);
+        let data = json(
+            &invoke(
+                &ws,
+                &lookup_args(&["--name", "literal", "--path", "literal\\path.rs"]),
+                None,
+            ),
+            0,
+        );
+        assert_eq!(data["result"]["rows"][0]["path"], "literal\\path.rs");
+    }
+    fs::create_dir(ws.path("directory.rs")).unwrap();
+    write_manifest(
+        &ws,
+        &["link.rs", "linkdir/actual.rs", "actual.rs", "directory.rs"],
+    );
+    let data = json(&invoke(&ws, &lookup_args(&["--name", "a"]), None), 0);
+    assert_eq!(data["result"]["omission_counts"]["link"], 2);
+    assert_eq!(data["result"]["omission_counts"]["nonregular"], 1);
+    assert_eq!(data["result"]["rows"][0]["path"], "actual.rs");
+    for invalid in [
+        vec!["--path", "actual.rs", "--line", "0"],
+        vec!["--path", "actual.rs"],
+        vec!["--name", ""],
+        vec!["--name", "a", "--line", "1"],
+        vec!["--path", "../actual.rs", "--name", "a"],
+    ] {
+        assert_eq!(
+            invoke(&ws, &lookup_args(&invalid), None).status.code(),
+            Some(2)
+        );
+    }
+    let exact = json(
+        &invoke(
+            &ws,
+            &lookup_args(&["--path", "ACTUAL.rs", "--name", "a"]),
+            None,
+        ),
+        0,
+    );
+    assert_eq!(exact["result"]["path_status"], "out_of_set");
+}
+
+#[test]
+fn lookup_live_delivery_and_stale_cursor() {
+    let ws = TestWorkspace::new();
+    for path in ["z.rs", "a.rs", "é.rs"] {
+        ws.write_text(path, &"fn hit() {}\n".repeat(5));
+    }
+    write_manifest(&ws, &["z.rs", "a.rs", "é.rs"]);
+    let args = lookup_args(&["--name", "hit"]);
+    let full_output = invoke(&ws, &args, Some(12000));
+    let full = json(&full_output, 0);
+    let exact = invoke(&ws, &args, Some(full_output.stdout.len()));
+    assert_eq!(exact.stdout, full_output.stdout);
+    let full = &full["result"];
+    assert_eq!(full["observed_matches"], 15);
+    assert_eq!(full["rows"][0]["path"], "a.rs");
+    let mut delivered = Vec::new();
+    let mut token = None::<String>;
+    let mut first_token = None;
+    for _ in 0..15 {
+        let mut request = args.clone();
+        if let Some(token) = &token {
+            request.extend(["--continuation", token]);
+        }
+        let output = invoke(&ws, &request, Some(1250));
+        assert!(output.stdout.len() <= 1250);
+        let result = json(&output, 0);
+        let body = &result["result"];
+        assert_eq!(body["snapshot_id"], full["snapshot_id"]);
+        assert!(body["shown"].as_u64().unwrap() > 0);
+        for row in body["rows"].as_array().unwrap() {
+            assert_eq!(
+                row["content_hash"],
+                sha256_hex("fn hit() {}\n".repeat(5).as_bytes())
+            );
+        }
+        delivered.extend(body["rows"].as_array().unwrap().iter().cloned());
+        token = body["continuation"].as_str().map(str::to_owned);
+        if first_token.is_none() {
+            first_token = token.clone();
+        }
+        if token.is_none() {
+            break;
+        }
+    }
+    assert_eq!(&delivered, full["rows"].as_array().unwrap());
+    let mut text_rows = Vec::new();
+    let mut text_token = None::<String>;
+    for _ in 0..15 {
+        let mut request = args.clone();
+        request.push("--text");
+        if let Some(next) = &text_token {
+            request.extend(["--continuation", next]);
+        }
+        let page = invoke(&ws, &request, Some(1250));
+        assert!(
+            page.status.success(),
+            "{}",
+            String::from_utf8_lossy(&page.stderr)
+        );
+        assert!(page.stdout.len() <= 1250);
+        let text = String::from_utf8(page.stdout).unwrap();
+        let mut lines = text.lines();
+        let header = lines.next().unwrap();
+        assert!(header.contains(full["snapshot_id"].as_str().unwrap()));
+        text_rows.extend(lines.map(|line| serde_json::from_str::<Value>(line).unwrap()));
+        text_token = header
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix("continuation="))
+            .map(|value| serde_json::from_str(value).unwrap());
+        if text_token.is_none() {
+            break;
+        }
+    }
+    assert_eq!(&text_rows, full["rows"].as_array().unwrap());
+    let token = first_token.as_deref().unwrap();
+    let mut resumed = args.clone();
+    resumed.extend(["--continuation", token]);
+    let mut text = resumed.clone();
+    text.push("--text");
+    assert_eq!(invoke(&ws, &text, None).status.code(), Some(1));
+    assert_eq!(
+        invoke(
+            &ws,
+            &lookup_args(&["--name", "other", "--continuation", token]),
+            None
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    assert_eq!(
+        invoke(
+            &ws,
+            &lookup_args(&["--name", "hit", "--continuation", "bad"]),
+            None
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    write_manifest(&ws, &["a.rs", "é.rs", "z.rs"]);
+    let reordered = json(&invoke(&ws, &args, Some(12000)), 0);
+    assert_eq!(reordered["result"]["snapshot_id"], full["snapshot_id"]);
+    ws.write_text("z.rs", &"fn hit() {}\r\n".repeat(5));
+    assert_eq!(invoke(&ws, &resumed, None).status.code(), Some(1));
+    let long = "é".repeat(1000);
+    ws.write_text("long.ts", &format!("function {long}() {{}}"));
+    write_manifest(&ws, &["long.ts"]);
+    let oversized = json(
+        &invoke(&ws, &lookup_args(&["--name", &long]), Some(1000)),
+        1,
+    );
+    assert!(
+        oversized["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("complete row")
+    );
+}
+#[test]
+fn lookup_live_denied_member() {
+    use std::fs;
+    let ws = TestWorkspace::new();
+    let path = ws.write_text("denied.rs", "fn secret() {}");
+    ws.write_text("ok.rs", "fn good() {}");
+    write_manifest(&ws, &["denied.rs", "ok.rs"]);
+    #[cfg(windows)]
+    let _guard = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap()
+    };
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        let original = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        if fs::File::open(&path).is_ok() {
+            fs::set_permissions(&path, original).unwrap();
+            return;
+        }
+        original
+    };
+    let output = invoke(&ws, &lookup_args(&["--name", "good"]), None);
+    #[cfg(unix)]
+    fs::set_permissions(&path, permissions).unwrap();
+    let data = json(&output, 0);
+    assert_eq!(data["result"]["omission_counts"]["denied"], 1);
+    assert_eq!(data["result"]["rows"][0]["path"], "ok.rs");
 }

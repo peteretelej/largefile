@@ -287,7 +287,7 @@ impl Report {
     }
 }
 
-fn link(meta: &Metadata) -> bool {
+pub fn link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
