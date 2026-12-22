@@ -4,7 +4,9 @@
 
 The native ZIP, Cargo package and platform wheel provide the same Rust command, `largefile-mcp`. The server runs locally and inherits the launching user's filesystem access. Restrict its privileges and protect the backup store. Ignore rules filter directory walks and provide no security boundary.
 
-[`main.rs`](../src/main.rs) connects standard input and output to the Rust MCP SDK. Standard output carries only protocol messages. [`server.rs`](../src/server.rs) handles discovery, validation, dispatch and cancellation. The transport allows 16 in-flight requests and holds a slot until the reply is sent. Up to four workers run blocking operations. Excess work can receive a busy error. Send distinct request IDs and correlate replies by ID.
+[`main.rs`](../src/main.rs) chooses the invocation path before initializing the transport. With no arguments it connects standard input and output to the Rust MCP SDK. Standard output carries only protocol messages. [`server.rs`](../src/server.rs) handles discovery, validation, dispatch and cancellation. The transport allows 16 in-flight requests and holds a slot until the reply is sent. Up to four workers run blocking operations. Excess work can receive a busy error. Send distinct request IDs and correlate replies by ID.
+
+With arguments, [`cli.rs`](../src/cli.rs) validates and dispatches one command using the same source operations and configuration. Typed source facts are retained separately from MCP status formatting. Each renderer measures its own serialized result and selects a UTF-8 boundary and continuation for the actual bytes delivered. CLI cursors are separately bound to the response version, command and output format. See [CLI reference](CLI.md).
 
 [`reply.rs`](../src/reply.rs) measures serialized results with their envelope. A status line distinguishes coverage from delivery. Rows are delivered whole where possible. Text can end on a UTF-8 boundary within a line. The server keeps no search index or paging session. A continuation carries enough information to repeat the request and check its position. See [how to continue a page](API.md#continue-a-page).
 

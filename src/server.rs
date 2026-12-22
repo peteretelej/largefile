@@ -33,15 +33,26 @@ pub struct Work<'a> {
     cancelled: &'a dyn Fn() -> bool,
     pub deadline: Instant,
     timed: bool,
+    pub cursor_domain: &'a [u8],
 }
 
 impl<'a> Work<'a> {
+    pub fn cli(config: &Config, cursor_domain: &'a [u8]) -> Self {
+        Self {
+            cancelled: &|| false,
+            timed: true,
+            deadline: config.deadline(),
+            cursor_domain,
+        }
+    }
+
     #[cfg(test)]
     pub fn for_test(cancelled: &'a dyn Fn() -> bool) -> Self {
         Self {
             cancelled,
             timed: true,
             deadline: Instant::now() + std::time::Duration::from_secs(10),
+            cursor_domain: b"",
         }
     }
 
@@ -492,6 +503,7 @@ impl ServerHandler for Server {
                         cancelled: &|| context.ct.is_cancelled(),
                         deadline,
                         timed: true,
+                        cursor_domain: b"",
                     };
                     mutate(query, &work, &budget, &config)
                 }
@@ -500,6 +512,7 @@ impl ServerHandler for Server {
                         cancelled: &|| context.ct.is_cancelled(),
                         deadline,
                         timed: !matches!(request.name.as_ref(), "list_directory" | "find_files"),
+                        cursor_domain: b"",
                     };
                     dispatch(request, &work, &budget, &config)
                 }

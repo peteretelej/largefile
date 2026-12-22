@@ -36,6 +36,17 @@ cargo install --locked largefile
 
 Prebuilt standalone archives are also published on [GitHub Releases](https://github.com/peteretelej/largefile/releases).
 
+### One-shot commands
+
+Run the native binary directly for machine-readable discovery and source reads without an MCP connection.
+
+```bash
+largefile-mcp cli info
+largefile-mcp cli read README.md --limit 20
+```
+
+See the [CLI reference](docs/CLI.md) for output, paging and exit status.
+
 ## Tools
 
 | Tool | Use for |
@@ -54,6 +65,7 @@ Tree-sitter outlines cover Python, JavaScript/JSX, TypeScript/TSX, Rust, Go, Jav
 ## Documentation
 
 - [API Reference](docs/API.md) - Tool parameters, response fields, and migration notes
+- [CLI Reference](docs/CLI.md) - One-shot commands and response format
 - [Examples](docs/examples.md) - Multi-step navigation, editing, log tailing, and recovery flows
 - [Configuration](docs/configuration.md) - Environment variables and reply size budgets
 - [Performance](docs/performance.md) - Paired 1.1.0 vs. 2.0.0 startup, search, tail, and memory benchmarks

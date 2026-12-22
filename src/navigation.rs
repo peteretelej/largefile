@@ -396,6 +396,14 @@ struct Target<'a> {
     mode: &'static str,
 }
 
+struct Selection {
+    first: u64,
+    last: u64,
+    mode: &'static str,
+    symbol: Option<String>,
+    fallback: Option<&'static str>,
+}
+
 impl Target<'_> {
     fn span(
         &self,
@@ -403,7 +411,7 @@ impl Target<'_> {
         ext: &str,
         result: Result<Vec<Symbol>, &'static str>,
         status: &mut String,
-    ) -> (u64, u64) {
+    ) -> Selection {
         let line = doc.hit.unwrap_or(self.line);
         if doc.hit.is_some() {
             status.push_str(&format!(" match_line={line}"));
@@ -432,7 +440,13 @@ impl Target<'_> {
                 " mode={mode} enclosing_symbol={}",
                 serde_json::json!(title)
             ));
-            (symbol.first, symbol.last)
+            Selection {
+                first: symbol.first,
+                last: symbol.last,
+                mode,
+                symbol: Some(title),
+                fallback: None,
+            }
         } else {
             let fallback = result.err().unwrap_or(if matches!(ext, "md" | "markdown") {
                 "preamble"
@@ -444,7 +458,13 @@ impl Target<'_> {
                 .saturating_sub(self.context / 2)
                 .max(1)
                 .min(doc.total.saturating_sub(self.context) + 1);
-            (first, first.saturating_add(self.context - 1).min(doc.total))
+            Selection {
+                first,
+                last: first.saturating_add(self.context - 1).min(doc.total),
+                mode: "context_window",
+                symbol: None,
+                fallback: Some(fallback),
+            }
         }
     }
 }
@@ -558,15 +578,32 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
         }
         let id = (query, source.id);
         let page = if let Some(target) = target {
-            let (first, last) = target.span(&doc, &ext, result, &mut status);
+            let selection = target.span(&doc, &ext, result, &mut status);
+            let (first, last) = (selection.first, selection.last);
             status.push_str(&format!(" span={first}-{last}"));
+            let facts = read::ReadFacts {
+                encoding: codec.name(),
+                encoding_warning: codec.ambiguous().then_some("inferred-read-only"),
+                scope: "complete",
+                content_hash: Some(doc.scan.hash.clone()),
+                total_lines: Some(doc.total),
+                observed_end: source.end,
+                validation: "verified",
+                match_line: doc.hit,
+                offset_ignored: doc.hit.is_some() && target.line != 1,
+                span: Some((first, last)),
+                mode: selection.mode,
+                enclosing_symbol: selection.symbol,
+                fallback: selection.fallback,
+            };
             let mut lines = Lines::default();
-            read::verified_page(
+            let mut page = read::verified_page(
                 id,
                 status,
                 doc.scan,
                 continuation,
                 config.output_bytes,
+                work.cursor_domain,
                 |slice, scan| {
                     let actual = source.stream(work, codec, 0, |fragment| {
                         lines.feed(fragment, |line, piece, end| {
@@ -585,7 +622,9 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
                     }
                     Ok(Some(doc.total))
                 },
-            )?
+            )?;
+            page.facts = Some(facts);
+            page
         } else {
             if source.fingerprint(work, 0, source.end)? != doc.scan {
                 return Err(file::CHANGED.into());
@@ -621,6 +660,7 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
                 doc.scan,
                 continuation,
                 config.output_bytes,
+                work.cursor_domain,
                 |slice, _| {
                     for item in &items {
                         work.check()?;

@@ -15,7 +15,7 @@ pub const NO_MATCH: &str = "Literal pattern not found. Check spelling and case";
 
 #[derive(Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase", try_from = "String")]
-enum Mode {
+pub enum Mode {
     #[default]
     Lines,
     Head,
@@ -44,12 +44,12 @@ pub struct Query {
     #[serde(default = "first")]
     pub offset: u64,
     #[serde(default = "default_limit")]
-    limit: u64,
+    pub limit: u64,
     #[serde(default)]
-    mode: Mode,
+    pub mode: Mode,
     pub pattern: Option<String>,
     #[serde(default)]
-    fast: bool,
+    pub fast: bool,
     #[serde(skip_serializing)]
     pub continuation: Option<String>,
 }
@@ -95,6 +95,24 @@ pub struct Page {
     end: u64,
     scan: Scan,
     binding: Sha256,
+    pub facts: Option<ReadFacts>,
+}
+
+#[derive(Serialize)]
+pub struct ReadFacts {
+    pub encoding: &'static str,
+    pub encoding_warning: Option<&'static str>,
+    pub scope: &'static str,
+    pub content_hash: Option<String>,
+    pub total_lines: Option<u64>,
+    pub observed_end: u64,
+    pub validation: &'static str,
+    pub match_line: Option<u64>,
+    pub offset_ignored: bool,
+    pub span: Option<(u64, u64)>,
+    pub mode: &'static str,
+    pub enclosing_symbol: Option<String>,
+    pub fallback: Option<&'static str>,
 }
 
 impl Page {
@@ -121,13 +139,7 @@ impl Page {
         }
         if shown < self.text.len() {
             let next = self.position + shown as u64;
-            let token = URL_SAFE_NO_PAD.encode(format!(
-                "[{},{},{},\"{}\"]",
-                self.end,
-                next,
-                self.scan.until,
-                self.tag(shown, &self.scan)
-            ));
+            let token = self.continuation(shown);
             header.push_str(&format!(
                 " slice=incomplete next_byte={next} continuation={token}"
             ));
@@ -135,6 +147,26 @@ impl Page {
             header.push_str(" slice=complete delivery=complete");
         }
         header
+    }
+
+    pub fn continuation(&self, shown: usize) -> String {
+        URL_SAFE_NO_PAD.encode(format!(
+            "[{},{},{},\"{}\"]",
+            self.end,
+            self.next_byte(shown),
+            self.scan.until,
+            self.tag(shown, &self.scan)
+        ))
+    }
+
+    pub fn next_byte(&self, shown: usize) -> u64 {
+        self.position + shown as u64
+    }
+
+    pub fn delivered_lines(&self, shown: usize) -> Option<(u64, u64)> {
+        let (start, total) = self.line_range?;
+        let count = self.text[..shown].split_inclusive('\n').count() as u64;
+        (count > 0).then(|| (start, (start - 1).saturating_add(count).min(total)))
     }
 }
 
@@ -352,6 +384,7 @@ pub fn verified_page(
     scan: Scan,
     continuation: Option<&str>,
     budget: usize,
+    domain: &[u8],
     fill: impl FnOnce(&mut Slice, &Scan) -> Result<Option<u64>, String>,
 ) -> Result<Page, String> {
     let cursor = cursor(continuation)?;
@@ -359,6 +392,7 @@ pub fn verified_page(
     let mut slice = Slice {
         skip: position,
         binding: Sha256::new()
+            .chain_update(domain)
             .chain_update(serde_json::to_vec(&(identity, &status)).map_err(|_| BAD_CURSOR)?),
         first_line: 1,
         text: String::new(),
@@ -373,6 +407,7 @@ pub fn verified_page(
         end: scan.until,
         scan,
         status,
+        facts: None,
     };
     if let Some(Cursor(end, _, until, tag)) = cursor
         && (position == 0
@@ -442,7 +477,7 @@ fn read(
     // A later fast head page may require a different codec. Bind the
     // delivered UTF-8 prefix so a retry must reproduce it byte for byte.
     let encoding = (!query.fast || tail).then_some(codec.name());
-    let binding = Sha256::new().chain_update(
+    let binding = Sha256::new().chain_update(work.cursor_domain).chain_update(
         serde_json::to_vec(&(query, source.id, source.end, start, encoding, first))
             .map_err(|_| STALE)?,
     );
@@ -505,10 +540,36 @@ fn read(
         status,
         position,
         end: source.end,
-        scan,
         binding: slice.binding,
         text: slice.text,
         line_range: (!query.fast).then_some((slice.first_line, lines.total())),
+        facts: Some(ReadFacts {
+            encoding: codec.name(),
+            encoding_warning: codec.ambiguous().then_some("inferred-read-only"),
+            scope: if query.fast { "window" } else { "complete" },
+            content_hash: (!query.fast).then(|| scan.hash.clone()),
+            total_lines: (!query.fast).then_some(lines.total()),
+            observed_end: source.end,
+            validation: if query.fast { "local-only" } else { "verified" },
+            match_line: hit,
+            offset_ignored: query.offset != 1
+                && (tail || query.mode == Mode::Head || hit.is_some()),
+            span: (!query.fast && first <= lines.total()).then(|| {
+                (
+                    first,
+                    first.saturating_add(query.limit - 1).min(lines.total()),
+                )
+            }),
+            mode: match query.mode {
+                Mode::Lines => "lines",
+                Mode::Head => "head",
+                Mode::Tail => "tail",
+                Mode::Semantic => "semantic",
+            },
+            enclosing_symbol: None,
+            fallback: None,
+        }),
+        scan,
     };
     if let Some(Cursor(_, _, until, tag)) = cursor {
         if position == 0 || slice.skip != 0 || page.text.is_empty() {
