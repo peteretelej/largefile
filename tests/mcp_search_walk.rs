@@ -493,6 +493,61 @@ fn test_search_coverage_streaming_and_provisional_recovery() {
     tiny.close_and_wait();
 }
 
+#[test]
+fn test_search_budget_at_provisional_boundary() {
+    let ws = TestWorkspace::new();
+    let a = ws.write_text("a", "hit\nhit\n");
+    let b = ws.write_text("b", &format!("hit\n{}\n", "x".repeat(300_000)));
+    let args = json!({
+        "paths": [a, b], "mode": "regex", "pattern": "hit",
+        "locations_only": true, "respect_gitignore": false
+    });
+    let mut server = McpSession::spawn(&ws);
+    let full = server.call_tool("search", args.clone());
+    assert_eq!(full.field("shown"), "3");
+    assert_eq!(full.field("delivery"), "complete");
+    let two = server.call_tool("search", with(&args, json!({"max_results": 2})));
+    let budget = two.raw.wire_len;
+    assert!(budget < full.raw.wire_len);
+
+    let mut exact =
+        McpSession::spawn_with_env(&ws, &[("LARGEFILE_MAX_OUTPUT_BYTES", &budget.to_string())]);
+    let page = exact.call_tool_with_limit("search", args.clone(), budget);
+    assert_eq!(page.raw.wire_len, budget);
+    assert_eq!(page.body, two.body);
+    assert_eq!(page.field("scope"), "incomplete");
+    assert_eq!(page.field("observed_matches"), "3");
+    assert_eq!(page.field("shown"), "2");
+    assert_eq!(page.field("delivery"), "clipped");
+    assert_eq!(page.field("omitted_line"), "1");
+    assert_eq!(page.field("unchecked_root"), "2");
+    assert_eq!(page.field("restart_line"), "2");
+    assert!(!page.has("continuation"));
+    exact.close_and_wait();
+
+    let mut short = McpSession::spawn_with_env(
+        &ws,
+        &[("LARGEFILE_MAX_OUTPUT_BYTES", &(budget - 1).to_string())],
+    );
+    short.call_tool_invalid_params("search", args.clone());
+    short.close_and_wait();
+
+    ws.write_text("a", &"hit\n".repeat(60));
+    let args = with(&args, json!({"max_results": 100}));
+    let one = server.call_tool("search", with(&args, json!({"max_results": 1})));
+    let budget = one.raw.wire_len;
+    let mut limited =
+        McpSession::spawn_with_env(&ws, &[("LARGEFILE_MAX_OUTPUT_BYTES", &budget.to_string())]);
+    let page = limited.call_tool_with_limit("search", args.clone(), budget);
+    assert_eq!(page.field("shown"), "1");
+    assert_eq!(page.field("omitted_line"), "1");
+    let resume = with(&args, json!({"continuation": page.field("continuation")}));
+    let next = server.call_tool("search", resume);
+    assert_eq!(next.body.lines().nth(1), Some("2:1"));
+    limited.close_and_wait();
+    server.close_and_wait();
+}
+
 fn assert_provisional(page: &ToolReply, checked: &str, restart: usize) {
     assert_eq!(page.field("scope"), "incomplete");
     assert!(!page.has("total_matches"));

@@ -34,6 +34,14 @@ impl Config {
             .unwrap_or_else(|| now + DEFAULT_TIMEOUT)
     }
 
+    pub fn timeout_seconds(&self) -> u64 {
+        if Instant::now().checked_add(self.search_timeout).is_some() {
+            self.search_timeout.as_secs()
+        } else {
+            DEFAULT_TIMEOUT.as_secs()
+        }
+    }
+
     fn resolve(get: impl Fn(&str) -> Option<String>) -> Self {
         let number = |key| {
             let value = get(key)?.trim().parse::<i128>().ok()?;

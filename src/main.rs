@@ -1,7 +1,9 @@
+mod cli;
 mod config;
 mod edit;
 mod file;
 mod navigation;
+mod outline;
 mod read;
 mod reply;
 mod search;
@@ -122,6 +124,10 @@ where
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if !args.is_empty() {
+        std::process::exit(cli::run(args));
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

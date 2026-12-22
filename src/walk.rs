@@ -196,42 +196,39 @@ pub fn label(path: &Path) -> String {
     format!("{tail:?}").replace(' ', "\\u0020")
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Report {
-    visited: usize,
-    unchecked: Option<String>,
+    pub visited: usize,
+    unchecked: Option<PathBuf>,
     excluded: usize,
     links: usize,
-    first_link: Option<String>,
-    first_excluded: Option<String>,
-    first_binary: Option<String>,
+    first_link: Option<PathBuf>,
+    first_excluded: Option<PathBuf>,
+    first_binary: Option<PathBuf>,
     pub skipped: usize,
     pub absent: usize,
     pub denied: usize,
     binary: usize,
     pub overlaps: usize,
-    issue: Option<String>,
+    issue: Option<(String, PathBuf)>,
 }
 
 impl Report {
     fn skipped_link(&mut self, path: &Path) {
         self.links += 1;
-        self.first_link
-            .get_or_insert_with(|| format!(" link={}", label(path)));
+        self.first_link.get_or_insert_with(|| path.to_owned());
     }
     pub fn exclude(&mut self, path: &Path) {
         self.excluded += 1;
-        self.first_excluded
-            .get_or_insert_with(|| format!(" excluded_path={}", label(path)));
+        self.first_excluded.get_or_insert_with(|| path.to_owned());
     }
     pub fn binary(&mut self, path: &Path) {
         self.binary += 1;
-        self.first_binary
-            .get_or_insert_with(|| format!(" binary_path={}", label(path)));
+        self.first_binary.get_or_insert_with(|| path.to_owned());
     }
     pub fn issue(&mut self, path: &Path, reason: &str) {
         self.issue
-            .get_or_insert_with(|| format!(" issue={reason} path={}", label(path)));
+            .get_or_insert_with(|| (reason.to_owned(), path.to_owned()));
     }
     fn io_error(&mut self, path: &Path, err: io::Error) {
         let reason = match err.kind() {
@@ -268,15 +265,29 @@ impl Report {
             } else {
                 ""
             },
-            self.issue.as_deref().unwrap_or(""),
-            self.first_excluded.as_deref().unwrap_or(""),
-            self.first_link.as_deref().unwrap_or(""),
-            self.first_binary.as_deref().unwrap_or(""),
+            self.issue
+                .as_ref()
+                .map_or_else(String::new, |(reason, path)| format!(
+                    " issue={reason} path={}",
+                    label(path)
+                )),
+            self.first_excluded
+                .as_ref()
+                .map_or_else(String::new, |path| format!(
+                    " excluded_path={}",
+                    label(path)
+                )),
+            self.first_link
+                .as_ref()
+                .map_or_else(String::new, |path| format!(" link={}", label(path))),
+            self.first_binary
+                .as_ref()
+                .map_or_else(String::new, |path| format!(" binary_path={}", label(path))),
         )
     }
 }
 
-fn link(meta: &Metadata) -> bool {
+pub fn link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -685,6 +696,13 @@ impl Walk<'_> {
                 }
             }
             let path = entry.path();
+            if path.to_str().is_none() {
+                if first {
+                    report.skipped += 1;
+                    report.issue(dir, "non_utf8_path");
+                }
+                continue;
+            }
             let metadata = match entry.metadata() {
                 Ok(meta) => meta,
                 Err(e) => {
@@ -694,13 +712,6 @@ impl Walk<'_> {
                     continue;
                 }
             };
-            if path.to_str().is_none() {
-                if first {
-                    report.skipped += 1;
-                    report.issue(dir, "non_utf8_path");
-                }
-                continue;
-            }
             let is_link = link(&metadata);
             let directory = metadata.is_dir() && !is_link;
             if self.excluded(&path, directory, chain) {
@@ -954,7 +965,7 @@ impl Walk<'_> {
             };
             if let Some(limit) = limit {
                 if report.visited == limit {
-                    report.unchecked = Some(label(&entry.relative));
+                    report.unchecked = Some(entry.relative.clone());
                     break;
                 }
                 report.visited += 1;
@@ -1024,10 +1035,47 @@ pub enum Query {
     Find(Find),
 }
 
+#[derive(serde::Serialize)]
+pub struct DirectoryRow {
+    path: PathBuf,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    size_bytes: Option<u64>,
+    child_count: Option<usize>,
+    modified_unix_ns: Option<i128>,
+}
+
+impl DirectoryRow {
+    fn render(&self, listing: bool) -> String {
+        if !listing {
+            return format!(
+                "{:?} size_bytes={} modified_unix_ns={}",
+                self.path,
+                self.size_bytes.unwrap_or_default(),
+                self.modified_unix_ns.unwrap_or_default()
+            );
+        }
+        let metadata = match self.kind {
+            "dir" => format!(
+                " child_count={}",
+                self.child_count.map_or("unknown".into(), |n| n.to_string())
+            ),
+            "file" => format!(" size_bytes={}", self.size_bytes.unwrap_or_default()),
+            _ => String::new(),
+        };
+        format!("{:?} type={}{}", display(&self.path), self.kind, metadata)
+    }
+}
+
 pub struct Page {
-    pub rows: Vec<String>,
+    pub rows: Vec<DirectoryRow>,
+    pub report: Report,
+    pub scope: &'static str,
+    pub matches: Option<usize>,
+    pub order: Option<&'static str>,
+    pub listing: bool,
     status: String,
-    clipped: bool,
+    pub clipped: bool,
 }
 
 impl Page {
@@ -1040,7 +1088,7 @@ impl Page {
         let mut text = format!("{} shown={n} delivery={delivery}", self.status);
         for row in &self.rows[..n] {
             text.push('\n');
-            text.push_str(row);
+            text.push_str(&row.render(self.listing));
         }
         text
     }
@@ -1109,15 +1157,18 @@ pub fn discover(query: Query, work: &Work<'_>, config: &Config) -> Result<Page, 
                 }
             }
         } else {
-            let metadata = match entry.kind {
-                Kind::Link => "type=link".to_owned(),
-                Kind::Directory => format!(
-                    "type=dir child_count={}",
-                    entry.children.map_or("unknown".into(), |n| n.to_string())
-                ),
-                Kind::File { size, .. } => format!("type=file size_bytes={size}"),
+            let (kind, size_bytes, modified_unix_ns) = match entry.kind {
+                Kind::Link => ("link", None, None),
+                Kind::Directory => ("dir", None, None),
+                Kind::File { size, modified } => ("file", Some(size), modified.ok().map(epoch)),
             };
-            rows.push(format!("{:?} {metadata}", display(&entry.relative)));
+            rows.push(DirectoryRow {
+                path: entry.relative,
+                kind,
+                size_bytes,
+                child_count: entry.children,
+                modified_unix_ns,
+            });
         }
         Ok(true)
     })?;
@@ -1125,13 +1176,20 @@ pub fn discover(query: Query, work: &Work<'_>, config: &Config) -> Result<Page, 
     let scope = if complete { "complete" } else { "incomplete" };
     let visited = report.visited;
     let mut status = format!("scope={scope} visited={visited} {}", report.summary());
-    if let Some(next) = report.unchecked {
+    if let Some(next) = &report.unchecked {
         let reason = if listing { "entry_limit" } else { "file_limit" };
         status.push_str(&format!(
-            " reason={reason} unchecked={next} narrow_to=subdirectory"
+            " reason={reason} unchecked={} narrow_to=subdirectory",
+            label(next)
         ));
     }
     let clipped = found.len() > limit;
+    let matches = (!listing).then_some(found.len());
+    let order = (!listing).then_some(if complete {
+        "newest_first"
+    } else {
+        "traversal"
+    });
     if !listing {
         if complete {
             found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -1146,15 +1204,22 @@ pub fn discover(query: Query, work: &Work<'_>, config: &Config) -> Result<Page, 
             ));
         }
         for (time, relative, size) in found.into_iter().take(limit) {
-            let modified = epoch(time);
-            rows.push(format!(
-                "{:?} size_bytes={size} modified_unix_ns={modified}",
-                path.join(relative)
-            ));
+            rows.push(DirectoryRow {
+                path: path.join(relative),
+                kind: "file",
+                size_bytes: Some(size),
+                child_count: None,
+                modified_unix_ns: Some(epoch(time)),
+            });
         }
     }
     Ok(Page {
         rows,
+        report,
+        scope,
+        matches,
+        order,
+        listing,
         status,
         clipped,
     })

@@ -33,15 +33,26 @@ pub struct Work<'a> {
     cancelled: &'a dyn Fn() -> bool,
     pub deadline: Instant,
     timed: bool,
+    pub cursor_domain: &'a [u8],
 }
 
 impl<'a> Work<'a> {
+    pub fn cli(config: &Config, cursor_domain: &'a [u8]) -> Self {
+        Self {
+            cancelled: &|| false,
+            timed: true,
+            deadline: config.deadline(),
+            cursor_domain,
+        }
+    }
+
     #[cfg(test)]
     pub fn for_test(cancelled: &'a dyn Fn() -> bool) -> Self {
         Self {
             cancelled,
             timed: true,
             deadline: Instant::now() + std::time::Duration::from_secs(10),
+            cursor_domain: b"",
         }
     }
 
@@ -196,6 +207,7 @@ fn dispatch(
             match navigation::run(&query, work, config) {
                 Ok(navigation::Output::Binary(status)) => budget.text(false, "", |_| status.clone()),
                 Ok(navigation::Output::Text(page)) => render(Ok(*page)),
+                Ok(navigation::Output::Overview(_)) => render(Err("Unexpected structured overview".into())),
                 Err(reason) if matches!(query, navigation::Query::Overview(_)) => {
                     Err(ErrorData::invalid_params(reason, None))
                 }
@@ -212,10 +224,10 @@ fn dispatch(
             };
             let page = search::run(query, work, config)
                 .map_err(|e| ErrorData::invalid_params(e, None))?;
-            budget.rows(page.len(), |n| page.render(n, false))
+            budget.rows(page.len(), page.first_provisional(), |n| page.render(n, false))
                 .or_else(|e| {
                     if page.len() > 0 {
-                        budget.rows(1, |n| page.render(n, true))
+                        budget.rows(1, None, |n| page.render(n, true))
                     } else {
                         Err(e)
                     }
@@ -229,7 +241,7 @@ fn dispatch(
             };
             let page = walk::discover(query, work, config)
                 .map_err(|e| ErrorData::invalid_params(e, None))?;
-            budget.rows(page.rows.len(), |n| page.render(n))
+            budget.rows(page.rows.len(), None, |n| page.render(n))
         }
         "search_directory" => budget.text(
             true,
@@ -492,6 +504,7 @@ impl ServerHandler for Server {
                         cancelled: &|| context.ct.is_cancelled(),
                         deadline,
                         timed: true,
+                        cursor_domain: b"",
                     };
                     mutate(query, &work, &budget, &config)
                 }
@@ -500,6 +513,7 @@ impl ServerHandler for Server {
                         cancelled: &|| context.ct.is_cancelled(),
                         deadline,
                         timed: !matches!(request.name.as_ref(), "list_directory" | "find_files"),
+                        cursor_domain: b"",
                     };
                     dispatch(request, &work, &budget, &config)
                 }

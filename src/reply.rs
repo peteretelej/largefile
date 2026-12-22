@@ -45,17 +45,30 @@ impl Budget {
     pub fn rows(
         &self,
         count: usize,
+        first_provisional: Option<usize>,
         render: impl Fn(usize) -> String,
     ) -> Result<CallToolResponse, ErrorData> {
         let fit = |n| self.text(false, "", |_| render(n));
-        if count == 0 {
-            return fit(0);
+        if count <= 1 {
+            return fit(count);
         }
         if let Ok(all) = fit(count) {
             return Ok(all);
         }
-        let mut best = fit(1)?;
-        let (mut lo, mut hi) = (1, count - 1);
+        // Omitting the first provisional row drops the verified continuation.
+        // That prefix can fit even when a single row cannot.
+        let mut lo = first_provisional
+            .filter(|&n| n > 0 && n < count)
+            .unwrap_or(1);
+        let mut hi = count - 1;
+        let mut best = match fit(lo) {
+            Err(_) if lo > 1 => {
+                hi = lo - 1;
+                lo = 1;
+                fit(1)?
+            }
+            result => result?,
+        };
         while lo < hi {
             let mid = lo + (hi - lo).div_ceil(2);
             if let Ok(result) = fit(mid) {

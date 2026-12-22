@@ -1,10 +1,10 @@
-use std::ops::ControlFlow;
+use std::{ops::ControlFlow, sync::Arc};
 
 use tree_sitter::{Language, Node, ParseOptions, Parser};
 
 use crate::server::Work;
 
-use super::Symbol;
+use super::{Name, Symbol};
 
 pub fn grammar(ext: &str) -> Option<Language> {
     let language = match ext {
@@ -34,6 +34,7 @@ pub fn outline(
     language: Language,
     work: &Work<'_>,
 ) -> Result<Vec<Symbol>, &'static str> {
+    let source = Arc::<str>::from(text);
     let mut parser = Parser::new();
     parser
         .set_language(&language)
@@ -64,10 +65,7 @@ pub fn outline(
         let node = cursor.node();
         let parent = ancestors.last().and_then(|&(_, index)| index);
         let mut enclosing = parent;
-        if node.is_named()
-            && let Some((kind, label)) =
-                definition(node, ancestors.last().map(|&(n, _)| n), text, ext)
-        {
+        let mut emit = |(kind, label, name): Definition<'_>| {
             if items.len() == super::MAX_SYMBOLS {
                 return Err("symbol_limit");
             }
@@ -82,8 +80,24 @@ pub fn outline(
                 last,
                 kind,
                 label,
+                name: name.map(|name| Name::source(&source, name)),
                 parent,
             });
+            Ok(())
+        };
+        if node.kind() == "declaration" {
+            for part in node.children_by_field_name("declarator", &mut node.walk()) {
+                work.check()?;
+                if let Some(name) = declarator(part, node.kind())
+                    && let Some(text) = source.get(name.byte_range())
+                {
+                    emit(named("prototype", "", text, "()"))?;
+                }
+            }
+        } else if node.is_named()
+            && let Some(item) = definition(node, ancestors.last().map(|&(n, _)| n), &source, ext)
+        {
+            emit(item)?;
         }
         if cursor.goto_first_child() {
             ancestors.push((node, enclosing));
@@ -98,10 +112,9 @@ pub fn outline(
     }
 }
 
-fn declarator(mut node: Node<'_>) -> Option<Node<'_>> {
-    let typedef = node.kind() == "type_definition";
-    let prototype = node.kind() == "declaration";
-    node = node.child_by_field_name("declarator")?;
+fn declarator<'a>(mut node: Node<'a>, owner: &str) -> Option<Node<'a>> {
+    let typedef = owner == "type_definition";
+    let prototype = owner == "declaration";
     let mut function = false;
     loop {
         match node.kind() {
@@ -127,20 +140,27 @@ fn declarator(mut node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-fn prefixed_label(kind: &'static str, name: Option<String>) -> (&'static str, String) {
+type Definition<'a> = (&'static str, String, Option<&'a str>);
+
+fn named<'a>(kind: &'static str, prefix: &str, name: &'a str, suffix: &str) -> Definition<'a> {
+    let label = format!("{prefix}{}{suffix}", super::label(name));
+    (kind, label, Some(name))
+}
+
+fn prefixed_label<'a>(kind: &'static str, name: Option<&'a str>) -> Definition<'a> {
     match name {
-        Some(name) => (kind, format!("{kind} {name}")),
-        None => ("anonymous", kind.into()),
+        Some(name) => named(kind, &format!("{kind} "), name, ""),
+        None => ("anonymous", kind.into(), None),
     }
 }
 
-fn definition<'a>(
+fn definition<'a, 'text>(
     node: Node<'a>,
     parent: Option<Node<'a>>,
-    text: &str,
+    text: &'text str,
     ext: &str,
-) -> Option<(&'static str, String)> {
-    let name = |n: Node<'a>| text.get(n.byte_range()).map(super::label);
+) -> Option<Definition<'text>> {
+    let name = |n: Node<'a>| text.get(n.byte_range());
     let child = |kinds: &[&str]| {
         node.named_children(&mut node.walk())
             .find(|c| kinds.contains(&c.kind()))
@@ -160,90 +180,101 @@ fn definition<'a>(
         })
     };
     let kind = node.kind();
-    let (category, label) = match kind {
-        "function_definition" if ext == "py" => ("function", format!("def {}()", title()?)),
-        "function_definition" if ext == "php" => ("function", format!("function {}()", title()?)),
-        "function_definition" if matches!(ext, "sh" | "bash") => (
+    let declarator_name =
+        || declarator(node.child_by_field_name("declarator")?, kind).and_then(name);
+    let definition = match kind {
+        "function_definition" if ext == "py" => named("function", "def ", title()?, "()"),
+        "function_definition" if ext == "php" => named("function", "function ", title()?, "()"),
+        "function_definition" if matches!(ext, "sh" | "bash") => named(
             "function",
-            format!("{}()", field().or_else(|| child(&["word"]).and_then(name))?),
+            "",
+            field().or_else(|| child(&["word"]).and_then(name))?,
+            "()",
         ),
-        "function_definition" => match declarator(node).and_then(name) {
-            Some(name) => ("function", format!("{name}()")),
-            None => ("anonymous", "()".into()),
+        "function_definition" => match declarator_name() {
+            Some(name) => named("function", "", name, "()"),
+            None => ("anonymous", "()".into(), None),
         },
-        "declaration" => ("prototype", format!("{}()", name(declarator(node)?)?)),
-        "type_definition" => prefixed_label("typedef", declarator(node).and_then(name)),
+        "type_definition" => prefixed_label("typedef", declarator_name()),
         "function_declaration" => {
             let keyword = match ext {
                 "go" => "func",
                 "kt" | "kts" => "fun",
                 _ => "function",
             };
-            ("function", format!("{keyword} {}()", title()?))
+            named("function", &format!("{keyword} "), title()?, "()")
         }
-        "function_item" => ("function", format!("fn {}()", title()?)),
-        "function_statement" => (
+        "function_item" => named("function", "fn ", title()?, "()"),
+        "function_statement" => named(
             "function",
-            format!("function {}", child(&["function_name"]).and_then(name)?),
+            "function ",
+            child(&["function_name"]).and_then(name)?,
+            "",
         ),
-        "method_definition" => (
+        "method_definition" => named(
             "method",
-            format!(
-                "def {}()",
-                field().or_else(|| child(&["property_identifier", "identifier"]).and_then(name))?
-            ),
+            "def ",
+            field().or_else(|| child(&["property_identifier", "identifier"]).and_then(name))?,
+            "()",
         ),
-        "method_declaration" | "class_method_definition" => ("method", format!("{}()", title()?)),
-        "constructor_declaration" => ("constructor", format!("constructor {}()", title()?)),
-        "method" => ("method", format!("def {}", title()?)),
-        "singleton_method" => (
+        "method_declaration" | "class_method_definition" => named("method", "", title()?, "()"),
+        "constructor_declaration" => named("constructor", "constructor ", title()?, "()"),
+        "method" => named("method", "def ", title()?, ""),
+        "singleton_method" => named(
             "method",
-            format!(
-                "def {}.{}",
-                name(node.child_by_field_name("object")?)?,
-                field()?
+            &format!(
+                "def {}.",
+                super::label(name(node.child_by_field_name("object")?)?)
             ),
+            field()?,
+            "",
         ),
         "arrow_function" => {
             let parent = parent?;
             let variable = if parent.kind() == "variable_declarator" {
-                parent.child_by_field_name("name").and_then(name)
+                parent.child_by_field_name("name")
             } else {
                 None
             };
-            match variable {
-                Some(name) => ("function", format!("const {name}()")),
-                None => ("anonymous", "const ()".into()),
+            match variable.and_then(|node| name(node).map(|name| (node, name))) {
+                Some((node, name)) => {
+                    let label = format!("const {}()", super::label(name));
+                    (
+                        "function",
+                        label,
+                        (node.kind() == "identifier").then_some(name),
+                    )
+                }
+                None => ("anonymous", "const ()".into(), None),
             }
         }
         "import_statement" | "import_from_statement" => (
             "import",
             text.get(node.byte_range())?.chars().take(50).collect(),
+            None,
         ),
-        "impl_item" => ("impl", "impl block".into()),
+        "impl_item" => ("impl", "impl block".into(), None),
         "class_declaration"
             if matches!(ext, "kt" | "kts")
                 && node
                     .children(&mut node.walk())
                     .any(|c| c.kind() == "interface") =>
         {
-            ("interface", format!("interface {}", title()?))
+            named("interface", "interface ", title()?, "")
         }
         "class_definition" | "class_declaration" | "class_statement" | "class" => {
             prefixed_label("class", title())
         }
-        "module" => ("module", format!("module {}", title()?)),
-        "struct_item" | "struct_declaration" => ("struct", format!("struct {}", title()?)),
-        "enum_item" | "enum_declaration" | "enum_statement" => {
-            ("enum", format!("enum {}", title()?))
-        }
+        "module" => named("module", "module ", title()?, ""),
+        "struct_item" | "struct_declaration" => named("struct", "struct ", title()?, ""),
+        "enum_item" | "enum_declaration" | "enum_statement" => named("enum", "enum ", title()?, ""),
         "type_spec" if ext == "go" => {
             let kind = match node.child_by_field_name("type").map(|t| t.kind()) {
                 Some("struct_type") => "struct",
                 Some("interface_type") => "interface",
                 _ => return None,
             };
-            (kind, format!("{kind} {}", title()?))
+            named(kind, &format!("{kind} "), title()?, "")
         }
         "class_specifier" | "enum_specifier" | "struct_specifier" => {
             node.child_by_field_name("body")?;
@@ -255,11 +286,11 @@ fn definition<'a>(
             prefixed_label(prefix, title())
         }
         "namespace_definition" => prefixed_label("namespace", title()),
-        "annotation_type_declaration" => ("annotation_type", format!("@interface {}", title()?)),
-        "interface_declaration" => ("interface", format!("interface {}", title()?)),
-        "trait_item" | "trait_declaration" => ("trait", format!("trait {}", title()?)),
-        "object_declaration" => ("object", format!("object {}", title()?)),
-        "record_declaration" => ("record", format!("record {}", title()?)),
+        "annotation_type_declaration" => named("annotation_type", "@interface ", title()?, ""),
+        "interface_declaration" => named("interface", "interface ", title()?, ""),
+        "trait_item" | "trait_declaration" => named("trait", "trait ", title()?, ""),
+        "object_declaration" => named("object", "object ", title()?, ""),
+        "record_declaration" => named("record", "record ", title()?, ""),
         "class_property_definition" | "property_declaration" => {
             if matches!(ext, "kt" | "kts")
                 && parent.is_some_and(|p| matches!(p.kind(), "block" | "lambda_literal"))
@@ -271,11 +302,11 @@ fn definition<'a>(
                 .and_then(name)
                 .or_else(field)
                 .or_else(|| child(&["identifier", "variable", "name"]).and_then(name))?;
-            ("property", format!("property {property}"))
+            named("property", "property ", property, "")
         }
         _ => return None,
     };
-    Some((category, label))
+    Some(definition)
 }
 
 #[cfg(test)]

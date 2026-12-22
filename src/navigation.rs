@@ -1,8 +1,14 @@
 mod syntax;
 
-use std::path::Path;
+use std::{
+    ops::{Deref, Range as ByteRange},
+    path::Path,
+    sync::Arc,
+};
 
+use encodify::base64::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
     config::Config,
@@ -11,8 +17,8 @@ use crate::{
     server::Work,
 };
 
-const MAX_SYNTAX_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SYMBOLS: usize = 50_000;
+pub const MAX_SYNTAX_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_SYMBOLS: usize = 50_000;
 
 #[derive(Serialize)]
 pub enum Query {
@@ -24,29 +30,44 @@ pub enum Query {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Enclosing {
-    absolute_file_path: String,
-    line: u64,
-    depth: Option<u64>,
-    context_lines: Option<u64>,
+    pub absolute_file_path: String,
+    pub line: u64,
+    pub depth: Option<u64>,
+    pub context_lines: Option<u64>,
     #[serde(skip_serializing)]
-    continuation: Option<String>,
+    pub continuation: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Overview {
-    absolute_file_path: String,
+    pub absolute_file_path: String,
     #[serde(default)]
-    changed_lines: Vec<Range>,
+    pub changed_lines: Vec<Range>,
     #[serde(skip_serializing)]
-    continuation: Option<String>,
+    pub continuation: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
-enum Range {
+pub enum Range {
     Modified(u64, u64),
     Typed(u64, u64, String),
+}
+
+impl Overview {
+    pub fn validate(&self) -> Result<(), String> {
+        Changes::parse(&self.changed_lines).map(|_| ())
+    }
+}
+
+impl Enclosing {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.line == 0 || self.depth == Some(0) || self.context_lines == Some(0) {
+            return Err("Use positive line, depth and context_lines".into());
+        }
+        Ok(())
+    }
 }
 
 type Intervals = Vec<(u64, u64)>;
@@ -116,12 +137,63 @@ impl Changes {
     }
 }
 
-struct Symbol {
-    first: u64,
-    last: u64,
-    kind: &'static str,
-    label: String,
-    parent: Option<usize>,
+#[derive(Serialize)]
+pub struct Symbol {
+    pub first: u64,
+    pub last: u64,
+    pub kind: &'static str,
+    pub label: String,
+    pub name: Option<Name>,
+    pub parent: Option<usize>,
+}
+
+#[derive(Clone)]
+pub enum Name {
+    Owned(String),
+    Source {
+        text: Arc<str>,
+        range: ByteRange<usize>,
+    },
+}
+
+impl Name {
+    fn source(text: &Arc<str>, name: &str) -> Self {
+        // Syntax names are slices of this same normalized source, including nested names.
+        let start = name.as_ptr() as usize - text.as_ptr() as usize;
+        Self::Source {
+            text: text.clone(),
+            range: start..start + name.len(),
+        }
+    }
+}
+
+impl Deref for Name {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Owned(name) => name,
+            Self::Source { text, range } => &text[range.clone()],
+        }
+    }
+}
+
+impl From<&str> for Name {
+    fn from(name: &str) -> Self {
+        Self::Owned(name.to_owned())
+    }
+}
+
+impl Serialize for Name {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Name {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::Owned)
+    }
 }
 
 fn label(text: &str) -> String {
@@ -187,6 +259,7 @@ fn markdown(text: &str, lines: u64, work: &Work<'_>) -> Result<Vec<Symbol>, &'st
             last: lines,
             kind,
             label: label(title.trim()),
+            name: (!title.trim().is_empty()).then(|| title.trim().into()),
             parent: stack.last().map(|&(_, index)| index),
         });
         stack.push((level, headings.len() - 1));
@@ -356,6 +429,7 @@ impl Document {
                     .then(|| Symbol {
                         kind: "text",
                         label: label(s),
+                        name: None,
                         first: i as u64 + 1,
                         last: i as u64 + 1,
                         parent: None,
@@ -365,17 +439,28 @@ impl Document {
     }
 }
 
-fn enclosing(items: &[Symbol], line: u64, depth: u64) -> Option<&Symbol> {
+pub fn enclosing_index<'a>(
+    items: impl Iterator<Item = (&'a str, u64, u64, Option<usize>)>,
+    line: u64,
+) -> Option<usize> {
     let mut index = None;
-    for (i, s) in items.iter().enumerate() {
-        if s.first > line {
+    for (i, (kind, first, last, parent)) in items.enumerate() {
+        if first > line {
             break;
         }
-        if s.last >= line && !matches!(s.kind, "import" | "prototype") && s.parent == index {
+        if last >= line && !matches!(kind, "import" | "prototype") && parent == index {
             index = Some(i);
         }
     }
-    let mut symbol = &items[index?];
+    index
+}
+
+fn enclosing(items: &[Symbol], line: u64, depth: u64) -> Option<&Symbol> {
+    let index = enclosing_index(
+        items.iter().map(|s| (s.kind, s.first, s.last, s.parent)),
+        line,
+    )?;
+    let mut symbol = &items[index];
     for _ in 1..depth {
         let Some(parent) = symbol.parent else { break };
         symbol = &items[parent];
@@ -383,9 +468,140 @@ fn enclosing(items: &[Symbol], line: u64, depth: u64) -> Option<&Symbol> {
     Some(symbol)
 }
 
+pub struct Extraction {
+    pub content_hash: String,
+    pub total_lines: u64,
+    pub encoding: &'static str,
+    pub symbols: Result<Vec<Symbol>, &'static str>,
+}
+
+pub fn extract(
+    source: &mut Source,
+    ext: &str,
+    work: &Work<'_>,
+    config: &Config,
+) -> Result<Extraction, String> {
+    work.check()?;
+    for codec in source.codecs()? {
+        let doc = match Document::scan(source, codec, None, config.max_line_length, work) {
+            Err(error) if error == file::INVALID => {
+                source.verify(false)?;
+                continue;
+            }
+            other => other?,
+        };
+        let symbols = doc.symbols(ext, config.enable_tree_sitter, work);
+        if let Err(reason) = symbols
+            && (reason == "parse_interrupted" || work.check().is_err())
+        {
+            return Err("parse_interrupted".into());
+        }
+        if source.fingerprint(work, 0, source.end)? != doc.scan {
+            return Err(file::CHANGED.into());
+        }
+        source.verify(false)?;
+        work.check()?;
+        return Ok(Extraction {
+            content_hash: doc.scan.hash,
+            total_lines: doc.total,
+            encoding: codec.name(),
+            symbols,
+        });
+    }
+    Err(file::INVALID.into())
+}
+
 pub enum Output {
     Text(Box<read::Page>),
     Binary(String),
+    Overview(Box<OverviewPage>),
+}
+
+#[derive(Serialize)]
+pub struct OverviewFacts {
+    pub scope: &'static str,
+    pub validation: &'static str,
+    pub encoding: &'static str,
+    pub encoding_warning: Option<&'static str>,
+    pub content_hash: Option<String>,
+    pub file_size: u64,
+    pub is_binary: bool,
+    pub binary_hint: Option<&'static str>,
+    pub total_lines: Option<u64>,
+    pub has_long_lines: Option<bool>,
+    pub long_lines: Option<u64>,
+    pub max_length: Option<usize>,
+    pub threshold: usize,
+    pub outline_status: &'static str,
+    pub fallback: Option<&'static str>,
+    pub fallback_line_limit: Option<usize>,
+    pub text_fallback: bool,
+    pub search_hints: &'static [&'static str],
+    pub symbols: usize,
+    pub changed_symbols: usize,
+}
+
+#[derive(Serialize)]
+pub struct OutlineRow {
+    pub index: usize,
+    #[serde(flatten)]
+    pub symbol: Symbol,
+    pub change: Option<&'static str>,
+}
+
+pub struct OverviewPage {
+    pub facts: OverviewFacts,
+    pub rows: Vec<OutlineRow>,
+    pub start: usize,
+    binding: Sha256,
+}
+
+const STALE: &str = "Invalid or stale continuation. Restart without continuation";
+
+impl OverviewPage {
+    fn new(
+        facts: OverviewFacts,
+        rows: Vec<OutlineRow>,
+        identity: impl Serialize,
+        token: Option<&str>,
+        domain: &[u8],
+    ) -> Result<Self, String> {
+        let binding = Sha256::new()
+            .chain_update(domain)
+            .chain_update(serde_json::to_vec(&(identity, &facts)).map_err(|_| STALE)?);
+        let mut page = Self {
+            facts,
+            rows,
+            start: 0,
+            binding,
+        };
+        if let Some(token) = token {
+            if token.len() > 160 {
+                return Err(STALE.into());
+            }
+            let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| STALE)?;
+            let (start, tag): (usize, String) =
+                serde_json::from_slice(&bytes).map_err(|_| STALE)?;
+            if start == 0 || start >= page.rows.len() || tag != page.tag(start) {
+                return Err(STALE.into());
+            }
+            page.start = start;
+        }
+        Ok(page)
+    }
+
+    fn tag(&self, next: usize) -> String {
+        URL_SAFE_NO_PAD.encode(
+            self.binding
+                .clone()
+                .chain_update((next as u64).to_le_bytes())
+                .finalize(),
+        )
+    }
+
+    pub fn continuation(&self, next: usize) -> String {
+        URL_SAFE_NO_PAD.encode(format!("[{next},\"{}\"]", self.tag(next)))
+    }
 }
 
 struct Target<'a> {
@@ -396,21 +612,22 @@ struct Target<'a> {
     mode: &'static str,
 }
 
+struct Selection {
+    first: u64,
+    last: u64,
+    mode: &'static str,
+    symbol: Option<String>,
+    fallback: Option<&'static str>,
+}
+
 impl Target<'_> {
     fn span(
         &self,
         doc: &Document,
         ext: &str,
         result: Result<Vec<Symbol>, &'static str>,
-        status: &mut String,
-    ) -> (u64, u64) {
+    ) -> Selection {
         let line = doc.hit.unwrap_or(self.line);
-        if doc.hit.is_some() {
-            status.push_str(&format!(" match_line={line}"));
-            if self.line != 1 {
-                status.push_str(" offset=ignored");
-            }
-        }
         if let Some(symbol) = result
             .as_ref()
             .ok()
@@ -428,28 +645,48 @@ impl Target<'_> {
             } else {
                 symbol.label.clone()
             };
-            status.push_str(&format!(
-                " mode={mode} enclosing_symbol={}",
-                serde_json::json!(title)
-            ));
-            (symbol.first, symbol.last)
+            Selection {
+                first: symbol.first,
+                last: symbol.last,
+                mode,
+                symbol: Some(title),
+                fallback: None,
+            }
         } else {
             let fallback = result.err().unwrap_or(if matches!(ext, "md" | "markdown") {
                 "preamble"
             } else {
                 "top_level"
             });
-            status.push_str(&format!(" mode=context_window fallback={fallback}"));
             let first = line
                 .saturating_sub(self.context / 2)
                 .max(1)
                 .min(doc.total.saturating_sub(self.context) + 1);
-            (first, first.saturating_add(self.context - 1).min(doc.total))
+            Selection {
+                first,
+                last: first.saturating_add(self.context - 1).min(doc.total),
+                mode: "context_window",
+                symbol: None,
+                fallback: Some(fallback),
+            }
         }
     }
 }
 
 pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, String> {
+    run_inner(query, work, config, false)
+}
+
+pub fn run_structured(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, String> {
+    run_inner(query, work, config, true)
+}
+
+fn run_inner(
+    query: &Query,
+    work: &Work<'_>,
+    config: &Config,
+    structured: bool,
+) -> Result<Output, String> {
     work.check()?;
     let mut changes = Changes::default();
     let (path, continuation, target) = match query {
@@ -473,6 +710,7 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
             )
         }
         Query::Enclosing(q) => {
+            q.validate()?;
             let target = Target {
                 line: q.line,
                 pattern: None,
@@ -480,9 +718,6 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
                 context: q.context_lines.unwrap_or(40),
                 mode: "enclosing",
             };
-            if q.line == 0 || target.depth == 0 || target.context == 0 {
-                return Err("Use positive line, depth and context_lines".into());
-            }
             (
                 &q.absolute_file_path,
                 q.continuation.as_deref(),
@@ -511,6 +746,37 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
             } else {
                 "ambiguous_nul"
             };
+            if structured {
+                let facts = OverviewFacts {
+                    scope: "sample",
+                    validation: "sample",
+                    encoding: "unknown",
+                    encoding_warning: None,
+                    content_hash: None,
+                    file_size: source.end,
+                    is_binary: true,
+                    binary_hint: Some(hint),
+                    total_lines: None,
+                    has_long_lines: None,
+                    long_lines: None,
+                    max_length: None,
+                    threshold: config.max_line_length,
+                    outline_status: "unsupported_language",
+                    fallback: None,
+                    fallback_line_limit: None,
+                    text_fallback: false,
+                    search_hints: &[],
+                    symbols: 0,
+                    changed_symbols: 0,
+                };
+                return Ok(Output::Overview(Box::new(OverviewPage::new(
+                    facts,
+                    vec![],
+                    (query, source.id),
+                    None,
+                    work.cursor_domain,
+                )?)));
+            }
             return Ok(Output::Binary(format!(
                 "scope=sample is_binary=true binary_hint={hint} file_size={} encoding=unknown line_count=unknown outline_status=unsupported_language slice=complete delivery=complete",
                 source.end
@@ -547,26 +813,56 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
         }
         let result = doc.symbols(&ext, config.enable_tree_sitter, work);
         work.check()?;
-        let mut status = format!(
-            "scope=complete encoding={} content_hash={} total_lines={}",
-            codec.name(),
-            doc.scan.hash,
-            doc.total
-        );
-        if codec.ambiguous() {
-            status.push_str(" encoding_warning=inferred-read-only");
-        }
         let id = (query, source.id);
         let page = if let Some(target) = target {
-            let (first, last) = target.span(&doc, &ext, result, &mut status);
+            let selection = target.span(&doc, &ext, result);
+            let (first, last) = (selection.first, selection.last);
+            let facts = read::ReadFacts {
+                encoding: codec.name(),
+                encoding_warning: codec.ambiguous().then_some("inferred-read-only"),
+                scope: "complete",
+                content_hash: Some(doc.scan.hash.clone()),
+                total_lines: Some(doc.total),
+                observed_end: source.end,
+                validation: "verified",
+                match_line: doc.hit,
+                offset_ignored: doc.hit.is_some() && target.line != 1,
+                span: Some((first, last)),
+                mode: selection.mode,
+                enclosing_symbol: selection.symbol,
+                fallback: selection.fallback,
+            };
+            let (Some(hash), Some(total)) = (&facts.content_hash, facts.total_lines) else {
+                return Err("Missing verified read metadata".into());
+            };
+            let mut status = format!(
+                "scope={} encoding={} content_hash={hash} total_lines={total}",
+                facts.scope, facts.encoding
+            );
+            if let Some(warning) = facts.encoding_warning {
+                status.push_str(&format!(" encoding_warning={warning}"));
+            }
+            if let Some(line) = facts.match_line {
+                status.push_str(&format!(" match_line={line}"));
+                if facts.offset_ignored {
+                    status.push_str(" offset=ignored");
+                }
+            }
+            status.push_str(&format!(" mode={}", facts.mode));
+            if let Some(symbol) = &facts.enclosing_symbol {
+                status.push_str(&format!(" enclosing_symbol={}", serde_json::json!(symbol)));
+            } else if let Some(fallback) = facts.fallback {
+                status.push_str(&format!(" fallback={fallback}"));
+            }
             status.push_str(&format!(" span={first}-{last}"));
             let mut lines = Lines::default();
-            read::verified_page(
+            let mut page = read::verified_page(
                 id,
                 status,
                 doc.scan,
                 continuation,
                 config.output_bytes,
+                work.cursor_domain,
                 |slice, scan| {
                     let actual = source.stream(work, codec, 0, |fragment| {
                         lines.feed(fragment, |line, piece, end| {
@@ -583,17 +879,31 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
                     if &actual != scan {
                         return Err(file::CHANGED.into());
                     }
-                    Ok(Some(doc.total))
+                    Ok(Some(total))
                 },
-            )?
+            )?;
+            page.facts = Some(facts);
+            page
         } else {
+            let mut status = format!(
+                "scope=complete encoding={} content_hash={} total_lines={}",
+                codec.name(),
+                doc.scan.hash,
+                doc.total
+            );
+            if codec.ambiguous() {
+                status.push_str(" encoding_warning=inferred-read-only");
+            }
             if source.fingerprint(work, 0, source.end)? != doc.scan {
                 return Err(file::CHANGED.into());
             }
+            let mut fallback = None;
+            let mut fallback_limit = None;
+            let outline_status;
             let items = match result {
-                Ok(mut items) => {
+                Ok(items) => {
+                    outline_status = "ok";
                     status.push_str(" outline_status=ok");
-                    items.retain(|item| item.kind != "anonymous");
                     items
                 }
                 Err(reason) => {
@@ -603,12 +913,64 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
                         "parse_failed"
                     };
                     let limit = if ext == "java" { 200 } else { 50 };
+                    outline_status = state;
+                    fallback = Some(reason);
+                    fallback_limit = Some(limit);
                     status.push_str(&format!(
                         " outline_status={state} fallback={reason} text_fallback=true fallback_line_limit={limit}"
                     ));
                     doc.fallback(&ext, limit)
                 }
             };
+            if structured {
+                let rows: Vec<_> = items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, symbol)| {
+                        let change = changes.mark(&symbol);
+                        OutlineRow {
+                            index,
+                            symbol,
+                            change,
+                        }
+                    })
+                    .collect();
+                let facts = OverviewFacts {
+                    scope: "complete",
+                    validation: "verified",
+                    encoding: codec.name(),
+                    encoding_warning: codec.ambiguous().then_some("inferred-read-only"),
+                    content_hash: Some(doc.scan.hash),
+                    file_size: source.end,
+                    is_binary: false,
+                    binary_hint: None,
+                    total_lines: Some(doc.total),
+                    has_long_lines: Some(doc.long_lines > 0),
+                    long_lines: Some(doc.long_lines),
+                    max_length: Some(doc.longest),
+                    threshold: config.max_line_length,
+                    outline_status,
+                    fallback,
+                    fallback_line_limit: fallback_limit,
+                    text_fallback: fallback.is_some(),
+                    search_hints: hints(&ext),
+                    symbols: rows.len(),
+                    changed_symbols: rows.iter().filter(|r| r.change.is_some()).count(),
+                };
+                source.verify(false)?;
+                work.check()?;
+                return Ok(Output::Overview(Box::new(OverviewPage::new(
+                    facts,
+                    rows,
+                    id,
+                    continuation,
+                    work.cursor_domain,
+                )?)));
+            }
+            let items: Vec<_> = items
+                .iter()
+                .filter(|item| item.kind != "anonymous")
+                .collect();
             let count = items.iter().filter(|s| changes.mark(s).is_some()).count();
             status.push_str(&format!(
                 " is_binary=false file_size={} line_count={} has_long_lines={} long_lines={} max_length={} threshold={} symbols={} changed_symbols={count} search_hints={}",
@@ -621,6 +983,7 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
                 doc.scan,
                 continuation,
                 config.output_bytes,
+                work.cursor_domain,
                 |slice, _| {
                     for item in &items {
                         work.check()?;
@@ -664,6 +1027,7 @@ mod tests {
             last,
             kind: "function",
             label: "f()".into(),
+            name: Some("f".into()),
             parent: None,
         }
     }
@@ -672,6 +1036,7 @@ mod tests {
         match out {
             Output::Text(page) => *page,
             Output::Binary(status) => panic!("unexpected binary output: {status}"),
+            Output::Overview(_) => panic!("unexpected structured overview"),
         }
     }
 

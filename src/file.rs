@@ -180,7 +180,7 @@ pub struct Source {
     pub sample: Vec<u8>,
 }
 
-fn access(error: io::Error) -> String {
+pub fn access(error: io::Error) -> String {
     if error.kind() == io::ErrorKind::PermissionDenied
         || cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
     {
