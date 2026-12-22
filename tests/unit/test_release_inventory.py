@@ -43,6 +43,30 @@ class ReleaseInventoryTests(unittest.TestCase):
         self.assertEqual(len(result["github"]), 19)
         self.assertEqual(sum(n.endswith(".zip") for n in result["github"]), 7)
 
+    def test_tag_matrix_authenticates(self) -> None:
+        commit = "a" * 40
+        run = {
+            "head_sha": commit,
+            "conclusion": "success",
+            "event": "push",
+            "head_branch": "main",
+        }
+        with (
+            patch.object(sys, "argv", ["release_inventory", "matrix"]),
+            patch.dict(
+                os.environ, {"GITHUB_REF_TYPE": "tag", "GH_TOKEN": "test-token"}
+            ),
+            patch.object(release, "revision", return_value=commit),
+            patch.object(release, "request") as request,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            request.return_value = json.dumps({"workflow_runs": [run]}).encode()
+            release.main()
+            request.assert_called_once_with(
+                f"https://api.github.com/repos/{release.REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha={commit}",
+                auth="Bearer test-token",
+            )
+
     def test_linux_arm64_builder(self) -> None:
         self.assertEqual(
             release.builder("aarch64-unknown-linux-gnu"),

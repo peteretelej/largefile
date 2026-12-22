@@ -548,9 +548,12 @@ def main() -> None:
     if args.mode == "matrix":
         commit = revision()
         if os.environ["GITHUB_REF_TYPE"] == "tag":
+            token = os.environ.get("GH_TOKEN", "")
+            require(token, "GH_TOKEN required to verify main CI")
             runs = parse(
                 request(
-                    f"https://api.github.com/repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha={commit}"
+                    f"https://api.github.com/repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha={commit}",
+                    auth=f"Bearer {token}",
                 )
             )
             require(
