@@ -16,7 +16,7 @@ largefile-mcp cli info
 
 ## Look up declarations in a named file set
 
-Create `files.json` with an explicit revision and exact root-relative UTF-8 paths. The following example uses a copy of the TypeScript test fixture.
+Create `files.json` as a JSON object with exactly two fields. Supply a nonempty string for `revision` and an array of exact root-relative UTF-8 paths for `files`. Both `lookup` and `index` reject duplicate fields and positional arrays. The following example uses a copy of the TypeScript test fixture.
 
 ```json
 {"revision":"example","files":["fixture.ts"]}
@@ -50,7 +50,7 @@ largefile-mcp cli lookup --root . --manifest files.json --name missing
 
 - Supply either an exact case-sensitive `--name` with an optional `--path`, or `--path` and a positive `--line`. Named declarations include prototypes. Line selection returns the innermost containing definition or Markdown section using source order for competing siblings. Every result includes the immediate parent when present, including anonymous parents.
 - The manifest can have an empty file array. Member keys use forward slashes, with no empty, dot or parent components, drive prefixes or absolute paths. On Windows keys also reject backslashes and native filename aliases such as trailing dots, alternate data streams and device names. POSIX internal backslashes are literal filename characters. Duplicate keys and opened physical aliases fail the operation. Paths are sorted by exact UTF-8 bytes, followed by source order within each file.
-- The root is a stable directory supplied by the caller. Explicit hidden and ignored files are eligible. Links, reparse points, nonregular entries and inaccessible or unparseable files are omitted. The revision is a caller label. Source files are observed sequentially, without verifying a repository pin or producing an atomic view of concurrent writes.
+- The root is a stable directory supplied by the caller. Explicit hidden and ignored files are eligible. On Unix, a readable file can be named through directories with search permission alone. Links, reparse points, nonregular entries and inaccessible or unparseable files are omitted. The revision is a caller label. Source files are observed sequentially, without verifying a repository pin or producing an atomic view of concurrent writes.
 - A verified result uses raw byte size and SHA-256, decoded encoding and one-based inclusive lines. LF, CRLF and lone CR each count as one line break. An unterminated final line counts, while an empty file has zero lines. With a path query, `path_status` reports parsed, omitted or out_of_set. `path_identity` contains the verified identity when available, and `path_omission` reports the specific omission. A line beyond the last line in a parsed file fails the operation.
 - The scope is complete only when every member was parsed, including recognized empty syntax. Examine `omitted` and `omission_counts` even when delivery is complete. A zero-match result with incomplete scope and no selected path is unknown. A no-match result for a parsed path is evidence for that path. An omitted or out-of-set path has unavailable evidence.
 - Each live invocation recomputes source-set identity from the revision, sorted keys, verified metadata, semantic outcomes and exact syntax facts using the recorded policy. Changes to line normalization, decoder, grammar, extraction or effective limits require compatible policy or a new extraction compatibility identifier. Changes to output format or budget do not change `snapshot_id`.
@@ -93,7 +93,7 @@ For the Windows fixture and policy in the preceding live example, the preparatio
 
 Inspection returns the same summary with command `info`. With `--omissions`, it also returns `rows` containing `{"path":"missing.rs","reason":"missing"}`, along with `shown`, `delivery`, and `continuation`. If delivery is clipped, pass the token to the same inspection command and preserve the format.
 
-Saved lookup returns the same result fields as live lookup, plus `snapshot_format`. Here is the result for the saved name query.
+Saved lookup returns the same result fields as live lookup, plus `snapshot_format`. The producer's path convention applies to `--path`, even for an empty snapshot. An invalid query path is a usage error (exit 2). A damaged snapshot is an operational failure (exit 1). Here is the result for the saved name query.
 
 ```json
 {"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-1","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":1,"snapshot_format":1,"snapshot_id":"2d0b5a65192e55b991df4ef58f684a8d3e78d3f55fb39c70995bd238ba7bfef7","total_matches":null,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
@@ -268,6 +268,8 @@ JSON commands write one compact UTF-8 object and a newline to stdout. A successf
 | 2 | Invalid command, operand or option |
 
 Diagnostics go to stderr. Usage errors and responses that cannot fit mandatory fields or forward progress leave stdout empty.
+
+On Windows the CLI checks for a missing or invalid stdout handle before running a command. Redirect stdout to a file or pipe when launching without a console. If the stream fails during delivery, a write may already have completed. Check stderr for a backup ID or snapshot ID and verify the destination before retrying.
 
 Use the same [configuration variables](configuration.md#reply-size) as the MCP server. A valid `LARGEFILE_MAX_OUTPUT_TOKENS` takes precedence over `LARGEFILE_MAX_OUTPUT_BYTES`, with the default 8,000 bytes. The complete serialized CLI response, including the newline and JSON escaping, must fit the effective budget. Help and version are separate human-facing output. The existing search timeout applies to reads.
 

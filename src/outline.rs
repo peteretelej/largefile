@@ -2,12 +2,12 @@ pub mod snapshot;
 
 use std::{
     collections::{BTreeMap, HashSet},
-    fs::{self, File},
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -89,11 +89,30 @@ pub struct Manifest {
     pub files: Vec<String>,
 }
 
+// A derived struct also accepts a positional array. Require a map and
+// forward its entries directly so duplicate fields remain visible to Serde.
+struct ManifestObject;
+
+impl<'de> de::Visitor<'de> for ManifestObject {
+    type Value = Manifest;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a manifest object")
+    }
+
+    fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> Result<Manifest, M::Error> {
+        Manifest::deserialize(de::value::MapAccessDeserializer::new(map))
+    }
+}
+
 impl Manifest {
     pub fn read(path: &Path) -> Result<Self, String> {
         let file = file::regular(path, true).map_err(file::access)?;
-        let mut manifest: Self =
-            serde_json::from_reader(file).map_err(|error| format!("Invalid manifest: {error}"))?;
+        let mut input = serde_json::Deserializer::from_reader(io::BufReader::new(file));
+        let mut manifest = input
+            .deserialize_map(ManifestObject)
+            .and_then(|manifest| input.end().map(|()| manifest))
+            .map_err(|error| format!("Invalid manifest: {error}"))?;
         if manifest.revision.is_empty() {
             return Err("Manifest revision must be nonempty".into());
         }
@@ -215,19 +234,23 @@ impl Member {
     }
 }
 
+#[cfg(unix)]
 fn directory_id(path: &Path) -> io::Result<[u64; 3]> {
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.access_mode(0).custom_flags(0x02000000 | 0x00200000);
-    }
-    #[cfg(unix)]
-    if !fs::symlink_metadata(path)?.is_dir() {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
         return Err(io::Error::other("Choose a stable directory"));
     }
-    let handle = options.open(path)?;
+    Ok([metadata.dev(), metadata.ino(), 0])
+}
+
+#[cfg(windows)]
+fn directory_id(path: &Path) -> io::Result<[u64; 3]> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let handle = fs::File::options()
+        .access_mode(0)
+        .custom_flags(0x02000000 | 0x00200000)
+        .open(path)?;
     let metadata = handle.metadata()?;
     if !metadata.is_dir() || walk::link(&metadata) {
         return Err(io::Error::other("Choose a stable directory"));

@@ -25,6 +25,16 @@ fn invoke_with_env(
     budget: Option<usize>,
     overrides: &[(&str, &str)],
 ) -> Output {
+    invoke_with_stdout(ws, args, budget, overrides, Stdio::piped())
+}
+
+fn invoke_with_stdout(
+    ws: &TestWorkspace,
+    args: &[&OsStr],
+    budget: Option<usize>,
+    overrides: &[(&str, &str)],
+    stdout: Stdio,
+) -> Output {
     let mut cmd = Command::new(test_binary());
     for (key, _) in std::env::vars_os() {
         if key
@@ -39,18 +49,20 @@ fn invoke_with_env(
         .current_dir(ws.root())
         .env("LARGEFILE_BACKUP_DIR", ws.backups())
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(stdout)
         .stderr(Stdio::piped());
     if let Some(budget) = budget {
         cmd.env("LARGEFILE_MAX_OUTPUT_BYTES", budget.to_string());
     }
     cmd.envs(overrides.iter().copied());
     let mut child = cmd.spawn().unwrap();
-    let mut stdout = child.stdout.take().unwrap();
+    let stdout = child.stdout.take();
     let mut stderr = child.stderr.take().unwrap();
     let out = thread::spawn(move || {
         let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).unwrap();
+        if let Some(mut stdout) = stdout {
+            stdout.read_to_end(&mut bytes).unwrap();
+        }
         bytes
     });
     let err = thread::spawn(move || {
@@ -95,6 +107,77 @@ fn json(output: &Output, code: i32) -> Value {
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["response_version"], 1);
     value
+}
+
+fn assert_budget_failure(output: &Output) {
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Raise output budget"));
+}
+
+fn index_args(dest: &str) -> [&str; 8] {
+    [
+        "cli",
+        "index",
+        "--root",
+        ".",
+        "--manifest",
+        "files.json",
+        "--out",
+        dest,
+    ]
+}
+
+#[test]
+fn cli_insufficient_budget_is_distinct_from_operation_failure() {
+    let ws = TestWorkspace::new();
+    ws.write_text("src/main.rs", "fn main() {}\n");
+    for args in [
+        &["cli", "info"][..],
+        &["cli", "read", "src/main.rs"],
+        &["cli", "overview", "src/main.rs"],
+        &["cli", "enclosing", "src/main.rs", "--line", "1"],
+        &["cli", "search", "--literal", "main", "src/main.rs"],
+        &["cli", "list", "src"],
+        &["cli", "find", "src", "--pattern", "*.rs"],
+    ] {
+        assert_budget_failure(&invoke(&ws, args, Some(300)));
+        let mut text = args.to_vec();
+        text.push("--text");
+        assert_budget_failure(&invoke(&ws, &text, Some(180)));
+    }
+    let output = invoke(&ws, &["cli", "read", "missing"], Some(300));
+    assert!(output.stdout.len() <= 300);
+    assert_eq!(json(&output, 1)["failure"]["scope"], "incomplete");
+}
+
+#[cfg(windows)]
+fn assert_missing_stdout_refused(ws: &TestWorkspace, args: &[&str]) {
+    use std::os::windows::io::BorrowedHandle;
+    // SAFETY: A detached console's null handle has no resource to close or outlive.
+    let detached = unsafe { BorrowedHandle::borrow_raw(std::ptr::null_mut()) };
+    let stdout = Stdio::from(detached.try_clone_to_owned().unwrap());
+    let args: Vec<_> = args.iter().map(OsStr::new).collect();
+    let output = invoke_with_stdout(ws, &args, None, &[], stdout);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("stdout"));
+}
+
+#[test]
+fn cli_broken_pipe_reports_published_snapshot() {
+    let ws = TestWorkspace::new();
+    write_manifest(&ws, &[]);
+    let args = index_args("snapshot");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = invoke_with_stdout(&ws, &args.map(OsStr::new), None, &[], writer.into());
+    assert_eq!(output.status.code(), Some(1));
+    let info = json(
+        &invoke(&ws, &["cli", "info", "--file", "snapshot"], None),
+        0,
+    );
+    let id = info["result"]["snapshot_id"].as_str().unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains(&format!("snapshot_id={id}")));
 }
 
 #[test]
@@ -188,6 +271,7 @@ fn cli_guarded_edit_and_restore() {
     let before = sha256_hex(original);
     let after = sha256_hex(proposed);
     let preview_args = ["cli", "edit", "data.txt", "--changes", "changes.json"];
+    assert_budget_failure(&invoke(&ws, &preview_args, Some(200)));
     let preview = json(&invoke(&ws, &preview_args, None), 0);
     assert_eq!(preview["result"]["committed"], false);
     assert_eq!(preview["result"]["content_hash"], before);
@@ -220,8 +304,10 @@ fn cli_guarded_edit_and_restore() {
     assert!(!ws.backups().exists());
     std::fs::write(&target, original).unwrap();
 
+    #[cfg(windows)]
+    assert_missing_stdout_refused(&ws, &edit_args);
     let refused = invoke(&ws, &edit_args, Some(250));
-    assert_eq!(refused.status.code(), Some(1));
+    assert_budget_failure(&refused);
     assert_eq!(std::fs::read(&target).unwrap(), original);
     assert!(!ws.backups().exists());
 
@@ -262,8 +348,10 @@ fn cli_guarded_edit_and_restore() {
     success_receipt["command"] = "revert".into();
     success_receipt["result"]["diff"] = "".into();
     let success_budget = serde_json::to_vec(&success_receipt).unwrap().len() + 1;
+    #[cfg(windows)]
+    assert_missing_stdout_refused(&ws, &restore_args);
     let refused = invoke(&ws, &restore_args, Some(success_budget));
-    assert_eq!(refused.status.code(), Some(1));
+    assert_budget_failure(&refused);
     assert_eq!(std::fs::read(&target).unwrap(), proposed);
     assert_eq!(ws.backups().read_dir().unwrap().count(), 1);
 
@@ -1883,6 +1971,42 @@ fn saved_outline_survives_source_changes_and_exit() {
 }
 
 #[test]
+fn saved_lookup_key_errors_are_usage_errors() {
+    let ws = TestWorkspace::new();
+    ws.write_text("actual.rs", "fn main() {}");
+    for (dest, files) in [("empty", &[][..]), ("populated", &["actual.rs"][..])] {
+        write_manifest(&ws, files);
+        json(&invoke(&ws, &index_args(dest), None), 0);
+        let mut query = [
+            "cli",
+            "lookup",
+            "--file",
+            dest,
+            "--path",
+            "../actual.rs",
+            "--name",
+            "main",
+        ];
+        let output = invoke(&ws, &query, None);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty() && !output.stderr.is_empty());
+
+        query[5] = "actual.rs.";
+        let output = invoke(&ws, &query, None);
+        if cfg!(windows) {
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty() && !output.stderr.is_empty());
+        } else {
+            assert_eq!(json(&output, 0)["result"]["path_status"], "out_of_set");
+        }
+        let mut damaged = std::fs::read(ws.path(dest)).unwrap();
+        damaged.pop();
+        ws.write_bytes(dest, &damaged);
+        assert!(json(&invoke(&ws, &query, None), 1)["failure"].is_object());
+    }
+}
+
+#[test]
 fn saved_outline_paging_and_publication() {
     let ws = TestWorkspace::new();
     for file in ["b.rs", "a.rs"] {
@@ -1892,17 +2016,10 @@ fn saved_outline_paging_and_publication() {
     let mut paths = vec!["b.rs", "a.rs"];
     paths.extend(missing.iter().map(String::as_str));
     write_manifest(&ws, &paths);
-    let mut index = [
-        "cli",
-        "index",
-        "--root",
-        ".",
-        "--manifest",
-        "files.json",
-        "--out",
-        "snapshot",
-    ];
-    assert_eq!(invoke(&ws, &index, Some(100)).status.code(), Some(1));
+    let mut index = index_args("snapshot");
+    #[cfg(windows)]
+    assert_missing_stdout_refused(&ws, &index);
+    assert_budget_failure(&invoke(&ws, &index, Some(300)));
     assert!(!ws.root().join("snapshot").exists());
     index[7] = "missing-dir/snapshot";
     assert_eq!(invoke(&ws, &index, None).status.code(), Some(1));
@@ -1964,7 +2081,9 @@ fn saved_outline_paging_and_publication() {
     assert_eq!(invoke(&ws, &text, None).status.code(), Some(1));
     let live = lookup_args(&["--name", "hit", "--continuation", &first_tokens[0]]);
     assert_eq!(invoke(&ws, &live, None).status.code(), Some(1));
-    assert_eq!(invoke(&ws, &name, Some(200)).status.code(), Some(1));
+    for args in [&name[..], &omissions, &omissions[..6]] {
+        assert_budget_failure(&invoke(&ws, args, Some(300)));
+    }
     ws.write_text(
         "files.json",
         &serde_json::json!({"revision":"rev-2","files":paths}).to_string(),
@@ -2255,18 +2374,20 @@ fn lookup_live_rejects_invalid_membership_and_aliases() {
     for invalid in [
         "",
         "{}",
+        r#"["r",["actual.rs"]]"#,
+        r#"{"revision":"r","files":[]}{}"#,
+        r#"{"revision":"r","revision":"s","files":[]}"#,
         r#"{"revision":"r","files":[],"files":[]}"#,
         r#"{"revision":"","files":[]}"#,
         r#"{"revision":"r","files":null}"#,
         r#"{"revision":"r","files":[],"extra":0}"#,
     ] {
         ws.write_text("files.json", invalid);
-        assert_eq!(
-            invoke(&ws, &lookup_args(&["--name", "a"]), None)
-                .status
-                .code(),
-            Some(1)
-        );
+        let index = index_args("snapshot");
+        for args in [&lookup_args(&["--name", "a"])[..], &index] {
+            assert!(json(&invoke(&ws, args, None), 1)["failure"].is_object());
+        }
+        assert!(!ws.path("snapshot").exists());
     }
     for key in [
         "",
@@ -2492,17 +2613,43 @@ fn lookup_live_delivery_and_stale_cursor() {
     let long = "é".repeat(1000);
     ws.write_text("long.ts", &format!("function {long}() {{}}"));
     write_manifest(&ws, &["long.ts"]);
-    let oversized = json(
-        &invoke(&ws, &lookup_args(&["--name", &long]), Some(1000)),
-        1,
-    );
-    assert!(
-        oversized["failure"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("complete row")
-    );
+    let oversized = invoke(&ws, &lookup_args(&["--name", &long]), Some(1000));
+    assert_budget_failure(&oversized);
+    assert!(String::from_utf8_lossy(&oversized.stderr).contains("complete row"));
 }
+
+#[cfg(unix)]
+#[test]
+fn lookup_traverses_search_only_directories() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let ws = TestWorkspace::new();
+    ws.write_text("source/nested/main.rs", "fn main() {}");
+    write_manifest(&ws, &["nested/main.rs"]);
+    let args = [
+        "cli",
+        "lookup",
+        "--root",
+        "source",
+        "--manifest",
+        "files.json",
+        "--name",
+        "main",
+    ];
+    for directory in [ws.path("source"), ws.path("source/nested")] {
+        let original = fs::metadata(&directory).unwrap().permissions();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o111)).unwrap();
+        if fs::read_dir(&directory).is_ok() {
+            fs::set_permissions(&directory, original).unwrap();
+            return;
+        }
+        let output = invoke(&ws, &args, None);
+        fs::set_permissions(&directory, original).unwrap();
+        let response = json(&output, 0);
+        assert_eq!(response["result"]["scope"], "complete");
+        assert_eq!(response["result"]["rows"][0]["path"], "nested/main.rs");
+    }
+}
+
 #[test]
 fn lookup_live_denied_member() {
     use std::fs;

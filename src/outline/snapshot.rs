@@ -192,7 +192,7 @@ fn validate_member(member: &Member, header: &Header) -> Result<(), String> {
 fn inspect_reader(
     mut input: impl BufRead,
     expected: Option<&str>,
-    mut consume: impl FnMut(&Member, &Policy) -> Result<(), String>,
+    mut consume: impl FnMut(&Member) -> Result<(), String>,
 ) -> Result<Summary, String> {
     let mut physical = Sha256::new();
     let header: Header = read_record(&mut input, &mut physical)?;
@@ -215,7 +215,7 @@ fn inspect_reader(
             parsed += 1;
         }
         if query_error.is_none() {
-            query_error = consume(&member, &header.policy).err();
+            query_error = consume(&member).err();
         }
         previous = Some(member.path);
     }
@@ -249,22 +249,22 @@ fn inspect_reader(
 pub fn inspect(
     path: &Path,
     expected: Option<&str>,
-    consume: impl FnMut(&Member, &Policy) -> Result<(), String>,
+    consume: impl FnMut(&Member) -> Result<(), String>,
 ) -> Result<Summary, String> {
     let file = file::regular(path, true).map_err(file::access)?;
     inspect_reader(BufReader::new(file), expected, consume)
 }
 
-pub fn publish(
+pub fn publish<E: From<String>>(
     root: &Path,
     manifest: Manifest,
     dest: &Path,
     config: &Config,
-    receipt: impl FnOnce(&Summary) -> Result<Vec<u8>, String>,
-) -> Result<(Vec<u8>, String), String> {
+    receipt: impl FnOnce(&Summary) -> Result<Vec<u8>, E>,
+) -> Result<(Vec<u8>, String), E> {
     let directory = dest
         .parent()
-        .ok_or("Choose a snapshot destination directory")?;
+        .ok_or_else(|| "Choose a snapshot destination directory".to_owned())?;
     let mut output = NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
     let mut physical = Sha256::new();
     let header = Header {
@@ -286,7 +286,7 @@ pub fn publish(
     let verified = inspect_reader(
         BufReader::new(output.reopen().map_err(|e| e.to_string())?),
         Some(&summary.snapshot_id),
-        |_, _| Ok(()),
+        |_| Ok(()),
     )?;
     let bytes = receipt(&verified)?;
     output
@@ -366,7 +366,7 @@ mod tests {
             };
             write_record(&mut stream, &mut hash, &summary).unwrap();
             stream.extend(record(&hex(hash)).unwrap());
-            assert!(inspect_reader(Cursor::new(stream), None, |_, _| Ok(())).is_err());
+            assert!(inspect_reader(Cursor::new(stream), None, |_| Ok(())).is_err());
         }
     }
 }

@@ -71,6 +71,28 @@ enum Format {
     Text,
 }
 
+#[derive(Debug)]
+enum CliError {
+    Operation(String),
+    Usage(String),
+    Budget(&'static str),
+}
+
+impl From<String> for CliError {
+    fn from(reason: String) -> Self {
+        Self::Operation(reason)
+    }
+}
+
+impl From<&str> for CliError {
+    fn from(reason: &str) -> Self {
+        Self::Operation(reason.into())
+    }
+}
+
+type PageResult = Result<Vec<u8>, CliError>;
+const ROW_TOO_LARGE: CliError = CliError::Budget("metadata and a complete row do not fit");
+
 #[derive(Serialize)]
 struct Response<T> {
     response_version: u32,
@@ -353,7 +375,13 @@ fn parse_lookup(mut args: std::vec::IntoIter<OsString>) -> Result<Invocation, St
             }
             LookupSource::Live { root, manifest }
         }
-        (None, None, Some(file), expected) => LookupSource::Saved(Saved { file, expected }),
+        (None, None, Some(file), expected) => {
+            // Both producers require POSIX key syntax. Windows adds restrictions.
+            if let Some(path) = query.path() {
+                outline::PathConvention::Posix.validate(path)?;
+            }
+            LookupSource::Saved(Saved { file, expected })
+        }
         _ => {
             return Err("Choose --root DIR --manifest FILE or --file FILE [--expect-id ID]".into());
         }
@@ -740,6 +768,25 @@ fn report(message: &str) {
     let _ = writeln!(io::stderr().lock(), "{message}");
 }
 
+#[cfg(windows)]
+fn stdout_available() -> bool {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileType(handle: RawHandle) -> u32;
+    }
+    // Rust's stdout silently accepts writes to a detached console.
+    let stdout = io::stdout();
+    let handle = stdout.as_raw_handle();
+    if handle.is_null() {
+        return false;
+    }
+    // SAFETY: GetFileType queries the borrowed handle without taking ownership.
+    // A zero type is valid when the call sets no error.
+    unsafe { GetFileType(handle) != 0 || io::Error::last_os_error().raw_os_error() == Some(0) }
+}
+
 fn deliver(bytes: &[u8], budget: usize) -> Result<(), String> {
     if bytes.len() > budget {
         return Err("Raise output budget: response does not fit".into());
@@ -749,6 +796,16 @@ fn deliver(bytes: &[u8], budget: usize) -> Result<(), String> {
         .write_all(bytes)
         .and_then(|()| stdout.flush())
         .map_err(|e| format!("Cannot deliver response: {e}"))
+}
+
+fn delivery_status(result: Result<(), String>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(reason) => {
+            report(&reason);
+            1
+        }
+    }
 }
 
 fn info(format: Format, config: &Config) -> Result<Vec<u8>, String> {
@@ -774,7 +831,18 @@ fn info(format: Format, config: &Config) -> Result<Vec<u8>, String> {
     }
 }
 
-fn failure(command: &'static str, reason: &str, format: Format, budget: usize) -> i32 {
+fn failure(command: &'static str, error: CliError, format: Format, budget: usize) -> i32 {
+    let reason = match &error {
+        CliError::Usage(reason) => {
+            report(reason);
+            return 2;
+        }
+        CliError::Budget(reason) => {
+            report(&format!("Raise output budget: {reason}"));
+            return 1;
+        }
+        CliError::Operation(reason) => reason.as_str(),
+    };
     let scope = if reason == read::NO_MATCH {
         "complete"
     } else {
@@ -808,7 +876,7 @@ fn read_page(
     page: &read::Page,
     format: Format,
     budget: usize,
-) -> Result<Vec<u8>, String> {
+) -> PageResult {
     let facts = page.facts.as_ref().ok_or("Missing read metadata")?;
     let render = |shown: usize| -> Result<Vec<u8>, String> {
         let complete = shown == page.text.len();
@@ -872,14 +940,12 @@ fn read_page(
         }
         hi = probe - 1;
     }
-    best.ok_or_else(|| "Raise output budget: read metadata and forward progress do not fit".into())
+    best.ok_or(CliError::Budget(
+        "read metadata and forward progress do not fit",
+    ))
 }
 
-fn overview_page(
-    page: &navigation::OverviewPage,
-    format: Format,
-    budget: usize,
-) -> Result<Vec<u8>, String> {
+fn overview_page(page: &navigation::OverviewPage, format: Format, budget: usize) -> PageResult {
     let remaining = &page.rows[page.start..];
     fit_rows(remaining.len(), budget, None, |n| {
         let mut metadata = serde_json::to_value(&page.facts).map_err(|e| e.to_string())?;
@@ -955,7 +1021,7 @@ fn outline_receipt(
     summary: &outline::Summary,
     format: Format,
     budget: usize,
-) -> Result<Vec<u8>, String> {
+) -> PageResult {
     let metadata = outline_metadata(summary, true)?;
     let bytes = if format == Format::Json {
         encode(&Response {
@@ -967,7 +1033,7 @@ fn outline_receipt(
         render_rows(command, metadata, &[] as &[serde_json::Value], format)?
     };
     if bytes.len() > budget {
-        return Err("Raise output budget: snapshot receipt does not fit".into());
+        return Err(CliError::Budget("snapshot receipt does not fit"));
     }
     Ok(bytes)
 }
@@ -1020,7 +1086,7 @@ impl OutlinePage {
         summary: &outline::Summary,
         query: &impl Serialize,
         metadata: serde_json::Value,
-    ) -> Result<Vec<u8>, String> {
+    ) -> PageResult {
         let domain = if format == Format::Json {
             "json"
         } else {
@@ -1045,7 +1111,7 @@ impl OutlinePage {
         }
         let start = self.start();
         if self.total > start && self.rows.is_empty() {
-            return Err("Raise output budget: metadata and a complete row do not fit".into());
+            return Err(ROW_TOO_LARGE);
         }
         fit_rows(self.rows.len(), self.budget, None, |n| {
             let mut metadata = metadata.clone();
@@ -1061,12 +1127,12 @@ impl OutlinePage {
     }
 }
 
-fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> Result<Vec<u8>, String> {
+fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> PageResult {
     let mut page = OutlinePage::new(lookup.continuation.as_deref(), config.output_bytes)?;
     let mut path_state = lookup.query.path().map(|_| "out_of_set");
     let mut omission = None;
     let mut path_identity = serde_json::Value::Null;
-    let mut consume = |member: &outline::Member| {
+    let consume = |member: &outline::Member| {
         if lookup.query.path() == Some(member.path.as_str()) {
             omission = member.omission;
             path_identity =
@@ -1089,18 +1155,14 @@ fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> Result<Vec<u8
             )
         }
         LookupSource::Saved(saved) => {
-            let summary = outline::snapshot::inspect(
-                &saved.file,
-                saved.expected.as_deref(),
-                |member, policy| {
-                    if let Some(path) = lookup.query.path() {
-                        policy.path_convention.validate(path)?;
-                    }
-                    consume(member)
-                },
-            )?;
+            let summary =
+                outline::snapshot::inspect(&saved.file, saved.expected.as_deref(), consume)?;
             if let Some(path) = lookup.query.path() {
-                summary.policy.path_convention.validate(path)?;
+                summary
+                    .policy
+                    .path_convention
+                    .validate(path)
+                    .map_err(CliError::Usage)?;
             }
             (summary, true, "saved-lookup-1")
         }
@@ -1138,15 +1200,14 @@ fn inspect_page(
     continuation: Option<String>,
     format: Format,
     budget: usize,
-) -> Result<Vec<u8>, String> {
+) -> PageResult {
     let mut page = OutlinePage::new(continuation.as_deref(), budget)?;
-    let summary =
-        outline::snapshot::inspect(&saved.file, saved.expected.as_deref(), |member, _| {
-            if omissions && let Some(reason) = member.omission {
-                page.add(&serde_json::json!({"path": member.path, "reason": reason}))?;
-            }
-            Ok(())
-        })?;
+    let summary = outline::snapshot::inspect(&saved.file, saved.expected.as_deref(), |member| {
+        if omissions && let Some(reason) = member.omission {
+            page.add(&serde_json::json!({"path": member.path, "reason": reason}))?;
+        }
+        Ok(())
+    })?;
     if !omissions {
         return outline_receipt("info", &summary, format, budget);
     }
@@ -1166,7 +1227,7 @@ fn fit_rows(
     budget: usize,
     recovery_boundary: Option<usize>,
     render: impl Fn(usize) -> Result<Vec<u8>, String>,
-) -> Result<Vec<u8>, String> {
+) -> PageResult {
     let full = render(count)?;
     if full.len() <= budget {
         return Ok(full);
@@ -1194,7 +1255,7 @@ fn fit_rows(
             hi = n - 1;
         }
     }
-    best.ok_or_else(|| "Raise output budget: metadata and a complete row do not fit".into())
+    best.ok_or(ROW_TOO_LARGE)
 }
 
 fn walk_page(
@@ -1202,7 +1263,7 @@ fn walk_page(
     page: &walk::Page,
     format: Format,
     budget: usize,
-) -> Result<Vec<u8>, String> {
+) -> PageResult {
     let report = serde_json::to_value(&page.report).map_err(|e| e.to_string())?;
     fit_rows(page.rows.len(), budget, None, |n| {
         let clipped = page.clipped || n < page.rows.len();
@@ -1225,7 +1286,7 @@ fn walk_page(
     })
 }
 
-fn search_page(page: &search::Page, format: Format, budget: usize) -> Result<Vec<u8>, String> {
+fn search_page(page: &search::Page, format: Format, budget: usize) -> PageResult {
     let report = serde_json::to_value(&page.report).map_err(|e| e.to_string())?;
     let incomplete = serde_json::to_value(&page.incomplete).map_err(|e| e.to_string())?;
     let render = |n, compact| {
@@ -1266,10 +1327,10 @@ fn search_page(page: &search::Page, format: Format, budget: usize) -> Result<Vec
         render(n, false)
     })
     .or_else(|error| {
-        if !page.has_snippets() {
-            Err(error)
-        } else {
+        if matches!(error, CliError::Budget(_)) && page.has_snippets() {
             fit_rows(1, budget, None, |n| render(n, true))
+        } else {
+            Err(error)
         }
     })
 }
@@ -1279,7 +1340,7 @@ fn run_discovery(
     command: &'static str,
     format: Format,
     config: &Config,
-) -> Result<Vec<u8>, String> {
+) -> PageResult {
     let work = Work::cli(config, b"").with_timing(false);
     let page = walk::discover(query, &work, config)?;
     walk_page(command, &page, format, config.output_bytes)
@@ -1291,7 +1352,7 @@ fn mutation_receipt(
     outcome: Option<edit::Committed>,
     format: Format,
     budget: usize,
-) -> Result<Vec<u8>, String> {
+) -> PageResult {
     let committed = outcome.is_some();
     let (sync, retention) = match outcome {
         None => (None, None),
@@ -1341,7 +1402,7 @@ fn mutation_receipt(
     }
     let mut best = render(0)?;
     if best.len() > budget {
-        return Err("Raise output budget: mutation receipt does not fit".into());
+        return Err(CliError::Budget("mutation receipt does not fit"));
     }
     let (mut lo, mut hi) = (0, budget.min(plan.diff.len().saturating_sub(1)));
     while lo < hi {
@@ -1374,22 +1435,22 @@ fn run_mutation(
     let budget = config.output_bytes;
     let plan = match edit::prepare(query, config, &work) {
         Ok(plan) => plan,
-        Err(reason) => return failure(command, &reason, format, budget),
+        Err(reason) => return failure(command, reason.into(), format, budget),
     };
     if let Some(expected) = restore_hash
         && let Err(reason) = plan.require_hash(expected)
     {
-        return failure(command, &reason, format, budget);
+        return failure(command, reason.into(), format, budget);
     }
     let render = |outcome| mutation_receipt(command, &plan, outcome, format, budget);
     if plan.preview {
-        return match render(None).and_then(|bytes| deliver(&bytes, budget)) {
-            Ok(()) => 0,
-            Err(reason) => failure(command, &reason, format, budget),
+        return match render(None) {
+            Ok(bytes) => delivery_status(deliver(&bytes, budget)),
+            Err(error) => failure(command, error, format, budget),
         };
     }
     let reserved = || {
-        Ok::<_, String>((
+        Ok::<_, CliError>((
             render(Some(edit::Committed::Complete))?,
             render(Some(edit::Committed::SyncFailed))?,
             render(Some(edit::Committed::RetentionIncomplete))?,
@@ -1397,7 +1458,7 @@ fn run_mutation(
     };
     let (success, sync, retention) = match reserved() {
         Ok(receipts) => receipts,
-        Err(reason) => return failure(command, &reason, format, budget),
+        Err(error) => return failure(command, error, format, budget),
     };
     let recovery = format!(
         "Replacement committed. backup_id={} content_hash={}",
@@ -1413,7 +1474,7 @@ fn run_mutation(
             report("Replacement committed; backup retention incomplete");
             (retention, 1)
         }
-        Err(reason) => return failure(command, &reason, format, budget),
+        Err(reason) => return failure(command, reason.into(), format, budget),
     };
     if let Err(reason) = deliver(&bytes, budget) {
         report(&reason);
@@ -1432,6 +1493,11 @@ pub fn run(args: Vec<OsString>) -> i32 {
             return 2;
         }
     };
+    #[cfg(windows)]
+    if !stdout_available() {
+        report("Cannot deliver response: stdout is unavailable");
+        return 1;
+    }
     let budget = config.output_bytes;
     let result = match invocation {
         Invocation::Help(text) => deliver(text.as_bytes(), usize::MAX),
@@ -1445,7 +1511,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
         Invocation::Operation(Command::Inspect(saved, omissions, continuation), format) => {
             match inspect_page(saved, omissions, continuation, format, budget) {
                 Ok(bytes) => deliver(&bytes, budget),
-                Err(reason) => return failure("info", &reason, format, budget),
+                Err(error) => return failure("info", error, format, budget),
             }
         }
         Invocation::Operation(
@@ -1456,11 +1522,13 @@ pub fn run(args: Vec<OsString>) -> i32 {
             },
             format,
         ) => {
-            let result = outline::Manifest::read(&manifest).and_then(|manifest| {
-                outline::snapshot::publish(&root, manifest, &dest, &config, |summary| {
-                    outline_receipt("index", summary, format, budget)
-                })
-            });
+            let result = outline::Manifest::read(&manifest)
+                .map_err(CliError::Operation)
+                .and_then(|manifest| {
+                    outline::snapshot::publish(&root, manifest, &dest, &config, |summary| {
+                        outline_receipt("index", summary, format, budget)
+                    })
+                });
             match result {
                 Ok((bytes, id)) => match deliver(&bytes, budget) {
                     Ok(()) => Ok(()),
@@ -1472,25 +1540,25 @@ pub fn run(args: Vec<OsString>) -> i32 {
                         Err(reason)
                     }
                 },
-                Err(reason) => return failure("index", &reason, format, budget),
+                Err(error) => return failure("index", error, format, budget),
             }
         }
         Invocation::Operation(Command::Lookup(lookup), format) => {
             match lookup_page(lookup, format, &config) {
                 Ok(bytes) => deliver(&bytes, budget),
-                Err(reason) => return failure("lookup", &reason, format, budget),
+                Err(error) => return failure("lookup", error, format, budget),
             }
         }
         Invocation::Operation(Command::List(query), format) => {
             match run_discovery(walk::Query::List(query), "list", format, &config) {
                 Ok(bytes) => deliver(&bytes, budget),
-                Err(reason) => return failure("list", &reason, format, budget),
+                Err(error) => return failure("list", error, format, budget),
             }
         }
         Invocation::Operation(Command::Find(query), format) => {
             match run_discovery(walk::Query::Find(query), "find", format, &config) {
                 Ok(bytes) => deliver(&bytes, budget),
-                Err(reason) => return failure("find", &reason, format, budget),
+                Err(error) => return failure("find", error, format, budget),
             }
         }
         Invocation::Operation(Command::Search(query), format) => {
@@ -1504,10 +1572,11 @@ pub fn run(args: Vec<OsString>) -> i32 {
             );
             let work = Work::cli(&config, domain.as_bytes());
             match search::run(query, &work, &config)
+                .map_err(CliError::Operation)
                 .and_then(|page| search_page(&page, format, budget))
             {
                 Ok(bytes) => deliver(&bytes, budget),
-                Err(reason) => return failure("search", &reason, format, budget),
+                Err(error) => return failure("search", error, format, budget),
             }
         }
         Invocation::Operation(Command::Read(query), format) => {
@@ -1531,10 +1600,12 @@ pub fn run(args: Vec<OsString>) -> i32 {
             } else {
                 read::run(query, &work, budget)
             };
-            match operation {
-                Ok(page) => read_page("read", &page, format, budget)
-                    .and_then(|bytes| deliver(&bytes, budget)),
-                Err(reason) => return failure("read", &reason, format, budget),
+            match operation
+                .map_err(CliError::Operation)
+                .and_then(|page| read_page("read", &page, format, budget))
+            {
+                Ok(bytes) => deliver(&bytes, budget),
+                Err(error) => return failure("read", error, format, budget),
             }
         }
         Invocation::Operation(Command::Navigate(query), format) => {
@@ -1552,17 +1623,16 @@ pub fn run(args: Vec<OsString>) -> i32 {
                 }
             );
             let work = Work::cli(&config, domain.as_bytes());
-            let result =
-                navigation::run_structured(&query, &work, &config).and_then(
-                    |output| match output {
-                        navigation::Output::Overview(page) => overview_page(&page, format, budget),
-                        navigation::Output::Text(page) => read_page(command, &page, format, budget),
-                        navigation::Output::Binary(_) => Err(crate::file::BINARY.into()),
-                    },
-                );
+            let result = navigation::run_structured(&query, &work, &config)
+                .map_err(CliError::Operation)
+                .and_then(|output| match output {
+                    navigation::Output::Overview(page) => overview_page(&page, format, budget),
+                    navigation::Output::Text(page) => read_page(command, &page, format, budget),
+                    navigation::Output::Binary(_) => Err(crate::file::BINARY.into()),
+                });
             match result {
                 Ok(bytes) => deliver(&bytes, budget),
-                Err(reason) => return failure(command, &reason, format, budget),
+                Err(error) => return failure(command, error, format, budget),
             }
         }
         Invocation::Operation(Command::Edit(query), format) => {
@@ -1578,13 +1648,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
             );
         }
     };
-    match result {
-        Ok(()) => 0,
-        Err(reason) => {
-            report(&reason);
-            1
-        }
-    }
+    delivery_status(result)
 }
 
 #[cfg(test)]
