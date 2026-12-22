@@ -514,26 +514,47 @@ fn read(
     if (query.fast || reference.is_none()) && source.fingerprint(work, start, scan.until)? != scan {
         return Err(CHANGED.into());
     }
-    let mut status = format!("encoding={}", codec.name());
-    if codec.ambiguous() {
-        status.push_str(" encoding_warning=inferred-read-only");
+    let total = lines.total();
+    let facts = ReadFacts {
+        encoding: codec.name(),
+        encoding_warning: codec.ambiguous().then_some("inferred-read-only"),
+        scope: if query.fast { "window" } else { "complete" },
+        content_hash: (!query.fast).then(|| scan.hash.clone()),
+        total_lines: (!query.fast).then_some(total),
+        observed_end: source.end,
+        validation: if query.fast { "local-only" } else { "verified" },
+        match_line: hit,
+        offset_ignored: query.offset != 1 && (tail || query.mode == Mode::Head || hit.is_some()),
+        span: (!query.fast && first <= total)
+            .then(|| (first, first.saturating_add(query.limit - 1).min(total))),
+        mode: match query.mode {
+            Mode::Lines => "lines",
+            Mode::Head => "head",
+            Mode::Tail => "tail",
+            Mode::Semantic => "semantic",
+        },
+        enclosing_symbol: None,
+        fallback: None,
+    };
+    let mut status = format!("encoding={}", facts.encoding);
+    if let Some(warning) = facts.encoding_warning {
+        status.push_str(&format!(" encoding_warning={warning}"));
     }
-    if query.offset != 1 && (tail || query.mode == Mode::Head || hit.is_some()) {
+    if facts.offset_ignored {
         status.push_str(" offset=ignored");
     }
-    if let Some(line) = hit {
+    if let Some(line) = facts.match_line {
         status.push_str(&format!(" match_line={line}"));
     }
-    if query.fast {
+    if let (Some(total), Some(hash)) = (facts.total_lines, &facts.content_hash) {
         status.push_str(&format!(
-            " scope=window observed_end={} validation=local-only distant_changes=unchecked",
-            source.end
+            " scope={} total_lines={total} content_hash={hash}",
+            facts.scope
         ));
     } else {
         status.push_str(&format!(
-            " scope=complete total_lines={} content_hash={}",
-            lines.total(),
-            scan.hash
+            " scope={} observed_end={} validation={} distant_changes=unchecked",
+            facts.scope, facts.observed_end, facts.validation
         ));
     }
     let page = Page {
@@ -542,33 +563,8 @@ fn read(
         end: source.end,
         binding: slice.binding,
         text: slice.text,
-        line_range: (!query.fast).then_some((slice.first_line, lines.total())),
-        facts: Some(ReadFacts {
-            encoding: codec.name(),
-            encoding_warning: codec.ambiguous().then_some("inferred-read-only"),
-            scope: if query.fast { "window" } else { "complete" },
-            content_hash: (!query.fast).then(|| scan.hash.clone()),
-            total_lines: (!query.fast).then_some(lines.total()),
-            observed_end: source.end,
-            validation: if query.fast { "local-only" } else { "verified" },
-            match_line: hit,
-            offset_ignored: query.offset != 1
-                && (tail || query.mode == Mode::Head || hit.is_some()),
-            span: (!query.fast && first <= lines.total()).then(|| {
-                (
-                    first,
-                    first.saturating_add(query.limit - 1).min(lines.total()),
-                )
-            }),
-            mode: match query.mode {
-                Mode::Lines => "lines",
-                Mode::Head => "head",
-                Mode::Tail => "tail",
-                Mode::Semantic => "semantic",
-            },
-            enclosing_symbol: None,
-            fallback: None,
-        }),
+        line_range: facts.total_lines.map(|total| (slice.first_line, total)),
+        facts: Some(facts),
         scan,
     };
     if let Some(Cursor(_, _, until, tag)) = cursor {

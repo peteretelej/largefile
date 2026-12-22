@@ -410,15 +410,8 @@ impl Target<'_> {
         doc: &Document,
         ext: &str,
         result: Result<Vec<Symbol>, &'static str>,
-        status: &mut String,
     ) -> Selection {
         let line = doc.hit.unwrap_or(self.line);
-        if doc.hit.is_some() {
-            status.push_str(&format!(" match_line={line}"));
-            if self.line != 1 {
-                status.push_str(" offset=ignored");
-            }
-        }
         if let Some(symbol) = result
             .as_ref()
             .ok()
@@ -436,10 +429,6 @@ impl Target<'_> {
             } else {
                 symbol.label.clone()
             };
-            status.push_str(&format!(
-                " mode={mode} enclosing_symbol={}",
-                serde_json::json!(title)
-            ));
             Selection {
                 first: symbol.first,
                 last: symbol.last,
@@ -453,7 +442,6 @@ impl Target<'_> {
             } else {
                 "top_level"
             });
-            status.push_str(&format!(" mode=context_window fallback={fallback}"));
             let first = line
                 .saturating_sub(self.context / 2)
                 .max(1)
@@ -567,20 +555,10 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
         }
         let result = doc.symbols(&ext, config.enable_tree_sitter, work);
         work.check()?;
-        let mut status = format!(
-            "scope=complete encoding={} content_hash={} total_lines={}",
-            codec.name(),
-            doc.scan.hash,
-            doc.total
-        );
-        if codec.ambiguous() {
-            status.push_str(" encoding_warning=inferred-read-only");
-        }
         let id = (query, source.id);
         let page = if let Some(target) = target {
-            let selection = target.span(&doc, &ext, result, &mut status);
+            let selection = target.span(&doc, &ext, result);
             let (first, last) = (selection.first, selection.last);
-            status.push_str(&format!(" span={first}-{last}"));
             let facts = read::ReadFacts {
                 encoding: codec.name(),
                 encoding_warning: codec.ambiguous().then_some("inferred-read-only"),
@@ -596,6 +574,29 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
                 enclosing_symbol: selection.symbol,
                 fallback: selection.fallback,
             };
+            let (Some(hash), Some(total)) = (&facts.content_hash, facts.total_lines) else {
+                return Err("Missing verified read metadata".into());
+            };
+            let mut status = format!(
+                "scope={} encoding={} content_hash={hash} total_lines={total}",
+                facts.scope, facts.encoding
+            );
+            if let Some(warning) = facts.encoding_warning {
+                status.push_str(&format!(" encoding_warning={warning}"));
+            }
+            if let Some(line) = facts.match_line {
+                status.push_str(&format!(" match_line={line}"));
+                if facts.offset_ignored {
+                    status.push_str(" offset=ignored");
+                }
+            }
+            status.push_str(&format!(" mode={}", facts.mode));
+            if let Some(symbol) = &facts.enclosing_symbol {
+                status.push_str(&format!(" enclosing_symbol={}", serde_json::json!(symbol)));
+            } else if let Some(fallback) = facts.fallback {
+                status.push_str(&format!(" fallback={fallback}"));
+            }
+            status.push_str(&format!(" span={first}-{last}"));
             let mut lines = Lines::default();
             let mut page = read::verified_page(
                 id,
@@ -620,12 +621,21 @@ pub fn run(query: &Query, work: &Work<'_>, config: &Config) -> Result<Output, St
                     if &actual != scan {
                         return Err(file::CHANGED.into());
                     }
-                    Ok(Some(doc.total))
+                    Ok(Some(total))
                 },
             )?;
             page.facts = Some(facts);
             page
         } else {
+            let mut status = format!(
+                "scope=complete encoding={} content_hash={} total_lines={}",
+                codec.name(),
+                doc.scan.hash,
+                doc.total
+            );
+            if codec.ambiguous() {
+                status.push_str(" encoding_warning=inferred-read-only");
+            }
             if source.fingerprint(work, 0, source.end)? != doc.scan {
                 return Err(file::CHANGED.into());
             }
