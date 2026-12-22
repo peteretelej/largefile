@@ -9,7 +9,7 @@ largefile-mcp cli info
 ```
 
 ```json
-{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search"],"readable_snapshot_formats":[],"writable_snapshot_formats":[],"extractor_compatibility":null}}
+{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search","overview","enclosing"],"readable_snapshot_formats":[],"writable_snapshot_formats":[],"extractor_compatibility":null}}
 ```
 
 `response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. Snapshot format lists are empty and extractor compatibility is null in this implementation.
@@ -64,6 +64,24 @@ The actual raw hash and size depend on the checkout's bytes. The read response i
 | `text` | LF-normalized string, which may end inside a long line on a clipped page |
 
 CRLF, lone CR and LF each end one line. An unterminated final line counts once and a terminal newline does not create a fictitious extra line.
+
+## Navigate source
+
+```bash
+largefile-mcp cli overview tests/test_data/typescript/vscode-extension.ts --changed-lines '[[45,56,"modified"]]'
+largefile-mcp cli enclosing tests/test_data/typescript/vscode-extension.ts --line 52
+largefile-mcp cli enclosing tests/test_data/typescript/vscode-extension.ts --line 52 --depth 2
+```
+
+`overview` takes a file and accepts `--changed-lines JSON`, an array of ordered, positive, inclusive ranges such as `[[5,9],[14,14,"added"]]`. The optional kind is `added`, `modified` (default) or `removed`. It returns metadata and source-ordered `rows`. Each row has `index` (zero-based index within the entire outline), `kind`, `name` (full exact selected source spelling or null), `label` (short display label), `first` and `last` (one-based inclusive line numbers), `parent` (immediate enclosing row index or null), and `change` (marked kind or null).
+
+The result includes `scope`, `validation`, `content_hash` (raw byte SHA-256), `encoding`, `encoding_warning`, `file_size` in bytes, `total_lines`, `max_length` and `threshold` in characters, `has_long_lines`, `long_lines`, `search_hints`, `symbols` and `changed_symbols` (including anonymous containers). A binary sample has `scope=sample`, a `binary_hint`, and null hash, encoding warning and line counts.
+
+`outline_status=ok` identifies recognized syntax or Markdown headings. `unsupported_language` and `parse_failed` include a `fallback` reason such as `unsupported_language`, `disabled`, `syntax_error`, `size_limit` or `symbol_limit` when text fallback was used. Fallback rows have kind `text`, no names, and only cover the reported `fallback_line_limit`. Imports, anonymous and synthetic containers also lack lookup names. Prototypes retain their own kind and name and are excluded from enclosure. Syntactic declaration names and literal text matches are source facts. Neither establishes resolved references.
+
+`enclosing` accepts a positive `--line N`, `--depth N` (default 1, enclosing parent depth) and `--context-lines N` (default 40 for fallback). It returns the same fields as `read`, with command `enclosing`. In the TypeScript fixture above, line 52 selects `function wrap()` at span `[45,56]`; depth 2 selects span `[39,60]`. Line 58 also selects `[39,60]`. A context window has `mode=context_window` and a fallback reason. `read --mode semantic` retains its independent 21-line fallback.
+
+Both commands accept `--continuation TOKEN` and `--text`. The CLI measures the actual serialized response. Overview delivers whole rows and continues with the first undelivered index; a row that cannot fit requires an increased budget. Enclosing resumes normalized text at the returned UTF-8 byte position, which may fall within a line. Repeat all selection arguments and the same output format. Changed source or changed selection invalidates the continuation.
 
 ## Discover files
 

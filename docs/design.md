@@ -16,7 +16,7 @@ With arguments, [`cli.rs`](../src/cli.rs) validates and dispatches one command u
 
 [`read.rs`](../src/read.rs) selects a slice and computes continuation positions in normalized UTF-8. A fast head or tail can skip distant bytes. The reader binds a window to the observed end so appended data does not silently extend the request. Local verification can miss a distant rewrite. Some encodings or long lines can still require substantial work.
 
-[`navigation.rs`](../src/navigation.rs) invokes language parsers for syntax requests and treats Markdown headings separately. Syntax size and symbol limits constrain parsing. Unsupported languages, limits and parser failures can yield text fallback. Change marks are computed from caller-supplied ranges.
+[`navigation.rs`](../src/navigation.rs) invokes language parsers for syntax requests and treats Markdown headings separately. Syntax size and symbol limits constrain parsing. Unsupported languages, limits and parser failures can yield text fallback. Change marks are computed from caller-supplied ranges. The same analysis retains full selected declaration names, original parent indices, kinds and inclusive line spans. The CLI pages these unfiltered facts; the MCP projection keeps abbreviated labels, omits anonymous outline rows and displays prototypes as functions. Enclosure follows the original parent indices. Recognized syntax and text matches provide source observations without resolving references.
 
 ## Traversal and evidence
 

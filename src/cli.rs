@@ -34,6 +34,14 @@ const COMMANDS: &[(&str, &str)] = &[
         "search",
         "search (--literal PATTERN | --regex PATTERN) PATH... [--case-sensitive] [--invert] [--include-pattern GLOB] [--context-lines N] [--max-results N] [--locations-only | --count-only] [--include-hidden] [--respect-gitignore true|false] [--continuation TOKEN] [--text]",
     ),
+    (
+        "overview",
+        "overview PATH [--changed-lines JSON] [--continuation TOKEN] [--text]",
+    ),
+    (
+        "enclosing",
+        "enclosing PATH --line N [--depth N] [--context-lines N] [--continuation TOKEN] [--text]",
+    ),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,6 +98,7 @@ enum Command {
     List(walk::List),
     Find(walk::Find),
     Search(search::Query),
+    Navigate(navigation::Query),
 }
 
 enum Invocation {
@@ -165,6 +174,9 @@ fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
     if matches!(command, "list" | "find" | "search") {
         return parse_discovery(command, args);
     }
+    if matches!(command, "overview" | "enclosing") {
+        return parse_navigation(command, args);
+    }
     let mut format = Format::Json;
     let mut path = None;
     let mut query = read::Query {
@@ -226,6 +238,80 @@ fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
         Command::Read(query)
     };
     Ok(Invocation::Operation(operation, format))
+}
+
+fn parse_navigation(
+    command: &str,
+    mut args: std::vec::IntoIter<OsString>,
+) -> Result<Invocation, String> {
+    let mut path = None;
+    let mut format = Format::Json;
+    let mut options = true;
+    let mut seen = std::collections::HashSet::new();
+    let mut changed_lines = Vec::new();
+    let (mut line, mut depth, mut context_lines, mut continuation) = (None, None, None, None);
+    while let Some(arg) = args.next() {
+        if options && arg == "--" {
+            options = false;
+            continue;
+        }
+        if !options || !arg.as_encoded_bytes().starts_with(b"-") {
+            if path.is_some() {
+                return Err("Supply exactly one PATH".into());
+            }
+            path = Some(cli_path(arg)?);
+            continue;
+        }
+        let option = arg.into_string().map_err(|_| "Invalid option")?;
+        if !seen.insert(option.clone()) {
+            return Err(format!("Duplicate option {option}"));
+        }
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("Missing value for {option}"))?
+                .into_string()
+                .map_err(|_| format!("Invalid UTF-8 for {option}"))
+        };
+        match option.as_str() {
+            "--text" => format = Format::Text,
+            "--continuation" => continuation = Some(value()?),
+            "--changed-lines" if command == "overview" => {
+                changed_lines = serde_json::from_str(&value()?).map_err(|e| e.to_string())?;
+            }
+            "--line" | "--depth" | "--context-lines" if command == "enclosing" => {
+                let number = value()?
+                    .parse::<u64>()
+                    .map_err(|_| "Use a positive line, depth or context-lines")?;
+                match option.as_str() {
+                    "--line" => line = Some(number),
+                    "--depth" => depth = Some(number),
+                    _ => context_lines = Some(number),
+                }
+            }
+            _ => return Err(format!("Unexpected option {option}")),
+        }
+    }
+    let absolute_file_path = path.ok_or("Missing PATH")?;
+    let query = if command == "overview" {
+        let query = navigation::Overview {
+            absolute_file_path,
+            changed_lines,
+            continuation,
+        };
+        query.validate()?;
+        navigation::Query::Overview(query)
+    } else {
+        let query = navigation::Enclosing {
+            absolute_file_path,
+            line: line.ok_or("Supply --line N")?,
+            depth,
+            context_lines,
+            continuation,
+        };
+        query.validate()?;
+        navigation::Query::Enclosing(query)
+    };
+    Ok(Invocation::Operation(Command::Navigate(query), format))
 }
 
 fn parse_discovery(
@@ -434,7 +520,12 @@ fn failure(command: &'static str, reason: &str, format: Format, budget: usize) -
     1
 }
 
-fn read_page(page: &read::Page, format: Format, budget: usize) -> Result<Vec<u8>, String> {
+fn read_page(
+    command: &'static str,
+    page: &read::Page,
+    format: Format,
+    budget: usize,
+) -> Result<Vec<u8>, String> {
     let facts = page.facts.as_ref().ok_or("Missing read metadata")?;
     let render = |shown: usize| -> Result<Vec<u8>, String> {
         let complete = shown == page.text.len();
@@ -462,14 +553,14 @@ fn read_page(page: &read::Page, format: Format, budget: usize) -> Result<Vec<u8>
                 .collect::<Vec<_>>()
                 .join(" ");
             Ok(format!(
-                "response_version={VERSION} command=read {fields}\n{}\n",
+                "response_version={VERSION} command={command} {fields}\n{}\n",
                 result.text
             )
             .into_bytes())
         } else {
             encode(&Response {
                 response_version: VERSION,
-                command: "read",
+                command,
                 result,
             })
         }
@@ -499,6 +590,24 @@ fn read_page(page: &read::Page, format: Format, budget: usize) -> Result<Vec<u8>
         hi = probe - 1;
     }
     best.ok_or_else(|| "Raise output budget: read metadata and forward progress do not fit".into())
+}
+
+fn overview_page(
+    page: &navigation::OverviewPage,
+    format: Format,
+    budget: usize,
+) -> Result<Vec<u8>, String> {
+    let remaining = &page.rows[page.start..];
+    fit_rows(remaining.len(), budget, None, |n| {
+        let mut metadata = serde_json::to_value(&page.facts).map_err(|e| e.to_string())?;
+        let clipped = n < remaining.len();
+        metadata["shown"] = serde_json::json!(n);
+        metadata["delivery"] = serde_json::json!(if clipped { "clipped" } else { "complete" });
+        metadata["slice"] = serde_json::json!(if clipped { "incomplete" } else { "complete" });
+        metadata["continuation"] =
+            serde_json::json!(clipped.then(|| page.continuation(page.start + n)));
+        render_rows("overview", metadata, &remaining[..n], format)
+    })
 }
 
 fn render_rows(
@@ -722,16 +831,44 @@ pub fn run(args: Vec<OsString>) -> i32 {
                     |output| match output {
                         navigation::Output::Text(page) => Ok(*page),
                         navigation::Output::Binary(_) => Err(crate::file::BINARY.into()),
+                        navigation::Output::Overview(_) => Err("Unexpected overview result".into()),
                     },
                 )
             } else {
                 read::run(query, &work, budget)
             };
             match operation {
-                Ok(page) => {
-                    read_page(&page, format, budget).and_then(|bytes| deliver(&bytes, budget))
-                }
+                Ok(page) => read_page("read", &page, format, budget)
+                    .and_then(|bytes| deliver(&bytes, budget)),
                 Err(reason) => return failure("read", &reason, format, budget),
+            }
+        }
+        Invocation::Operation(Command::Navigate(query), format) => {
+            let command = if matches!(query, navigation::Query::Overview(_)) {
+                "overview"
+            } else {
+                "enclosing"
+            };
+            let domain = format!(
+                "largefile-cli:{VERSION}:{command}:{}",
+                if format == Format::Json {
+                    "json"
+                } else {
+                    "text"
+                }
+            );
+            let work = Work::cli(&config, domain.as_bytes());
+            let result =
+                navigation::run_structured(&query, &work, &config).and_then(
+                    |output| match output {
+                        navigation::Output::Overview(page) => overview_page(&page, format, budget),
+                        navigation::Output::Text(page) => read_page(command, &page, format, budget),
+                        navigation::Output::Binary(_) => Err(crate::file::BINARY.into()),
+                    },
+                );
+            match result {
+                Ok(bytes) => deliver(&bytes, budget),
+                Err(reason) => return failure(command, &reason, format, budget),
             }
         }
     };

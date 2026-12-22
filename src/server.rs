@@ -207,6 +207,7 @@ fn dispatch(
             match navigation::run(&query, work, config) {
                 Ok(navigation::Output::Binary(status)) => budget.text(false, "", |_| status.clone()),
                 Ok(navigation::Output::Text(page)) => render(Ok(*page)),
+                Ok(navigation::Output::Overview(_)) => render(Err("Unexpected structured overview".into())),
                 Err(reason) if matches!(query, navigation::Query::Overview(_)) => {
                     Err(ErrorData::invalid_params(reason, None))
                 }

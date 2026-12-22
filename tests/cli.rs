@@ -122,7 +122,16 @@ fn discovery_help_and_usage() {
     let commands = info["result"]["commands"].as_array().unwrap();
     assert_eq!(
         commands,
-        &["info", "read", "list", "find", "search"].map(Value::from)
+        &[
+            "info",
+            "read",
+            "list",
+            "find",
+            "search",
+            "overview",
+            "enclosing"
+        ]
+        .map(Value::from)
     );
     for command in commands {
         let command = command.as_str().unwrap();
@@ -146,6 +155,11 @@ fn discovery_help_and_usage() {
         &["cli", "read", "path", "--fast"],
         &["cli", "read", "path", "--text", "--text"],
         &["cli", "read", "path", "another"],
+        &["cli", "enclosing", "path"],
+        &["cli", "enclosing", "path", "--line", "0"],
+        &["cli", "enclosing", "path", "--line", "1", "--depth", "0"],
+        &["cli", "overview", "path", "--changed-lines", "[[4,2]]"],
+        &["cli", "overview", "path", "--changed-lines", "null"],
     ] {
         let out = invoke(&ws, args, None);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -156,7 +170,256 @@ fn discovery_help_and_usage() {
         out.status.success()
             && String::from_utf8(out.stdout)
                 .unwrap()
-                .contains("commands=info,read,list,find,search")
+                .contains("commands=info,read,list,find,search,overview,enclosing")
+    );
+}
+
+#[test]
+fn cli_overview_exact_names_parents_and_recovery() {
+    let ws = TestWorkspace::new();
+    let prefix = "é".repeat(165);
+    let (first, second) = (format!("{prefix}a"), format!("{prefix}b"));
+    let source = format!(
+        "import foo from 'foo';\r\nconst outer = () => {{\r\n  [1].map(() => {{\r\n    function {first}() {{}}\r\n    function {second}() {{}}\r\n  }});\r\n}};\r\nconst {{ a }} = () => a;"
+    );
+    ws.write_text("names.ts", &source);
+    let args = [
+        "cli",
+        "overview",
+        "names.ts",
+        "--changed-lines",
+        "[[4,4,\"added\"]]",
+    ];
+    let full = json(&invoke(&ws, &args, Some(6000)), 0);
+    let full = &full["result"];
+    assert_eq!(full["content_hash"], sha256_hex(source.as_bytes()));
+    assert_eq!(full["total_lines"], 8);
+    assert_eq!(full["outline_status"], "ok");
+    let rows = full["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert!(rows[0]["name"].is_null());
+    assert_eq!(rows[1]["name"], "outer");
+    assert_eq!(rows[2]["kind"], "anonymous");
+    assert_eq!(rows[2]["parent"], 1);
+    assert_eq!(rows[3]["name"], first);
+    assert_eq!(rows[4]["name"], second);
+    assert_eq!(rows[3]["label"], rows[4]["label"]);
+    assert_eq!(rows[3]["parent"], 2);
+    assert_eq!(rows[4]["parent"], 2);
+    assert_eq!(rows[3]["first"], 4);
+    assert_eq!(rows[3]["last"], 4);
+    assert_eq!(rows[3]["change"], "added");
+    assert_eq!(rows[2]["change"], "modified");
+    assert!(rows[5]["name"].is_null());
+
+    let mut recovered = Vec::new();
+    let mut token = None::<String>;
+    for _ in 0..rows.len() {
+        let mut request = args.to_vec();
+        if let Some(token) = &token {
+            request.extend(["--continuation", token]);
+        }
+        let output = invoke(&ws, &request, Some(1600));
+        assert!(output.stdout.len() <= 1600);
+        let page = json(&output, 0);
+        let page = &page["result"];
+        recovered.extend(page["rows"].as_array().unwrap().iter().cloned());
+        token = page["continuation"].as_str().map(str::to_owned);
+        if token.is_none() {
+            break;
+        }
+    }
+    assert_eq!(&recovered, rows);
+    let clipped = json(&invoke(&ws, &args, Some(1600)), 0);
+    let token = clipped["result"]["continuation"].as_str().unwrap();
+    for request in [
+        vec!["cli", "overview", "names.ts", "--continuation", token],
+        vec![
+            "cli",
+            "enclosing",
+            "names.ts",
+            "--line",
+            "4",
+            "--continuation",
+            token,
+        ],
+    ] {
+        assert!(
+            json(&invoke(&ws, &request, None), 1)["failure"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("stale")
+        );
+    }
+    let mut resume = args.to_vec();
+    resume.extend(["--continuation", token]);
+    let mut text = resume.clone();
+    text.push("--text");
+    assert_eq!(invoke(&ws, &text, None).status.code(), Some(1));
+    ws.write_text("names.ts", &source.replace("outer", "other"));
+    assert!(
+        json(&invoke(&ws, &resume, None), 1)["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("stale")
+    );
+}
+
+#[test]
+fn cli_navigation_selection_and_fallbacks() {
+    let ws = TestWorkspace::new();
+    for (path, source, names) in [
+        (
+            "qualified.cpp",
+            "int ns::run() { return 0; }\nint proto();\n",
+            vec!["ns::run", "proto"],
+        ),
+        (
+            "single.rb",
+            "class C\n  def self.run\n    1\n  end\nend\n",
+            vec!["C", "run"],
+        ),
+    ] {
+        ws.write_text(path, source);
+        let result = json(&invoke(&ws, &["cli", "overview", path], None), 0);
+        let rows = result["result"]["rows"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            names
+        );
+    }
+    let proto = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "enclosing",
+                "qualified.cpp",
+                "--line",
+                "2",
+                "--context-lines",
+                "1",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(proto["result"]["fallback"], "top_level");
+    assert_eq!(proto["result"]["span"], serde_json::json!([2, 2]));
+
+    let source = "# Parent\r\n## Child\r```\r\n## ignored\r\n```\n##\n";
+    ws.write_text("headings.md", source);
+    let args = ["cli", "overview", "headings.md"].map(OsStr::new);
+    let markdown = json(
+        &invoke_with_env(
+            &ws,
+            &args,
+            None,
+            &[("LARGEFILE_ENABLE_TREE_SITTER", "false")],
+        ),
+        0,
+    );
+    let rows = markdown["result"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["last"], 6);
+    assert_eq!(rows[1]["name"], "Child");
+    assert_eq!(rows[1]["parent"], 0);
+    assert!(rows[2]["name"].is_null());
+
+    for (path, content, reason) in [
+        ("bad.py", "def broken(:\n", "syntax_error"),
+        ("notes.txt", "TODO item\n", "unsupported_language"),
+    ] {
+        ws.write_text(path, content);
+        let result = json(&invoke(&ws, &["cli", "overview", path], None), 0);
+        assert_eq!(result["result"]["fallback"], reason);
+        assert_eq!(result["result"]["text_fallback"], true);
+        assert!(result["result"]["rows"][0]["name"].is_null());
+    }
+    ws.write_text("disabled.rs", "fn ok() {}\n");
+    let args = ["cli", "overview", "disabled.rs"].map(OsStr::new);
+    let disabled = json(
+        &invoke_with_env(
+            &ws,
+            &args,
+            None,
+            &[("LARGEFILE_ENABLE_TREE_SITTER", "false")],
+        ),
+        0,
+    );
+    assert_eq!(disabled["result"]["fallback"], "disabled");
+    ws.write_text("empty.rs", "");
+    let empty = json(&invoke(&ws, &["cli", "overview", "empty.rs"], None), 0);
+    assert_eq!(empty["result"]["total_lines"], 0);
+    assert_eq!(empty["result"]["rows"], serde_json::json!([]));
+    ws.write_bytes("binary.png", b"\x89PNG\r\n\x1a\n");
+    let binary = json(&invoke(&ws, &["cli", "overview", "binary.png"], None), 0);
+    assert_eq!(binary["result"]["scope"], "sample");
+    assert!(binary["result"]["content_hash"].is_null());
+    assert!(binary["result"]["total_lines"].is_null());
+}
+
+#[test]
+fn cli_enclosing_depth_and_utf8_pages() {
+    let ws = TestWorkspace::new();
+    let source = format!(
+        "const outer = () => {{\n  const a = () => {{\n    let v = \"{}\";\n  }};\n  function b() {{}} function c() {{}}\n}};\n",
+        "🙂".repeat(1000)
+    );
+    ws.write_text("nested.ts", &source);
+    let outer = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "enclosing",
+                "nested.ts",
+                "--line",
+                "3",
+                "--depth",
+                "2",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(outer["result"]["span"], serde_json::json!([1, 6]));
+    let sibling = json(
+        &invoke(&ws, &["cli", "enclosing", "nested.ts", "--line", "5"], None),
+        0,
+    );
+    assert_eq!(sibling["result"]["enclosing_symbol"], "function b()");
+    let args = ["cli", "enclosing", "nested.ts", "--line", "3"];
+    let mut token = None::<String>;
+    let mut body = String::new();
+    for _ in 0..20 {
+        let mut request = args.to_vec();
+        if let Some(token) = &token {
+            request.extend(["--continuation", token]);
+        }
+        let output = invoke(&ws, &request, Some(1000));
+        assert!(output.stdout.len() <= 1000);
+        let page = json(&output, 0);
+        let result = &page["result"];
+        assert_eq!(result["span"], serde_json::json!([2, 4]));
+        body.push_str(result["text"].as_str().unwrap());
+        token = result["continuation"].as_str().map(str::to_owned);
+        if token.is_none() {
+            break;
+        }
+        assert_eq!(result["next_byte"], body.len());
+    }
+    assert_eq!(
+        body,
+        source
+            .lines()
+            .skip(1)
+            .take(3)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
     );
 }
 
