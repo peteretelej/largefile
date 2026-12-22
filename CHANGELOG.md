@@ -3,8 +3,11 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
-## 2.0.2 (2026-12-21)
+## 2.1.0 (2026-12-23)
 
+- Run `largefile-mcp cli` to read, search, list, find, navigate, edit and restore files from scripts and command-line clients. Running without arguments still starts the MCP server.
+- Look up declarations and enclosing ranges across a named source set, or save a structured outline for reuse across independent processes. Saved lookups check the snapshot identity and report coverage and omissions.
+- Preserve partial search and discovery results under byte limits and handle CLI argument and file errors consistently.
 - Keep `largefile-mcp` working on Windows when `uv` upgrades the server but cannot replace a running 1.x launcher.
 
 ## 2.0.1 (2026-12-20)

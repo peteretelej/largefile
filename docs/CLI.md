@@ -9,7 +9,7 @@ largefile-mcp cli info
 ```
 
 ```json
-{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search","overview","enclosing","edit","revert","lookup","index"],"readable_snapshot_formats":[1],"writable_snapshot_formats":[1],"extractor_compatibility":"outline-2","compatible_extractors":["outline-2"],"extractor_policy":{"extractor_compatibility":"outline-2","path_convention":"windows","tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":5}}}
+{"response_version":1,"command":"info","result":{"package_version":"2.1.0","commands":["info","read","list","find","search","overview","enclosing","edit","revert","lookup","index"],"readable_snapshot_formats":[1],"writable_snapshot_formats":[1],"extractor_compatibility":"outline-2","compatible_extractors":["outline-2"],"extractor_policy":{"extractor_compatibility":"outline-2","path_convention":"windows","tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":5}}}
 ```
 
 `response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. `extractor_compatibility` identifies the extraction semantics and `extractor_policy` reports the effective local settings. Snapshot storage format numbers and compatible extractor identifiers describe what saved data can be written and read independently of the current live settings.
