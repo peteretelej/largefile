@@ -171,12 +171,46 @@ fn recovery_path(path: &Path) -> String {
     field
 }
 
+#[derive(Serialize)]
+struct ContextLine {
+    line: u64,
+    text: String,
+}
+
+#[derive(Serialize)]
+pub struct MatchRow {
+    root: usize,
+    path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matches: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snippet: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    context: Vec<ContextLine>,
+    provisional: bool,
+}
+
 struct Row {
     group: String,
     location: String,
     detail: String,
     line: u64,
     cursor: Option<Cursor>,
+    facts: MatchRow,
+}
+
+#[derive(Serialize)]
+pub struct Stop {
+    reason: &'static str,
+    unchecked_root: usize,
+    unchecked: Option<PathBuf>,
+    retry: &'static str,
+    restart_line: Option<u64>,
+    checked_lines: Option<[u64; 2]>,
 }
 
 #[derive(Default)]
@@ -185,10 +219,13 @@ pub struct Page {
     rows: Vec<Row>,
     next: Option<Cursor>,
     omitted_line: Option<u64>,
-    observed: u64,
-    files: usize,
+    pub observed: u64,
+    pub files: usize,
     stop: Option<String>,
     bytes: usize,
+    pub report: Report,
+    pub scope: &'static str,
+    pub incomplete: Option<Stop>,
 }
 
 impl Page {
@@ -198,7 +235,7 @@ impl Page {
 
     fn append(
         &mut self,
-        group: String,
+        location: (usize, &Path),
         cursor: Cursor,
         identity: Option<&str>,
         matches: Matches,
@@ -206,6 +243,9 @@ impl Page {
         slots: usize,
     ) -> Result<(), String> {
         let verified = |line| identity.map(|id| Cursor::verified(&cursor.0, line, id));
+        let (root, path) = location;
+        let group = format!("[{root}] {:?}", walk::display(path));
+        let provisional = identity.is_none();
         if cursor.1 != 0
             && (verified(cursor.1).is_none_or(|c| c.2 != cursor.2)
                 || matches.selected == 0
@@ -234,6 +274,16 @@ impl Page {
                 location: text,
                 line: 1,
                 cursor: verified(1),
+                facts: MatchRow {
+                    root,
+                    path: path.to_owned(),
+                    line: None,
+                    column: None,
+                    matches: Some(matches.selected),
+                    snippet: None,
+                    context: vec![],
+                    provisional,
+                },
             });
         } else {
             for hit in matches.hits {
@@ -244,6 +294,16 @@ impl Page {
                     detail: hit.detail,
                     line: hit.line,
                     cursor: verified(hit.line),
+                    facts: MatchRow {
+                        root,
+                        path: path.to_owned(),
+                        line: Some(hit.line),
+                        column: Some(hit.column),
+                        matches: None,
+                        snippet: hit.snippet,
+                        context: hit.context,
+                        provisional,
+                    },
                 });
             }
         }
@@ -252,37 +312,16 @@ impl Page {
 
     pub fn render(&self, n: usize, compact: bool) -> String {
         let mut text = format!("{} shown={n}", self.status);
-        let pending = self
-            .rows
-            .get(n)
-            .and_then(|row| row.cursor.as_ref())
-            .or(self.next.as_ref());
-        // Serialization can omit provisional rows before the scan's result limit.
-        let omitted_line = self.rows[n..]
-            .iter()
-            .find(|row| row.cursor.is_none())
-            .map(|row| row.line)
-            .or(self.omitted_line);
+        let (delivery, continuation, omitted_line) = self.delivery(n, compact);
         if let Some(line) = omitted_line {
             text.push_str(&format!(" omitted_line={line}"));
         }
         if compact {
             text.push_str(" snippets=omitted follow_up=read_content");
         }
-        if let Some(cursor) = pending {
-            let delivery = if compact || cursor.1 != 0 {
-                "clipped"
-            } else {
-                "complete"
-            };
-            text.push_str(&format!(
-                " delivery={delivery} continuation={}",
-                cursor.token()
-            ));
-        } else if compact || omitted_line.is_some() {
-            text.push_str(" delivery=clipped");
-        } else {
-            text.push_str(" delivery=complete");
+        text.push_str(&format!(" delivery={delivery}"));
+        if let Some(token) = continuation {
+            text.push_str(&format!(" continuation={token}"));
         }
         let mut group = "";
         for row in &self.rows[..n] {
@@ -295,6 +334,36 @@ impl Page {
             text.push_str(if compact { &row.location } else { &row.detail });
         }
         text
+    }
+
+    pub fn delivery(&self, n: usize, compact: bool) -> (&'static str, Option<String>, Option<u64>) {
+        let pending = self
+            .rows
+            .get(n)
+            .and_then(|row| row.cursor.as_ref())
+            .or(self.next.as_ref());
+        // Serialization can omit provisional rows before the scan's result limit.
+        let omitted = self.rows[n..]
+            .iter()
+            .find(|row| row.cursor.is_none())
+            .map(|row| row.line)
+            .or(self.omitted_line);
+        let clipped = compact || pending.map_or(omitted.is_some(), |cursor| cursor.1 != 0);
+        (
+            if clipped { "clipped" } else { "complete" },
+            pending.map(Cursor::token),
+            omitted,
+        )
+    }
+
+    pub fn facts(&self, n: usize) -> impl Iterator<Item = &MatchRow> {
+        self.rows[..n].iter().map(|row| &row.facts)
+    }
+
+    pub fn has_snippets(&self) -> bool {
+        self.rows
+            .first()
+            .is_some_and(|row| row.facts.snippet.is_some())
     }
 }
 
@@ -390,6 +459,9 @@ struct Hit {
     line: u64,
     location: String,
     detail: String,
+    column: usize,
+    snippet: Option<String>,
+    context: Vec<ContextLine>,
 }
 
 #[derive(Default)]
@@ -397,7 +469,7 @@ struct Matches {
     selected: u64,
     omitted: Option<u64>,
     hits: Vec<Hit>,
-    before: VecDeque<String>,
+    before: VecDeque<ContextLine>,
     after: usize,
     bytes: usize,
 }
@@ -424,10 +496,15 @@ impl Matches {
                 .hit
                 .unwrap_or_else(|| (1, snippet(&current.text, 0, m.chars, false)));
             let location = format!("{line}:{column}");
+            let mut context = Vec::new();
             let detail = if q.locations_only {
                 location.clone()
             } else {
-                let mut detail = self.before.drain(..).collect::<String>();
+                context.extend(self.before.drain(..));
+                let mut detail = context
+                    .iter()
+                    .map(|c| format!("{}- {}\n", c.line, c.text))
+                    .collect::<String>();
                 detail.push_str(&format!("{location} {text}"));
                 self.after = m.context;
                 detail
@@ -437,6 +514,9 @@ impl Matches {
                 line,
                 location,
                 detail,
+                column,
+                snippet: (!q.locations_only).then_some(text),
+                context,
             });
         } else if m.context > 0 && !q.locations_only {
             let text = snippet(&current.text, 0, m.chars, false);
@@ -446,11 +526,12 @@ impl Matches {
                 self.after -= 1;
                 self.bytes += text.len();
                 last.detail.push_str(&format!("\n{line}- {text}"));
+                last.context.push(ContextLine { line, text });
             } else {
                 if self.before.len() == m.context {
                     self.before.pop_front();
                 }
-                self.before.push_back(format!("{line}- {text}\n"));
+                self.before.push_back(ContextLine { line, text });
             }
         }
     }
@@ -545,13 +626,15 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
         max_depth: usize::MAX,
     };
     let mut resume = q.continuation.as_deref().map(Cursor::parse).transpose()?;
-    let binding = Sha256::new().chain_update(
+    let binding = Sha256::new().chain_update(work.cursor_domain).chain_update(
         serde_json::to_vec(&(&q, walk.respect_gitignore, &config.ignored_dirs))
             .map_err(|e| e.to_string())?,
     );
     if work.check().is_err() {
         return Ok(Page {
             status: "scope=incomplete observed_matches=0 reason=timeout unchecked_root=1 retry=raise_timeout".into(),
+            scope: "incomplete",
+            incomplete: Some(Stop { reason: "timeout", unchecked_root: 1, unchecked: None, retry: "raise_timeout", restart_line: None, checked_lines: None }),
             ..Page::default()
         });
     }
@@ -611,7 +694,7 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
             let cursor = resume
                 .take()
                 .unwrap_or_else(|| Cursor(key, 0, String::new()));
-            let stop = |reason: &str| {
+            let stop = |reason: &'static str| {
                 let retry = match reason {
                     TOO_LONG => "use_literal_or_read_content",
                     "timeout" => "raise_timeout_or_use_literal",
@@ -622,13 +705,27 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
                 } else {
                     walk::label(&entry.relative)
                 };
-                format!("reason={reason} unchecked_root={root} unchecked={unchecked} retry={retry}")
+                (
+                    format!(
+                        "reason={reason} unchecked_root={root} unchecked={unchecked} retry={retry}"
+                    ),
+                    Stop {
+                        reason,
+                        unchecked_root: root,
+                        unchecked: Some(entry.relative.clone()),
+                        retry,
+                        restart_line: None,
+                        checked_lines: None,
+                    },
+                )
             };
             if visited == config.max_files {
                 if page.next.is_none() {
                     page.next = Some(cursor);
                 }
-                page.stop = Some(stop("file_limit"));
+                let (message, facts) = stop("file_limit");
+                page.stop = Some(message);
+                page.incomplete = Some(facts);
                 return Ok(false);
             }
             visited += 1;
@@ -646,11 +743,10 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
             let (matches, coverage) = match scan {
                 Ok(data) => data,
                 Err(reason) if reason != file::CHANGED && work.check().is_err() => {
-                    page.stop = Some(format!(
-                        "{} restart_line={}",
-                        stop("timeout"),
-                        cursor.1.max(1)
-                    ));
+                    let (message, mut facts) = stop("timeout");
+                    facts.restart_line = Some(cursor.1.max(1));
+                    page.incomplete = Some(facts);
+                    page.stop = Some(format!("{} restart_line={}", message, cursor.1.max(1)));
                     if page.next.is_none() {
                         page.next = Some(cursor);
                     }
@@ -684,16 +780,19 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
                     } else {
                         format!("1-{}", line - 1)
                     };
+                    let (message, mut facts) = stop(TOO_LONG);
+                    facts.restart_line = Some(line);
+                    facts.checked_lines = (line > 1).then(|| [1, line - 1]);
+                    page.incomplete = Some(facts);
                     page.stop = Some(format!(
                         "{} evidence=provisional checked_lines={checked} restart_line={line}",
-                        stop(TOO_LONG)
+                        message
                     ));
                     None
                 }
             };
-            let group = format!("[{root}] {:?}", walk::display(&entry.relative));
             page.append(
-                group,
+                (root, &entry.relative),
                 cursor,
                 identity.as_deref(),
                 matches,
@@ -709,6 +808,14 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
             page.stop = Some(format!(
                 "reason=timeout unchecked_root={root} retry=narrow_paths_or_raise_timeout"
             ));
+            page.incomplete = Some(Stop {
+                reason: "timeout",
+                unchecked_root: root,
+                unchecked: None,
+                retry: "narrow_paths_or_raise_timeout",
+                restart_line: None,
+                checked_lines: None,
+            });
         }
         if page.stop.is_some() {
             break;
@@ -746,6 +853,9 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
     if q.continuation.is_some() || page.next.is_some() || !page.rows.is_empty() {
         page.status.push_str(" tree=live");
     }
+    page.scope = scope;
+    report.visited = visited;
+    page.report = report;
     Ok(page)
 }
 

@@ -9,7 +9,7 @@ largefile-mcp cli info
 ```
 
 ```json
-{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read"],"readable_snapshot_formats":[],"writable_snapshot_formats":[],"extractor_compatibility":null}}
+{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search"],"readable_snapshot_formats":[],"writable_snapshot_formats":[],"extractor_compatibility":null}}
 ```
 
 `response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. Snapshot format lists are empty and extractor compatibility is null in this implementation.
@@ -65,9 +65,56 @@ The actual raw hash and size depend on the checkout's bytes. The read response i
 
 CRLF, lone CR and LF each end one line. An unterminated final line counts once and a terminal newline does not create a fictitious extra line.
 
+## Discover files
+
+```bash
+largefile-mcp cli list src --max-depth 2
+largefile-mcp cli find src --pattern '*.rs' --max-results 20
+largefile-mcp cli find src --pattern 'config.r' --fuzzy --text
+```
+
+`list` accepts `--max-depth N` (default 1) and `--max-entries N` (1 to 1000, configured default 200). `find` requires `--pattern GLOB`, accepts `--fuzzy`, `--max-depth N` (default recursive) and `--max-results N` (1 to 500, configured default 100). Each takes one relative or absolute directory. Both use the same [selection rules](API.md#directory-selection) as MCP, including `--include-hidden` and `--respect-gitignore true|false`, inherited and nested ignore rules, static exclusions and link policy. Directory discovery has no search deadline.
+
+The `rows` contain `path`, `type` (`dir`, `file` or `link`), `size_bytes`, `child_count` and `modified_unix_ns` (nanoseconds since the Unix epoch). Unknown or inapplicable metadata is null. List paths are relative to the selected directory and find paths are absolute. Paths retain native separators and JSON escaping. List uses directory-first traversal. Complete find results use `order=newest_first` and partial find results use `order=traversal`. `total_matches` or `observed_matches` count matching files for find. A directory cap or access issue can leave `scope=incomplete`, while a delivery cap can leave `delivery=clipped` even on a complete scan. For either, narrow the directory or pattern and inspect `report.unchecked` when present. Neither command has a continuation.
+
+## Search text
+
+```bash
+largefile-mcp cli search --literal wrap tests/test_data/typescript/vscode-extension.ts --locations-only
+largefile-mcp cli search --regex 'fn [a-z_]+' src tests --include-pattern '*.rs' --context-lines 1
+largefile-mcp cli search --literal TODO src --count-only
+```
+
+Supply one of `--literal PATTERN` and `--regex PATTERN` with one or more ordered path operands. Options are `--case-sensitive`, `--invert`, `--include-pattern GLOB`, `--context-lines N` (0 to 50), `--max-results N` (1 to 500), `--locations-only`, `--count-only`, `--include-hidden`, `--respect-gitignore true|false` and `--continuation TOKEN`. The defaults match [MCP search](API.md#search), including two context lines and 20 results for one file, zero context and the configured result limit for multiple paths. Count and location modes are mutually exclusive. Regex search uses a deadline and a 256 KiB decoded line limit. Literal search has no search deadline.
+
+The first command above returns this JSON:
+
+```json
+{"response_version":1,"command":"search","result":{"continuation":null,"delivery":"complete","files_searched":1,"follow_up":null,"incomplete":null,"observed_matches":null,"omitted_line":null,"report":{"absent":0,"binary":0,"denied":0,"excluded":0,"first_binary":null,"first_excluded":null,"first_link":null,"issue":null,"links":0,"overlaps":0,"skipped":0,"unchecked":null,"visited":1},"rows":[{"column":13,"line":45,"path":"vscode-extension.ts","provisional":false,"root":1},{"column":44,"line":54,"path":"vscode-extension.ts","provisional":false,"root":1},{"column":21,"line":58,"path":"vscode-extension.ts","provisional":false,"root":1}],"scope":"complete","shown":3,"snippets":null,"total_matches":3,"tree":"live"}}
+```
+
+With `--text`, the same search writes a status line and one JSON object per delivered row:
+
+```text
+response_version=1 command=search delivery="complete" files_searched=1 report={"absent":0,"binary":0,"denied":0,"excluded":0,"first_binary":null,"first_excluded":null,"first_link":null,"issue":null,"links":0,"overlaps":0,"skipped":0,"unchecked":null,"visited":1} scope="complete" shown=3 total_matches=3 tree="live"
+{"column":13,"line":45,"path":"vscode-extension.ts","provisional":false,"root":1}
+{"column":44,"line":54,"path":"vscode-extension.ts","provisional":false,"root":1}
+{"column":21,"line":58,"path":"vscode-extension.ts","provisional":false,"root":1}
+```
+
+`root` is the one-based input number. For directory roots append the native relative `path` to that input. For explicit file roots use the input itself. Overlaps belong to the first eligible root. Lines and character columns are one-based and refer to the first hit on a matching line, or column 1 for an inverted match. Each matching line counts once, regardless of how many occurrences it contains. Normal rows also include `snippet` and any nonmatching `context` lines, each with `line` and `text`. An ellipsis indicates that surrounding text did not fit the snippet limit. Location rows omit snippet and context. Count rows have `matches` instead of line and column, representing matching lines in one file.
+
+### Search coverage and delivery
+
+- `scope=complete` establishes `total_matches` for the selected tree. `scope=incomplete` and `scope=suffix` report only `observed_matches`; they cannot establish a whole-query total. A resumed count covers only the suffix, so do not add it to earlier counts. `files_searched` includes only fully verified files.
+- The `report` object contains visit, exclusion, link, skip, absent, denied, binary and overlap counts, plus `first_excluded`, `first_link`, `first_binary` and the first `issue` as `[reason, path]` when applicable. The `unchecked` field records the first unchecked directory entry for list or find. A non-UTF-8 path is reported as an issue; machine paths are never recovered from shortened display labels.
+- `shown` counts actual delivered rows. If `continuation` is present, repeat the same effective search arguments and output format with `--continuation TOKEN`, even if `delivery=complete`. The cursor may start at an unchecked file or the first omitted verified row. It checks the query and verified file identity where available, but other files can change between pages. Keep the tree stable or restart the search when you need complete current evidence. Restart without the token on a stale cursor. CLI read, search, MCP, JSON and text cursor domains are distinct.
+- `incomplete` describes an interrupted scan with `reason`, `unchecked_root`, `unchecked` (relative path when known), `retry`, `restart_line` and `checked_lines` (inclusive range or null). A regex line-limit interruption may have rows marked `provisional=true` for checked lines. Read from `omitted_line` if present, then inspect `restart_line` using `read` or literal search. A verified cursor on the same page may still recover earlier omitted rows.
+- Compact fallback returns a location when the first full snippet cannot fit. `snippets=omitted`, `follow_up=read` and `delivery=clipped` signal the missing text. Use a direct read at that location. Raise the byte budget when even one complete row cannot fit.
+
 ## Responses and paging
 
-JSON commands write one compact UTF-8 object and a newline to stdout. A successful response has `response_version`, `command` and `result`. An operational failure, when the budget permits, has `response_version`, `command` and `failure` with string fields `message` and `scope`. A verified missing literal reports `scope=complete`. Other failures report incomplete scope. Text responses use a status line with JSON-valued metadata, followed by the raw normalized body and a final framing newline. Null metadata fields are omitted in text output.
+JSON commands write one compact UTF-8 object and a newline to stdout. A successful response has `response_version`, `command` and `result`. An operational failure, when the budget permits, has `response_version`, `command` and `failure` with string fields `message` and `scope`. A verified missing read literal reports `scope=complete`. Other failures report incomplete scope. Successful read text responses use a status line with JSON-valued metadata, followed by the raw normalized body and a final framing newline. Successful list, find and search text responses write JSON-valued status fields and one complete JSON object per delivered row. Null status metadata fields are omitted in text output.
 
 | Exit | Meaning |
 | --- | --- |

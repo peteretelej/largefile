@@ -22,6 +22,8 @@ With arguments, [`cli.rs`](../src/cli.rs) validates and dispatches one command u
 
 [`walk.rs`](../src/walk.rs) applies directory exclusions, hidden entry policy and ignore rules. [`search.rs`](../src/search.rs) processes the specified roots in order. Overlaps use the first selected path. Counts refer to matching lines. A complete scan may show only a few rows under the byte or result limit. A file cap, unreadable input or timeout can leave coverage incomplete.
 
+The same directory traversal and text matcher produce typed paths, entry metadata, search observations and coverage for CLI list, find and search. The MCP renderer preserves its display labels and grouped text. The CLI renderer serializes native paths and complete rows, computes the delivered prefix within its byte budget and uses the search operation's cursor for the first undelivered verified row or unchecked file. A CLI command performs one live scan per invocation and exits.
+
 A verified search cursor binds the query and position to file identity and bytes. A restart at an unchecked file cannot verify it in advance. Other paths can change between pages. Narrow the scope or repeat the scan when conclusions require a stable tree.
 
 ## Mutation and recovery

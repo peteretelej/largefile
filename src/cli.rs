@@ -10,7 +10,9 @@ use crate::{
     config::Config,
     navigation,
     read::{self, Mode},
+    search,
     server::Work,
+    walk,
 };
 
 const VERSION: u32 = 1;
@@ -19,6 +21,18 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "read",
         "read PATH [--offset N] [--limit N] [--mode lines|head|tail|semantic] [--pattern TEXT] [--fast] [--continuation TOKEN] [--text]",
+    ),
+    (
+        "list",
+        "list DIR [--max-depth N] [--max-entries N] [--include-hidden] [--respect-gitignore true|false] [--text]",
+    ),
+    (
+        "find",
+        "find DIR --pattern GLOB [--fuzzy] [--max-depth N] [--max-results N] [--include-hidden] [--respect-gitignore true|false] [--text]",
+    ),
+    (
+        "search",
+        "search (--literal PATTERN | --regex PATTERN) PATH... [--case-sensitive] [--invert] [--include-pattern GLOB] [--context-lines N] [--max-results N] [--locations-only | --count-only] [--include-hidden] [--respect-gitignore true|false] [--continuation TOKEN] [--text]",
     ),
 ];
 
@@ -73,6 +87,9 @@ struct ReadResult<'a> {
 enum Command {
     Info,
     Read(read::Query),
+    List(walk::List),
+    Find(walk::Find),
+    Search(search::Query),
 }
 
 enum Invocation {
@@ -145,6 +162,9 @@ fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
     if args.len() == 1 && args.as_slice()[0] == "--help" {
         return Ok(Invocation::Help(help(Some(command))));
     }
+    if matches!(command, "list" | "find" | "search") {
+        return parse_discovery(command, args);
+    }
     let mut format = Format::Json;
     let mut path = None;
     let mut query = read::Query {
@@ -204,6 +224,142 @@ fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
         query.absolute_file_path = cli_path(path.ok_or("Missing PATH")?)?;
         query.validate()?;
         Command::Read(query)
+    };
+    Ok(Invocation::Operation(operation, format))
+}
+
+fn parse_discovery(
+    command: &str,
+    mut args: std::vec::IntoIter<OsString>,
+) -> Result<Invocation, String> {
+    use serde_json::{Map, Value, json};
+    let mut fields = Map::new();
+    let mut paths = Vec::new();
+    let mut format = Format::Json;
+    let mut options = true;
+    let mut seen = std::collections::HashSet::new();
+    while let Some(arg) = args.next() {
+        if options && arg == "--" {
+            options = false;
+            continue;
+        }
+        if !options || !arg.as_encoded_bytes().starts_with(b"-") {
+            paths.push(cli_path(arg)?);
+            continue;
+        }
+        let option = arg.into_string().map_err(|_| "Invalid option")?;
+        if !seen.insert(option.clone()) {
+            return Err(format!("Duplicate option {option}"));
+        }
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("Missing value for {option}"))?
+                .into_string()
+                .map_err(|_| format!("Invalid UTF-8 for {option}"))
+        };
+        let field = match option.as_str() {
+            "--text" => {
+                format = Format::Text;
+                continue;
+            }
+            "--include-hidden" => json!(true),
+            "--respect-gitignore" => match value()?.as_str() {
+                "true" => json!(true),
+                "false" => json!(false),
+                _ => return Err("Use true or false for --respect-gitignore".into()),
+            },
+            "--fuzzy" if command == "find" => json!(true),
+            "--case-sensitive" | "--invert" | "--locations-only" | "--count-only"
+                if command == "search" =>
+            {
+                json!(true)
+            }
+            "--pattern" if command == "find" => json!(value()?),
+            "--include-pattern" | "--continuation" if command == "search" => json!(value()?),
+            "--literal" | "--regex" if command == "search" => {
+                if fields.contains_key("mode") {
+                    return Err("Choose one search mode".into());
+                }
+                fields.insert("mode".into(), json!(&option[2..]));
+                fields.insert("pattern".into(), json!(value()?));
+                continue;
+            }
+            "--max-depth" if command != "search" => json!(
+                value()?
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or("Use a positive depth")?
+            ),
+            "--max-entries" if command == "list" => json!(
+                value()?
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=1000).contains(n))
+                    .ok_or("Use 1 to 1000 entries")?
+            ),
+            "--max-results" if command != "list" => json!(
+                value()?
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=500).contains(n))
+                    .ok_or("Use 1 to 500 results")?
+            ),
+            "--context-lines" if command == "search" => json!(
+                value()?
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n <= 50)
+                    .ok_or("Use 0 to 50 context lines")?
+            ),
+            _ => return Err(format!("Unexpected option {option}")),
+        };
+        fields.insert(option[2..].replace('-', "_"), field);
+    }
+    let operation = if command == "search" {
+        if paths.is_empty()
+            || !fields.contains_key("mode")
+            || fields["pattern"]
+                .as_str()
+                .is_none_or(|p| p.is_empty() || p.chars().count() > 8192)
+        {
+            return Err(
+                "Supply paths and one nonempty search pattern of at most 8192 characters".into(),
+            );
+        }
+        if fields.contains_key("locations_only") && fields.contains_key("count_only") {
+            return Err("Choose one output mode".into());
+        }
+        fields.insert("paths".into(), json!(paths));
+        Command::Search(serde_json::from_value(Value::Object(fields)).map_err(|e| e.to_string())?)
+    } else {
+        if paths.len() != 1 {
+            return Err("Supply exactly one directory".into());
+        }
+        fields.insert("absolute_dir_path".into(), json!(paths[0]));
+        if command == "list" {
+            Command::List(serde_json::from_value(Value::Object(fields)).map_err(|e| e.to_string())?)
+        } else {
+            if fields
+                .get("pattern")
+                .and_then(Value::as_str)
+                .is_none_or(|p| {
+                    p.is_empty()
+                        || p.chars().count()
+                            > if fields.contains_key("fuzzy") {
+                                512
+                            } else {
+                                8192
+                            }
+                })
+            {
+                return Err(
+                    "Supply a nonempty glob (up to 512 characters with --fuzzy, otherwise 8192)"
+                        .into(),
+                );
+            }
+            Command::Find(serde_json::from_value(Value::Object(fields)).map_err(|e| e.to_string())?)
+        }
     };
     Ok(Invocation::Operation(operation, format))
 }
@@ -345,6 +501,148 @@ fn read_page(page: &read::Page, format: Format, budget: usize) -> Result<Vec<u8>
     best.ok_or_else(|| "Raise output budget: read metadata and forward progress do not fit".into())
 }
 
+fn render_rows(
+    command: &'static str,
+    mut result: serde_json::Value,
+    format: Format,
+) -> Result<Vec<u8>, String> {
+    if format == Format::Json {
+        return encode(&Response {
+            response_version: VERSION,
+            command,
+            result,
+        });
+    }
+    let rows = result
+        .as_object_mut()
+        .and_then(|fields| fields.remove("rows"))
+        .ok_or("Missing rows")?;
+    let fields = result
+        .as_object()
+        .ok_or("Missing metadata")?
+        .iter()
+        .filter(|(_, value)| !value.is_null())
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut text = format!("response_version={VERSION} command={command} {fields}\n");
+    for row in rows.as_array().ok_or("Missing rows")? {
+        text.push_str(&row.to_string());
+        text.push('\n');
+    }
+    Ok(text.into_bytes())
+}
+
+fn fit_rows(
+    count: usize,
+    budget: usize,
+    render: impl Fn(usize) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    let full = render(count)?;
+    if full.len() <= budget {
+        return Ok(full);
+    }
+    let (mut lo, mut hi) = (0, count.saturating_sub(1));
+    let mut best = None;
+    while lo < hi {
+        let n = lo + (hi - lo).div_ceil(2);
+        let bytes = render(n)?;
+        if bytes.len() <= budget {
+            lo = n;
+            best = Some(bytes);
+        } else {
+            hi = n - 1;
+        }
+    }
+    best.ok_or_else(|| "Raise output budget: metadata and a complete row do not fit".into())
+}
+
+fn walk_page(
+    command: &'static str,
+    page: &walk::Page,
+    format: Format,
+    budget: usize,
+) -> Result<Vec<u8>, String> {
+    let report = serde_json::to_value(&page.report).map_err(|e| e.to_string())?;
+    fit_rows(page.rows.len(), budget, |n| {
+        let clipped = page.clipped || n < page.rows.len();
+        let rows = serde_json::to_value(&page.rows[..n]).map_err(|e| e.to_string())?;
+        render_rows(
+            command,
+            serde_json::json!({
+                "scope": page.scope,
+                "report": report,
+                "reason": if !report["unchecked"].is_null() { Some(if page.listing { "entry_limit" } else { "file_limit" }) } else { None },
+                "total_matches": if page.scope == "complete" { page.matches } else { None },
+                "observed_matches": if page.scope == "incomplete" { page.matches } else { None },
+                "order": page.order,
+                "shown": n,
+                "delivery": if clipped { "clipped" } else { "complete" },
+                "retry": (clipped || page.scope == "incomplete").then_some("narrow_directory"),
+                "rows": rows,
+            }),
+            format,
+        )
+    })
+}
+
+fn search_page(page: &search::Page, format: Format, budget: usize) -> Result<Vec<u8>, String> {
+    let report = serde_json::to_value(&page.report).map_err(|e| e.to_string())?;
+    let incomplete = serde_json::to_value(&page.incomplete).map_err(|e| e.to_string())?;
+    let render = |n, compact| {
+        let (delivery, continuation, omitted_line) = page.delivery(n, compact);
+        let rows = page
+            .facts(n)
+            .map(|facts| {
+                let mut value = serde_json::to_value(facts).map_err(|e| e.to_string())?;
+                if compact && let Some(fields) = value.as_object_mut() {
+                    fields.remove("snippet");
+                    fields.remove("context");
+                }
+                Ok(value)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        render_rows(
+            "search",
+            serde_json::json!({
+                "scope": page.scope,
+                "total_matches": (page.scope == "complete").then_some(page.observed),
+                "observed_matches": (page.scope != "complete").then_some(page.observed),
+                "files_searched": page.files,
+                "report": report,
+                "incomplete": incomplete,
+                "shown": n,
+                "delivery": delivery,
+                "continuation": continuation,
+                "omitted_line": omitted_line,
+                "snippets": compact.then_some("omitted"),
+                "follow_up": compact.then_some("read"),
+                "tree": "live",
+                "rows": rows,
+            }),
+            format,
+        )
+    };
+    fit_rows(page.len(), budget, |n| render(n, false)).or_else(|error| {
+        if !page.has_snippets() {
+            Err(error)
+        } else {
+            fit_rows(1, budget, |n| render(n, true))
+        }
+    })
+}
+
+fn run_discovery(
+    query: walk::Query,
+    command: &'static str,
+    format: Format,
+    config: &Config,
+) -> Result<Vec<u8>, String> {
+    let work = Work::cli(config, b"").with_timing(false);
+    let page = walk::discover(query, &work, config)?;
+    walk_page(command, &page, format, config.output_bytes)
+}
+
 pub fn run(args: Vec<OsString>) -> i32 {
     let invocation = match parse(args) {
         Ok(invocation) => invocation,
@@ -363,6 +661,35 @@ pub fn run(args: Vec<OsString>) -> i32 {
         ),
         Invocation::Operation(Command::Info, format) => {
             info(format).and_then(|bytes| deliver(&bytes, budget))
+        }
+        Invocation::Operation(Command::List(query), format) => {
+            match run_discovery(walk::Query::List(query), "list", format, &config) {
+                Ok(bytes) => deliver(&bytes, budget),
+                Err(reason) => return failure("list", &reason, format, budget),
+            }
+        }
+        Invocation::Operation(Command::Find(query), format) => {
+            match run_discovery(walk::Query::Find(query), "find", format, &config) {
+                Ok(bytes) => deliver(&bytes, budget),
+                Err(reason) => return failure("find", &reason, format, budget),
+            }
+        }
+        Invocation::Operation(Command::Search(query), format) => {
+            let domain = format!(
+                "largefile-cli:{VERSION}:search:{}",
+                if format == Format::Json {
+                    "json"
+                } else {
+                    "text"
+                }
+            );
+            let work = Work::cli(&config, domain.as_bytes());
+            match search::run(query, &work, &config)
+                .and_then(|page| search_page(&page, format, budget))
+            {
+                Ok(bytes) => deliver(&bytes, budget),
+                Err(reason) => return failure("search", &reason, format, budget),
+            }
         }
         Invocation::Operation(Command::Read(query), format) => {
             let domain = format!(
