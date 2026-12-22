@@ -45,6 +45,8 @@ largefile-mcp cli info
 largefile-mcp cli read README.md --limit 20
 ```
 
+For repeated declaration queries, prepare a caller-owned outline from an explicit file manifest with `cli index`. Use the returned snapshot ID to inspect or look up historical declarations from separate processes, even after the source checkout is unavailable.
+
 See the [CLI reference](docs/CLI.md) for output, paging and exit status.
 
 ## Tools

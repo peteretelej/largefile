@@ -117,7 +117,7 @@ fn discovery_help_and_usage() {
     assert_eq!(info["result"]["package_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         info["result"]["readable_snapshot_formats"],
-        serde_json::json!([])
+        serde_json::json!([1])
     );
     let commands = info["result"]["commands"].as_array().unwrap();
     assert_eq!(
@@ -132,7 +132,8 @@ fn discovery_help_and_usage() {
             "enclosing",
             "edit",
             "revert",
-            "lookup"
+            "lookup",
+            "index"
         ]
         .map(Value::from)
     );
@@ -1649,6 +1650,403 @@ fn lookup_live_source_facts_and_identity() {
         0,
     );
     assert_eq!(second["result"]["snapshot_id"], body["snapshot_id"]);
+}
+
+#[test]
+fn saved_outline_survives_source_changes_and_exit() {
+    let consumer = TestWorkspace::new();
+    let source = TestWorkspace::new();
+    let fixture = include_bytes!("test_data/typescript/vscode-extension.ts");
+    source.write_bytes("fixture.ts", fixture);
+    source.write_text("empty.rs", "");
+    write_manifest(&source, &["fixture.ts", "empty.rs", "missing.rs"]);
+    let live = json(&invoke(&source, &lookup_args(&["--name", "wrap"]), None), 0);
+    let dest = consumer.root().join("saved.outline");
+    let index = [
+        "cli",
+        "index",
+        "--root",
+        ".",
+        "--manifest",
+        "files.json",
+        "--out",
+        dest.to_str().unwrap(),
+    ];
+    let receipt = json(&invoke(&source, &index, None), 0);
+    let summary = &receipt["result"];
+    let id = summary["snapshot_id"].as_str().unwrap();
+    assert_eq!(summary["snapshot_id"], live["result"]["snapshot_id"]);
+    assert_eq!(summary["parsed"], 2);
+    assert_eq!(summary["omitted"], 1);
+    let original = std::fs::read(&dest).unwrap();
+    assert_eq!(invoke(&source, &index, None).status.code(), Some(1));
+    assert_eq!(std::fs::read(&dest).unwrap(), original);
+    for (path, line, code, status) in [
+        ("fixture.ts", "1", 0, "no_match"),
+        ("fixture.ts", "611", 0, "matched"),
+        ("fixture.ts", "612", 1, ""),
+        ("empty.rs", "1", 1, ""),
+    ] {
+        let live = json(
+            &invoke(
+                &source,
+                &lookup_args(&["--path", path, "--line", line]),
+                None,
+            ),
+            code,
+        );
+        let saved = json(
+            &invoke(
+                &consumer,
+                &[
+                    "cli",
+                    "lookup",
+                    "--file",
+                    "saved.outline",
+                    "--expect-id",
+                    id,
+                    "--path",
+                    path,
+                    "--line",
+                    line,
+                ],
+                None,
+            ),
+            code,
+        );
+        if code == 0 {
+            assert_eq!(saved["result"]["rows"], live["result"]["rows"]);
+            assert_eq!(saved["result"]["match_status"], status);
+        } else {
+            assert_eq!(saved["failure"], live["failure"]);
+        }
+    }
+    let live_read = [
+        "cli",
+        "read",
+        "fixture.ts",
+        "--offset",
+        "45",
+        "--limit",
+        "12",
+    ];
+    let read = json(&invoke(&source, &live_read, None), 0);
+    assert_eq!(
+        read["result"]["content_hash"],
+        live["result"]["rows"][0]["content_hash"]
+    );
+    source.write_text("fixture.ts", "// edited\n");
+    let stale = json(&invoke(&source, &live_read, None), 0);
+    assert_ne!(
+        stale["result"]["content_hash"],
+        read["result"]["content_hash"]
+    );
+    drop(source);
+    let info = ["cli", "info", "--file", "saved.outline", "--expect-id", id];
+    let inspected = json(&invoke(&consumer, &info, None), 0);
+    assert_eq!(inspected["result"], *summary);
+    let mut text_info = info.to_vec();
+    text_info.push("--text");
+    let text_result = invoke(&consumer, &text_info, None);
+    assert!(text_result.status.success());
+    assert!(String::from_utf8(text_result.stdout).unwrap().contains(id));
+    let mut omissions = info.to_vec();
+    omissions.push("--omissions");
+    let omitted = json(&invoke(&consumer, &omissions, None), 0);
+    assert_eq!(
+        omitted["result"]["rows"],
+        serde_json::json!([{"path":"missing.rs","reason":"missing"}])
+    );
+    let lookup = [
+        "cli",
+        "lookup",
+        "--file",
+        "saved.outline",
+        "--expect-id",
+        id,
+    ];
+    let mut name = lookup.to_vec();
+    name.extend(["--name", "wrap"]);
+    let saved = json(&invoke(&consumer, &name, None), 0);
+    assert_eq!(saved["result"]["rows"], live["result"]["rows"]);
+    let mut text_name = name.clone();
+    text_name.push("--text");
+    let text_result = invoke(&consumer, &text_name, None);
+    assert!(text_result.status.success());
+    let text = String::from_utf8(text_result.stdout).unwrap();
+    let mut text_lines = text.lines();
+    assert!(text_lines.next().unwrap().contains(id));
+    let text_rows: Vec<Value> = text_lines
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(text_rows, *saved["result"]["rows"].as_array().unwrap());
+    let row = &saved["result"]["rows"][0];
+    assert_eq!(row["first"], 45);
+    assert_eq!(row["last"], 56);
+    assert_eq!(row["parent"]["first"], 39);
+    assert_eq!(row["parent"]["last"], 60);
+    assert_eq!(row["parent"]["name"], Value::Null);
+    let native: Vec<_> = name.iter().map(OsStr::new).collect();
+    let disabled = json(
+        &invoke_with_env(
+            &consumer,
+            &native,
+            None,
+            &[("LARGEFILE_ENABLE_TREE_SITTER", "false")],
+        ),
+        0,
+    );
+    assert_eq!(disabled, saved);
+    for (path, line, status, expected) in [
+        ("fixture.ts", "58", 0, "matched"),
+        ("missing.rs", "900", 0, "unavailable"),
+        ("other.rs", "1", 0, "unavailable"),
+        ("empty.rs", "1", 1, ""),
+    ] {
+        let mut args = lookup.to_vec();
+        args.extend(["--path", path, "--line", line]);
+        let result = json(&invoke(&consumer, &args, None), status);
+        if status == 0 {
+            assert_eq!(result["result"]["match_status"], expected);
+            if path == "fixture.ts" {
+                assert_eq!(result["result"]["rows"][0]["first"], 39);
+                assert_eq!(result["result"]["rows"][0]["last"], 60);
+            }
+        }
+    }
+    for (label, data) in [
+        ("truncated", &original[..original.len() - 1]),
+        ("incomplete", &original[..original.len() / 2]),
+    ] {
+        consumer.write_bytes(label, data);
+        let response = invoke(&consumer, &["cli", "info", "--file", label], None);
+        assert_eq!(response.status.code(), Some(1));
+    }
+    let mut trailing = original.clone();
+    trailing.push(b'\n');
+    consumer.write_bytes("trailing", &trailing);
+    assert_eq!(
+        invoke(&consumer, &["cli", "info", "--file", "trailing"], None)
+            .status
+            .code(),
+        Some(1)
+    );
+    let mut corrupt = original.clone();
+    let position = corrupt
+        .windows(b"wrap".len())
+        .position(|bytes| bytes == b"wrap")
+        .unwrap();
+    corrupt[position] = b'x';
+    consumer.write_bytes("corrupt", &corrupt);
+    assert_eq!(
+        invoke(&consumer, &["cli", "info", "--file", "corrupt"], None)
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        invoke(
+            &consumer,
+            &[
+                "cli",
+                "info",
+                "--file",
+                "saved.outline",
+                "--expect-id",
+                "wrong"
+            ],
+            None
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    assert_eq!(
+        invoke(
+            &consumer,
+            &[
+                "cli",
+                "lookup",
+                "--file",
+                "saved.outline",
+                "--root",
+                ".",
+                "--name",
+                "wrap"
+            ],
+            None
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn saved_outline_paging_and_publication() {
+    let ws = TestWorkspace::new();
+    for file in ["b.rs", "a.rs"] {
+        ws.write_text(file, &"fn hit() {}\n".repeat(8));
+    }
+    let missing: Vec<_> = (0..20).map(|n| format!("missing-{n:02}.rs")).collect();
+    let mut paths = vec!["b.rs", "a.rs"];
+    paths.extend(missing.iter().map(String::as_str));
+    write_manifest(&ws, &paths);
+    let mut index = [
+        "cli",
+        "index",
+        "--root",
+        ".",
+        "--manifest",
+        "files.json",
+        "--out",
+        "snapshot",
+    ];
+    assert_eq!(invoke(&ws, &index, Some(100)).status.code(), Some(1));
+    assert!(!ws.root().join("snapshot").exists());
+    index[7] = "missing-dir/snapshot";
+    assert_eq!(invoke(&ws, &index, None).status.code(), Some(1));
+    index[7] = "snapshot";
+    let receipt = json(&invoke(&ws, &index, None), 0);
+    let id = receipt["result"]["snapshot_id"].as_str().unwrap();
+    let name = [
+        "cli",
+        "lookup",
+        "--file",
+        "snapshot",
+        "--expect-id",
+        id,
+        "--name",
+        "hit",
+    ];
+    let omissions = [
+        "cli",
+        "info",
+        "--file",
+        "snapshot",
+        "--expect-id",
+        id,
+        "--omissions",
+    ];
+    let mut first_tokens = Vec::new();
+    for args in [&name[..], &omissions[..]] {
+        let full = json(&invoke(&ws, args, Some(12000)), 0);
+        let mut rows = Vec::new();
+        let mut cursor = None::<String>;
+        loop {
+            let mut request = args.to_vec();
+            if let Some(token) = &cursor {
+                request.extend(["--continuation", token]);
+            }
+            let output = invoke(&ws, &request, Some(1250));
+            assert!(output.stdout.len() <= 1250);
+            let page = json(&output, 0);
+            assert_eq!(page["result"]["snapshot_id"], id);
+            let batch = page["result"]["rows"].as_array().unwrap();
+            assert!(!batch.is_empty());
+            if cursor.is_none() {
+                first_tokens.push(page["result"]["continuation"].as_str().unwrap().to_owned());
+            }
+            rows.extend(batch.iter().cloned());
+            cursor = page["result"]["continuation"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+            assert!(rows.len() < full["result"]["rows"].as_array().unwrap().len());
+        }
+        assert_eq!(rows, *full["result"]["rows"].as_array().unwrap());
+    }
+    let mut cross = name.to_vec();
+    cross.extend(["--continuation", &first_tokens[1]]);
+    assert_eq!(invoke(&ws, &cross, None).status.code(), Some(1));
+    let mut text = name.to_vec();
+    text.extend(["--continuation", &first_tokens[0], "--text"]);
+    assert_eq!(invoke(&ws, &text, None).status.code(), Some(1));
+    let live = lookup_args(&["--name", "hit", "--continuation", &first_tokens[0]]);
+    assert_eq!(invoke(&ws, &live, None).status.code(), Some(1));
+    assert_eq!(invoke(&ws, &name, Some(200)).status.code(), Some(1));
+    ws.write_text(
+        "files.json",
+        &serde_json::json!({"revision":"rev-2","files":paths}).to_string(),
+    );
+    index[7] = "second";
+    let second = json(&invoke(&ws, &index, None), 0);
+    assert_ne!(second["result"]["snapshot_id"], id);
+    let mut swap = name;
+    swap[3] = "second";
+    assert_eq!(invoke(&ws, &swap, None).status.code(), Some(1));
+    let mut resumed = vec![
+        "cli",
+        "lookup",
+        "--file",
+        "second",
+        "--name",
+        "hit",
+        "--continuation",
+        &first_tokens[0],
+    ];
+    assert_eq!(invoke(&ws, &resumed, None).status.code(), Some(1));
+    resumed[3] = "snapshot";
+    resumed[5] = "different";
+    assert_eq!(invoke(&ws, &resumed, None).status.code(), Some(1));
+    index[7] = "third";
+    let native: Vec<_> = index.iter().map(OsStr::new).collect();
+    let third = json(
+        &invoke_with_env(
+            &ws,
+            &native,
+            None,
+            &[("LARGEFILE_ENABLE_TREE_SITTER", "false")],
+        ),
+        0,
+    );
+    assert_ne!(
+        third["result"]["snapshot_id"],
+        second["result"]["snapshot_id"]
+    );
+    assert_eq!(third["result"]["omission_counts"]["parser_disabled"], 2);
+    let historical_omission = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "lookup",
+                "--file",
+                "third",
+                "--expect-id",
+                third["result"]["snapshot_id"].as_str().unwrap(),
+                "--path",
+                "a.rs",
+                "--line",
+                "1",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(historical_omission["result"]["path_status"], "omitted");
+    assert_eq!(
+        historical_omission["result"]["path_omission"],
+        "parser_disabled"
+    );
+    let text_dest = [
+        "cli",
+        "index",
+        "--root",
+        ".",
+        "--manifest",
+        "files.json",
+        "--out",
+        "text.outline",
+        "--text",
+    ];
+    let text_receipt = invoke(&ws, &text_dest, None);
+    assert!(text_receipt.status.success());
+    assert!(
+        String::from_utf8(text_receipt.stdout)
+            .unwrap()
+            .contains(second["result"]["snapshot_id"].as_str().unwrap())
+    );
 }
 #[test]
 fn lookup_live_membership_and_coverage() {

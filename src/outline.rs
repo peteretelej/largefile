@@ -1,3 +1,5 @@
+pub mod snapshot;
+
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},

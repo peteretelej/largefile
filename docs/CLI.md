@@ -9,10 +9,10 @@ largefile-mcp cli info
 ```
 
 ```json
-{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search","overview","enclosing","edit","revert","lookup"],"readable_snapshot_formats":[],"writable_snapshot_formats":[],"extractor_compatibility":"outline-1","extractor_policy":{"extractor_compatibility":"outline-1","path_convention":"windows","tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":5}}}
+{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search","overview","enclosing","edit","revert","lookup","index"],"readable_snapshot_formats":[1],"writable_snapshot_formats":[1],"extractor_compatibility":"outline-1","compatible_extractors":["outline-1"],"extractor_policy":{"extractor_compatibility":"outline-1","path_convention":"windows","tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":5}}}
 ```
 
-`response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. `extractor_compatibility` identifies the extraction semantics and `extractor_policy` reports the effective local settings. Snapshot format lists are empty in this implementation.
+`response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. `extractor_compatibility` identifies the extraction semantics and `extractor_policy` reports the effective local settings. Snapshot storage format numbers and compatible extractor identifiers describe what saved data can be written and read independently of the current live settings.
 
 ## Look up declarations in a named file set
 
@@ -53,8 +53,8 @@ largefile-mcp cli lookup --root . --manifest files.json --name missing
 - The root is a stable directory supplied by the caller. Explicit hidden and ignored files are eligible. Links, reparse points, nonregular entries and inaccessible or unparseable files are omitted. The revision is a caller label. Source files are observed sequentially, without verifying a repository pin or producing an atomic view of concurrent writes.
 - A verified result uses raw byte size and SHA-256, decoded encoding and one-based inclusive lines. LF, CRLF and lone CR each count as one line break. An unterminated final line counts, while an empty file has zero lines. With a path query, `path_status` reports parsed, omitted or out_of_set. `path_identity` contains the verified identity when available, and `path_omission` reports the specific omission. A line beyond the last line in a parsed file fails the operation.
 - The scope is complete only when every member was parsed, including recognized empty syntax. Examine `omitted` and `omission_counts` even when delivery is complete. A zero-match result with incomplete scope and no selected path is unknown. A no-match result for a parsed path is evidence for that path. An omitted or out-of-set path has unavailable evidence.
-- Each invocation recomputes source-set identity from the revision, sorted keys, verified metadata, semantic outcomes and exact syntax facts using the recorded policy. Changes to line normalization, decoder, grammar, extraction or effective limits require compatible policy or a new extraction compatibility identifier. Changes to output format or budget do not change `snapshot_id`.
-- For clipped results, repeat the query and output format with the unchanged `--continuation`. Each page re-observes the set and verifies the cursor against `snapshot_id`. If one complete row cannot fit, raise the byte budget. `--text` renders status followed by JSON rows.
+- Each live invocation recomputes source-set identity from the revision, sorted keys, verified metadata, semantic outcomes and exact syntax facts using the recorded policy. Changes to line normalization, decoder, grammar, extraction or effective limits require compatible policy or a new extraction compatibility identifier. Changes to output format or budget do not change `snapshot_id`.
+- For clipped results, repeat the query and output format with the unchanged `--continuation`. Each live page re-observes the set and verifies the cursor against `snapshot_id`. If one complete row cannot fit, raise the byte budget. `--text` renders status followed by JSON rows.
 
 Before relying on a result on any page, compare its `content_hash` with a verified read of its exact path and requested range. For the first example:
 
@@ -64,6 +64,52 @@ largefile-mcp cli search --literal wrap fixture.ts --case-sensitive --locations-
 ```
 
 The spelling search answers where text matches occur. Declaration lookup identifies recognized syntax ranges and parent relationships. Neither resolves references.
+
+## Save and reopen declaration facts
+
+Use a caller-owned destination directory with appropriate permissions. The saved file contains source metadata, including exact paths and declaration names. The format is private to Largefile. A content hash detects accidental corruption of trusted local data and does not authenticate its producer.
+
+The following example uses Git Bash from the checkout and a fresh temporary directory. The revision label in the manifest is caller supplied. Substitute the actual revision label for your own source set and keep the source stable during preparation.
+
+```bash
+workdir=$(mktemp -d)
+cp tests/test_data/typescript/vscode-extension.ts "$workdir/fixture.ts"
+printf '%s\n' '{"revision":"example","files":["fixture.ts","missing.rs"]}' > "$workdir/files.json"
+largefile-mcp cli info
+largefile-mcp cli index --root "$workdir" --manifest "$workdir/files.json" --out "$workdir/outline" > "$workdir/receipt.json"
+id=$(python -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8"))["result"]["snapshot_id"])' "$workdir/receipt.json")
+largefile-mcp cli info --file "$workdir/outline" --expect-id "$id"
+largefile-mcp cli info --file "$workdir/outline" --expect-id "$id" --omissions
+largefile-mcp cli lookup --file "$workdir/outline" --expect-id "$id" --name wrap
+largefile-mcp cli lookup --file "$workdir/outline" --expect-id "$id" --path fixture.ts --line 58
+largefile-mcp cli read "$workdir/fixture.ts" --offset 45 --limit 12
+```
+
+For the Windows fixture and policy in the preceding live example, the preparation command returns the following receipt.
+
+```json
+{"response_version":1,"command":"index","result":{"omission_counts":{"missing":1},"omitted":1,"parsed":1,"policy":{"extractor_compatibility":"outline-1","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","snapshot_format":1,"snapshot_id":"2d0b5a65192e55b991df4ef58f684a8d3e78d3f55fb39c70995bd238ba7bfef7"}}
+```
+
+Inspection returns the same summary with command `info`. With `--omissions`, it also returns `rows` containing `{"path":"missing.rs","reason":"missing"}`, along with `shown`, `delivery`, and `continuation`. If delivery is clipped, pass the token to the same inspection command and preserve the format.
+
+Saved lookup returns the same result fields as live lookup, plus `snapshot_format`. Here is the result for the saved name query.
+
+```json
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-1","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":1,"snapshot_format":1,"snapshot_id":"2d0b5a65192e55b991df4ef58f684a8d3e78d3f55fb39c70995bd238ba7bfef7","total_matches":null,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
+```
+
+The line query for line 58 selects the enclosing anonymous range 39-60. After preparation exits, both queries and inspection depend only on the saved file. Pass the received ID on every invocation. Saved lookup and omission continuations are separate from each other and from live lookup, and bind the query, response version, storage format, output format, snapshot ID and position.
+
+Inspect and lookup validate the entire saved file, including its integrity and logical identity, before returning any results. Each page uses recorded producer settings, even if the reader's parser is disabled. Invalid data, incompatible extraction or storage, an unexpected ID, or a changed cursor fails. A complete file may record incomplete source coverage. A storage record over 64 MiB fails explicitly. Use a smaller or different named set if preparation exceeds your environment's resources.
+
+`index` writes and verifies a sibling temporary file, reserves room for the receipt and publishes without replacing an existing destination. A failure to deliver the receipt can occur after publication. Inspect the destination before retrying. Filesystem durability depends on the host. Interruption may leave an unfinished temporary file, which must pass the complete validation to be used.
+
+To rely on historical ranges for live source, compare the recorded raw SHA-256 with the hash on **every** verified read page for that exact path. Reject a mismatch even if lines look unchanged. Equal file bytes at two revisions alone do not establish an identical set, producer policy, extraction semantics or pin. Prepare explicitly at a fresh destination for a new snapshot. Retain existing files when downgrading and use a compatible reader or rebuild from the intended source set.
+
+### Adoption check for a released launcher
+
+Before relying on this interface in another workflow, verify the exact authorized release's platform package digest against its recorded release checksums and provenance. Run the actual pinned consumer launcher with stdin closed and a timeout. Require exit zero and parseable `cli info` with compatible response version, commands, format numbers and extractor identifiers. Run preparation on a known fixture, let the producer exit, then inspect and query the file in distinct consumer processes using the receipt ID. Reject silence, a timeout, an incompatible response, or an older launcher even if its version string looks plausible. The local CLI contract alone cannot establish that a published launcher has it.
 
 ## Read text
 

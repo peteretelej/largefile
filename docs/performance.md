@@ -6,6 +6,50 @@ The trade-offs depend on the task. A search across 1,025 files returned the same
 
 [Timing and memory samples](benchmarks/windows-x64.csv) · [Benchmark client](../scripts/benchmark.py) · [How to repeat the timing tests](#how-to-repeat-the-timing-tests)
 
+## Repeated declaration queries with a saved outline
+
+A separate local trial measured the release-mode CLI on Windows 11 x64 (build 26300, Core i7-11700F, Rust 1.98.0). The file set contained two checked-in fixtures, `tests/test_data/rust/serde-derive.rs` (116,873 raw bytes) and `tests/test_data/typescript/vscode-extension.ts` (33,108 raw bytes). Both were parsed with the default extraction policy. The saved file occupied 14,206 bytes. The output budget was 1,100 bytes per complete response.
+
+Each timed command started a fresh process with closed stdin. Timings include process creation, operation, output transfer and exit. OS filesystem caching was enabled, without eviction or an attempt to simulate cold caches. Five independent `--version` launches had a median duration of 31.4 ms. An initial preparation and inspection ran before eight rounds of three live/saved query pairs, alternating which query mode ran first between rounds. All pages were retrieved and each pair had identical rows and logical snapshot IDs.
+
+| Operation | Calls per query | Live bytes | Saved bytes | Live median ms | Saved median ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Name `wrap` (1 declaration) | 1 | 914 | 934 | 87.1 | 24.4 |
+| TypeScript line 58 (1 enclosing range) | 1 | 1,045 | 1,065 | 83.2 | 22.0 |
+| Name `deserialize_in_place_body` (2 declarations) | 2 | 1,823 | 1,863 | 170.1 | 47.5 |
+
+The first one-shot live `wrap` lookup took 105.0 ms, and the first saved lookup took 39.1 ms after preparation. The total across all eight rounds was:
+
+| Work | Calls | Stdout bytes | Total elapsed ms |
+| --- | ---: | ---: | ---: |
+| Live lookups | 32 | 30,256 | 2,794.2 |
+| Preparation | 1 | 425 | 129.9 |
+| Saved inspection | 1 | 424 | 27.4 |
+| Saved lookups | 32 | 30,896 | 791.4 |
+| Preparation, inspection and saved lookups | 34 | 31,745 | 948.7 |
+
+For these exact queries, sharing the saved file avoided repeated source decoding and parsing. It did slightly increase the response bytes and required two additional setup calls. The client received selected declaration rows and the saved file stayed on disk. Obtaining the complete overview of both fixtures returned 170 rows in 69 calls, totaling 70,339 stdout bytes and 3,929.5 ms. The 425-byte preparation receipt plus 424-byte inspection summary delivered compact setup evidence. Overview provides a different projection of syntax information. The setup comparison measures the volume of preparation replies.
+
+A separate case-sensitive locations-only spelling search for `wrap` across the same two files returned 67 matching lines in 11 calls, 11,805 bytes and 437.8 ms. Text matches and declaration ranges answer different questions. These bytes count JSON stdout including newline, excluding requests, client transformations, and model tokenizer overhead. No network or model execution time was measured.
+
+To repeat the trial, build the local binary with `cargo build --release --locked`, create the following manifest in a fresh temporary directory outside the checkout and set `LARGEFILE_MAX_OUTPUT_BYTES=1100` with `LARGEFILE_MAX_OUTPUT_TOKENS` unset.
+
+```json
+{"revision":"fixture-trial","files":["tests/test_data/rust/serde-derive.rs","tests/test_data/typescript/vscode-extension.ts"]}
+```
+
+Use the checkout as `--root`, the temporary manifest as `--manifest` and an unused temporary destination as `--out`. Time `cli index` and inspect the result with `cli info --file DEST --expect-id ID`. Repeat each query below with both `cli lookup --root ROOT --manifest MANIFEST` and `cli lookup --file DEST --expect-id ID`, appending the indicated arguments.
+
+```text
+--name wrap
+--path tests/test_data/typescript/vscode-extension.ts --line 58
+--name deserialize_in_place_body
+```
+
+Follow each continuation with the same query and output format, count complete stdout bytes and processes, and sum wall-clock durations from before process creation through exit. Compare the concatenated rows and the snapshot ID for each pair. For the separate setup and spelling comparisons, invoke `cli overview` for each exact path and `cli search --literal wrap PATH1 PATH2 --case-sensitive --locations-only`, following their continuations as well. Use the same executable and budget throughout.
+
+This is a small fixture trial on one host. Query scope, cache state, storage, source sizes and parser behavior influence timing and payloads. Saved inspection and lookup read and validate the stored stream on each invocation, so larger sets may cost more. Measure other workloads separately.
+
 ## Starting and navigating
 
 The tables show elapsed milliseconds over 24 pairs of Windows x64 sessions. Each pair ran both servers. The final column counts pairs in which 2.0.0 finished sooner. The 95th percentile (p95) shows slower observations.

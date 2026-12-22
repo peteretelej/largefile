@@ -19,7 +19,10 @@ use crate::{
 
 const VERSION: u32 = 1;
 const COMMANDS: &[(&str, &str)] = &[
-    ("info", "info [--text]"),
+    (
+        "info",
+        "info [--file FILE [--expect-id ID] [--omissions [--continuation TOKEN]]] [--text]",
+    ),
     (
         "read",
         "read PATH [--offset N] [--limit N] [--mode lines|head|tail|semantic] [--pattern TEXT] [--fast] [--continuation TOKEN] [--text]",
@@ -54,7 +57,11 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "lookup",
-        "lookup --root DIR --manifest FILE (--name NAME [--path PATH] | --path PATH --line N) [--continuation TOKEN] [--text]",
+        "lookup (--root DIR --manifest FILE | --file FILE [--expect-id ID]) (--name NAME [--path PATH] | --path PATH --line N) [--continuation TOKEN] [--text]",
+    ),
+    (
+        "index",
+        "index --root DIR --manifest FILE --out DEST [--text]",
     ),
 ];
 
@@ -91,6 +98,7 @@ struct Info {
     readable_snapshot_formats: Vec<u32>,
     writable_snapshot_formats: Vec<u32>,
     extractor_compatibility: Option<&'static str>,
+    compatible_extractors: Vec<&'static str>,
     extractor_policy: outline::Policy,
 }
 
@@ -109,6 +117,12 @@ struct ReadResult<'a> {
 
 enum Command {
     Info,
+    Inspect(Saved, bool, Option<String>),
+    Index {
+        root: PathBuf,
+        manifest: PathBuf,
+        dest: PathBuf,
+    },
     Read(read::Query),
     List(walk::List),
     Find(walk::Find),
@@ -204,6 +218,9 @@ fn parse(args: Vec<OsString>, config: &Config) -> Result<Invocation, String> {
     if command == "lookup" {
         return parse_lookup(args);
     }
+    if matches!(command, "info" | "index") {
+        return parse_snapshot(command, args);
+    }
     let mut format = Format::Json;
     let mut path = None;
     let mut query = read::Query {
@@ -257,19 +274,24 @@ fn parse(args: Vec<OsString>, config: &Config) -> Result<Invocation, String> {
             return Err("Unexpected operand".into());
         }
     }
-    let operation = if command == "info" {
-        Command::Info
-    } else {
-        query.absolute_file_path = cli_path(path.ok_or("Missing PATH")?)?;
-        query.validate()?;
-        Command::Read(query)
-    };
+    query.absolute_file_path = cli_path(path.ok_or("Missing PATH")?)?;
+    query.validate()?;
+    let operation = Command::Read(query);
     Ok(Invocation::Operation(operation, format))
 }
 
+struct Saved {
+    file: PathBuf,
+    expected: Option<String>,
+}
+
+enum LookupSource {
+    Live { root: PathBuf, manifest: PathBuf },
+    Saved(Saved),
+}
+
 struct Lookup {
-    root: PathBuf,
-    manifest: PathBuf,
+    source: LookupSource,
     query: outline::Query,
     continuation: Option<String>,
 }
@@ -278,6 +300,7 @@ fn parse_lookup(mut args: std::vec::IntoIter<OsString>) -> Result<Invocation, St
     let (mut root, mut manifest, mut name, mut path, mut line, mut continuation) =
         (None, None, None, None, None, None);
     let mut format = Format::Json;
+    let (mut file, mut expected) = (None, None);
     let mut seen = std::collections::HashSet::new();
     while let Some(arg) = args.next() {
         let option = arg.into_string().map_err(|_| "Invalid option")?;
@@ -294,16 +317,15 @@ fn parse_lookup(mut args: std::vec::IntoIter<OsString>) -> Result<Invocation, St
         match option.as_str() {
             "--root" => root = Some(native_cli_path(value)?),
             "--manifest" => manifest = Some(native_cli_path(value)?),
+            "--file" => file = Some(native_cli_path(value)?),
             _ => {
                 let value = value
                     .into_string()
                     .map_err(|_| format!("Invalid UTF-8 for {option}"))?;
                 match option.as_str() {
                     "--name" if !value.is_empty() => name = Some(value),
-                    "--path" => {
-                        outline::PathConvention::native().validate(&value)?;
-                        path = Some(value);
-                    }
+                    "--path" => path = Some(value),
+                    "--expect-id" => expected = Some(value),
                     "--line" => {
                         line = Some(
                             value
@@ -324,13 +346,77 @@ fn parse_lookup(mut args: std::vec::IntoIter<OsString>) -> Result<Invocation, St
         (None, Some(path), Some(line)) => outline::Query::Line { path, line },
         _ => return Err("Choose --name NAME [--path PATH] or --path PATH --line N".into()),
     };
+    let source = match (root, manifest, file, expected) {
+        (Some(root), Some(manifest), None, None) => {
+            if let Some(path) = query.path() {
+                outline::PathConvention::native().validate(path)?;
+            }
+            LookupSource::Live { root, manifest }
+        }
+        (None, None, Some(file), expected) => LookupSource::Saved(Saved { file, expected }),
+        _ => {
+            return Err("Choose --root DIR --manifest FILE or --file FILE [--expect-id ID]".into());
+        }
+    };
     let lookup = Lookup {
-        root: root.ok_or("Supply --root DIR")?,
-        manifest: manifest.ok_or("Supply --manifest FILE")?,
+        source,
         query,
         continuation,
     };
     Ok(Invocation::Operation(Command::Lookup(lookup), format))
+}
+
+fn parse_snapshot(
+    command: &str,
+    mut args: std::vec::IntoIter<OsString>,
+) -> Result<Invocation, String> {
+    let (mut root, mut manifest, mut dest, mut file, mut expected, mut continuation) =
+        (None, None, None, None, None, None);
+    let mut omissions = false;
+    let mut format = Format::Json;
+    let mut seen = std::collections::HashSet::new();
+    while let Some(arg) = args.next() {
+        let option = arg.into_string().map_err(|_| "Invalid option")?;
+        if !seen.insert(option.clone()) {
+            return Err(format!("Duplicate option {option}"));
+        }
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("Missing value for {option}"))
+        };
+        match option.as_str() {
+            "--text" => format = Format::Text,
+            "--root" if command == "index" => root = Some(native_cli_path(value()?)?),
+            "--manifest" if command == "index" => manifest = Some(native_cli_path(value()?)?),
+            "--out" if command == "index" => dest = Some(native_cli_path(value()?)?),
+            "--file" if command == "info" => file = Some(native_cli_path(value()?)?),
+            "--expect-id" if command == "info" => {
+                expected = Some(value()?.into_string().map_err(|_| "Invalid expected ID")?)
+            }
+            "--omissions" if command == "info" => omissions = true,
+            "--continuation" if command == "info" => {
+                continuation = Some(value()?.into_string().map_err(|_| "Invalid continuation")?)
+            }
+            _ => return Err(format!("Unexpected option {option}")),
+        }
+    }
+    let operation = if command == "index" {
+        Command::Index {
+            root: root.ok_or("Supply --root DIR")?,
+            manifest: manifest.ok_or("Supply --manifest FILE")?,
+            dest: dest.ok_or("Supply --out DEST")?,
+        }
+    } else if let Some(file) = file {
+        if continuation.is_some() && !omissions {
+            return Err("--continuation requires --omissions".into());
+        }
+        Command::Inspect(Saved { file, expected }, omissions, continuation)
+    } else if expected.is_none() && continuation.is_none() && !omissions {
+        Command::Info
+    } else {
+        return Err("Supply --file FILE".into());
+    };
+    Ok(Invocation::Operation(operation, format))
 }
 
 fn parse_mutation(
@@ -669,15 +755,16 @@ fn info(format: Format, config: &Config) -> Result<Vec<u8>, String> {
     let result = Info {
         package_version: env!("CARGO_PKG_VERSION"),
         commands: COMMANDS.iter().map(|(name, _)| *name).collect(),
-        readable_snapshot_formats: vec![],
-        writable_snapshot_formats: vec![],
+        readable_snapshot_formats: vec![outline::snapshot::FORMAT],
+        writable_snapshot_formats: vec![outline::snapshot::FORMAT],
         extractor_compatibility: Some(outline::COMPATIBILITY),
+        compatible_extractors: vec![outline::COMPATIBILITY],
         extractor_policy: outline::Policy::from_config(config),
     };
     if format == Format::Text {
         let policy =
             serde_json::to_string(&result.extractor_policy).map_err(|error| error.to_string())?;
-        Ok(format!("largefile-mcp {}\nresponse_version={} commands={} readable_snapshot_formats=[] writable_snapshot_formats=[] extractor_compatibility={} extractor_policy={}\n", result.package_version, VERSION, result.commands.join(","), outline::COMPATIBILITY, policy).into_bytes())
+        Ok(format!("largefile-mcp {}\nresponse_version={} commands={} readable_snapshot_formats=[{}] writable_snapshot_formats=[{}] compatible_extractors=[\"{}\"] extractor_compatibility={} extractor_policy={}\n", result.package_version, VERSION, result.commands.join(","), outline::snapshot::FORMAT, outline::snapshot::FORMAT, outline::COMPATIBILITY, outline::COMPATIBILITY, policy).into_bytes())
     } else {
         encode(&Response {
             response_version: VERSION,
@@ -842,10 +929,8 @@ fn render_rows(
 
 const LOOKUP_STALE: &str = "Invalid or stale continuation. Restart without continuation";
 
-fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> Result<Vec<u8>, String> {
-    let cursor: Option<(usize, String)> = lookup
-        .continuation
-        .as_deref()
+fn outline_cursor(token: Option<&str>) -> Result<Option<(usize, String)>, String> {
+    Ok(token
         .map(|token| {
             if token.len() > 160 {
                 return Err(LOOKUP_STALE);
@@ -853,17 +938,135 @@ fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> Result<Vec<u8
             let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| LOOKUP_STALE)?;
             serde_json::from_slice(&bytes).map_err(|_| LOOKUP_STALE)
         })
-        .transpose()?;
-    let start = cursor.as_ref().map_or(0, |cursor| cursor.0);
-    let manifest = outline::Manifest::read(&lookup.manifest)?;
-    let budget = config.output_bytes;
-    let mut remaining = budget;
-    let mut rows = Vec::new();
-    let mut total = 0usize;
+        .transpose()?)
+}
+
+fn outline_metadata(summary: &outline::Summary, saved: bool) -> Result<serde_json::Value, String> {
+    let mut metadata = serde_json::to_value(summary).map_err(|error| error.to_string())?;
+    metadata["scope"] = serde_json::json!(summary.scope());
+    if saved {
+        metadata["snapshot_format"] = serde_json::json!(outline::snapshot::FORMAT);
+    }
+    Ok(metadata)
+}
+
+fn outline_receipt(
+    command: &'static str,
+    summary: &outline::Summary,
+    format: Format,
+    budget: usize,
+) -> Result<Vec<u8>, String> {
+    let metadata = outline_metadata(summary, true)?;
+    let bytes = if format == Format::Json {
+        encode(&Response {
+            response_version: VERSION,
+            command,
+            result: metadata,
+        })?
+    } else {
+        render_rows(command, metadata, &[] as &[serde_json::Value], format)?
+    };
+    if bytes.len() > budget {
+        return Err("Raise output budget: snapshot receipt does not fit".into());
+    }
+    Ok(bytes)
+}
+
+struct OutlinePage {
+    cursor: Option<(usize, String)>,
+    remaining: usize,
+    budget: usize,
+    rows: Vec<serde_json::Value>,
+    total: usize,
+}
+
+impl OutlinePage {
+    fn new(token: Option<&str>, budget: usize) -> Result<Self, String> {
+        Ok(Self {
+            cursor: outline_cursor(token)?,
+            remaining: budget,
+            budget,
+            rows: Vec::new(),
+            total: 0,
+        })
+    }
+
+    fn start(&self) -> usize {
+        self.cursor.as_ref().map_or(0, |cursor| cursor.0)
+    }
+
+    fn add(&mut self, row: &impl Serialize) -> Result<(), String> {
+        let position = self.total;
+        self.total += 1;
+        if position < self.start() || self.remaining == 0 {
+            return Ok(());
+        }
+        let encoded = encode(row)?;
+        if encoded.len() > self.remaining {
+            self.remaining = 0;
+        } else {
+            self.remaining -= encoded.len();
+            self.rows
+                .push(serde_json::from_slice(&encoded).map_err(|error| error.to_string())?);
+        }
+        Ok(())
+    }
+
+    fn finish(
+        self,
+        command: &'static str,
+        operation: &str,
+        format: Format,
+        summary: &outline::Summary,
+        query: &impl Serialize,
+        metadata: serde_json::Value,
+    ) -> Result<Vec<u8>, String> {
+        let domain = if format == Format::Json {
+            "json"
+        } else {
+            "text"
+        };
+        let binding = Sha256::new().chain_update(
+            serde_json::to_vec(&(operation, VERSION, domain, query, &summary.snapshot_id))
+                .map_err(|error| error.to_string())?,
+        );
+        let tag = |next: usize| {
+            URL_SAFE_NO_PAD.encode(
+                binding
+                    .clone()
+                    .chain_update((next as u64).to_le_bytes())
+                    .finalize(),
+            )
+        };
+        if let Some((next, actual_tag)) = &self.cursor
+            && (*next == 0 || *next >= self.total || *actual_tag != tag(*next))
+        {
+            return Err(LOOKUP_STALE.into());
+        }
+        let start = self.start();
+        if self.total > start && self.rows.is_empty() {
+            return Err("Raise output budget: metadata and a complete row do not fit".into());
+        }
+        fit_rows(self.rows.len(), self.budget, None, |n| {
+            let mut metadata = metadata.clone();
+            let next = start + n;
+            let clipped = next < self.total;
+            metadata["shown"] = serde_json::json!(n);
+            metadata["delivery"] = serde_json::json!(if clipped { "clipped" } else { "complete" });
+            metadata["continuation"] = serde_json::json!(
+                clipped.then(|| URL_SAFE_NO_PAD.encode(format!("[{next},\"{}\"]", tag(next))))
+            );
+            render_rows(command, metadata, &self.rows[..n], format)
+        })
+    }
+}
+
+fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> Result<Vec<u8>, String> {
+    let mut page = OutlinePage::new(lookup.continuation.as_deref(), config.output_bytes)?;
     let mut path_state = lookup.query.path().map(|_| "out_of_set");
     let mut omission = None;
     let mut path_identity = serde_json::Value::Null;
-    let summary = outline::prepare(&lookup.root, manifest, config, |member| {
+    let mut consume = |member: &outline::Member| {
         if lookup.query.path() == Some(member.path.as_str()) {
             omission = member.omission;
             path_identity =
@@ -874,58 +1077,36 @@ fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> Result<Vec<u8
                 "parsed"
             });
         }
-        lookup.query.select(member, |row| {
-            let position = total;
-            total += 1;
-            if position < start || remaining == 0 {
-                return Ok(());
-            }
-            let encoded = encode(&row)?;
-            if encoded.len() > remaining {
-                remaining = 0;
-            } else {
-                remaining -= encoded.len();
-                rows.push(
-                    serde_json::from_slice::<serde_json::Value>(&encoded)
-                        .map_err(|error| error.to_string())?,
-                );
-            }
-            Ok(())
-        })
-    })?;
-    let domain = if format == Format::Json {
-        "json"
-    } else {
-        "text"
+        lookup.query.select(member, |row| page.add(&row))
     };
-    let binding = Sha256::new().chain_update(
-        serde_json::to_vec(&(
-            "live-lookup",
-            VERSION,
-            domain,
-            &lookup.query,
-            &summary.snapshot_id,
-        ))
-        .map_err(|error| error.to_string())?,
-    );
-    let tag = |next: usize| {
-        URL_SAFE_NO_PAD.encode(
-            binding
-                .clone()
-                .chain_update((next as u64).to_le_bytes())
-                .finalize(),
-        )
+    let (summary, saved, operation) = match &lookup.source {
+        LookupSource::Live { root, manifest } => {
+            let manifest = outline::Manifest::read(manifest)?;
+            (
+                outline::prepare(root, manifest, config, consume)?,
+                false,
+                "live-lookup",
+            )
+        }
+        LookupSource::Saved(saved) => {
+            let summary = outline::snapshot::inspect(
+                &saved.file,
+                saved.expected.as_deref(),
+                |member, policy| {
+                    if let Some(path) = lookup.query.path() {
+                        policy.path_convention.validate(path)?;
+                    }
+                    consume(member)
+                },
+            )?;
+            if let Some(path) = lookup.query.path() {
+                summary.policy.path_convention.validate(path)?;
+            }
+            (summary, true, "saved-lookup-1")
+        }
     };
-    if let Some((next, actual_tag)) = cursor
-        && (next == 0 || next >= total || actual_tag != tag(next))
-    {
-        return Err(LOOKUP_STALE.into());
-    }
-    if total > start && rows.is_empty() {
-        return Err("Raise output budget: metadata and a complete row do not fit".into());
-    }
-    let mut metadata = serde_json::to_value(&summary).map_err(|error| error.to_string())?;
-    metadata["scope"] = serde_json::json!(summary.scope());
+    let total = page.total;
+    let mut metadata = outline_metadata(&summary, saved)?;
     metadata["observed_matches"] = serde_json::json!(total);
     metadata["total_matches"] = serde_json::json!((summary.omitted == 0).then_some(total));
     metadata["path"] = serde_json::json!(lookup.query.path());
@@ -941,17 +1122,43 @@ fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> Result<Vec<u8
     } else {
         "no_match"
     });
-    fit_rows(rows.len(), budget, None, |n| {
-        let mut metadata = metadata.clone();
-        let next = start + n;
-        let clipped = next < total;
-        metadata["shown"] = serde_json::json!(n);
-        metadata["delivery"] = serde_json::json!(if clipped { "clipped" } else { "complete" });
-        metadata["continuation"] = serde_json::json!(
-            clipped.then(|| URL_SAFE_NO_PAD.encode(format!("[{next},\"{}\"]", tag(next))))
-        );
-        render_rows("lookup", metadata, &rows[..n], format)
-    })
+    page.finish(
+        "lookup",
+        operation,
+        format,
+        &summary,
+        &lookup.query,
+        metadata,
+    )
+}
+
+fn inspect_page(
+    saved: Saved,
+    omissions: bool,
+    continuation: Option<String>,
+    format: Format,
+    budget: usize,
+) -> Result<Vec<u8>, String> {
+    let mut page = OutlinePage::new(continuation.as_deref(), budget)?;
+    let summary =
+        outline::snapshot::inspect(&saved.file, saved.expected.as_deref(), |member, _| {
+            if omissions && let Some(reason) = member.omission {
+                page.add(&serde_json::json!({"path": member.path, "reason": reason}))?;
+            }
+            Ok(())
+        })?;
+    if !omissions {
+        return outline_receipt("info", &summary, format, budget);
+    }
+    let metadata = outline_metadata(&summary, true)?;
+    page.finish(
+        "info",
+        "saved-omissions-1",
+        format,
+        &summary,
+        &omissions,
+        metadata,
+    )
 }
 
 fn fit_rows(
@@ -1234,6 +1441,39 @@ pub fn run(args: Vec<OsString>) -> i32 {
         ),
         Invocation::Operation(Command::Info, format) => {
             info(format, &config).and_then(|bytes| deliver(&bytes, budget))
+        }
+        Invocation::Operation(Command::Inspect(saved, omissions, continuation), format) => {
+            match inspect_page(saved, omissions, continuation, format, budget) {
+                Ok(bytes) => deliver(&bytes, budget),
+                Err(reason) => return failure("info", &reason, format, budget),
+            }
+        }
+        Invocation::Operation(
+            Command::Index {
+                root,
+                manifest,
+                dest,
+            },
+            format,
+        ) => {
+            let result = outline::Manifest::read(&manifest).and_then(|manifest| {
+                outline::snapshot::publish(&root, manifest, &dest, &config, |summary| {
+                    outline_receipt("index", summary, format, budget)
+                })
+            });
+            match result {
+                Ok((bytes, id)) => match deliver(&bytes, budget) {
+                    Ok(()) => Ok(()),
+                    Err(reason) => {
+                        report(
+                            "Snapshot published; receipt delivery failed. Inspect the destination before retrying.",
+                        );
+                        report(&format!("snapshot_id={id}"));
+                        Err(reason)
+                    }
+                },
+                Err(reason) => return failure("index", &reason, format, budget),
+            }
         }
         Invocation::Operation(Command::Lookup(lookup), format) => {
             match lookup_page(lookup, format, &config) {
