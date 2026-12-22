@@ -18,7 +18,7 @@ use crate::{
     walk,
 };
 
-pub const COMPATIBILITY: &str = "outline-1";
+pub const COMPATIBILITY: &str = "outline-2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

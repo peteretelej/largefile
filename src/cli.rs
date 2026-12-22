@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     io::{self, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use encodify::base64::URL_SAFE_NO_PAD;
@@ -150,7 +150,12 @@ enum Command {
     Find(walk::Find),
     Search(search::Query),
     Navigate(navigation::Query),
-    Edit(edit::Edit),
+    Edit {
+        absolute_file_path: PathBuf,
+        changes: PathBuf,
+        preview: bool,
+        expected_hash: Option<String>,
+    },
     Revert(edit::Revert, String),
     Lookup(Lookup),
 }
@@ -204,7 +209,7 @@ fn cli_path(raw: OsString) -> Result<String, String> {
         .map_err(|_| "Path cannot be represented in UTF-8".into())
 }
 
-fn parse(args: Vec<OsString>, config: &Config) -> Result<Invocation, String> {
+fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
     if args.len() == 1 && args[0] == "--help" {
         return Ok(Invocation::Help(help(None)));
     }
@@ -235,7 +240,7 @@ fn parse(args: Vec<OsString>, config: &Config) -> Result<Invocation, String> {
         return parse_navigation(command, args);
     }
     if matches!(command, "edit" | "revert") {
-        return parse_mutation(command, args, config);
+        return parse_mutation(command, args);
     }
     if command == "lookup" {
         return parse_lookup(args);
@@ -450,7 +455,6 @@ fn parse_snapshot(
 fn parse_mutation(
     command: &str,
     mut args: std::vec::IntoIter<OsString>,
-    config: &Config,
 ) -> Result<Invocation, String> {
     let (mut path, mut changes, mut backup_id, mut expected_hash) = (None, None, None, None);
     let mut apply = false;
@@ -480,7 +484,7 @@ fn parse_mutation(
         match option.as_str() {
             "--text" => format = Format::Text,
             "--apply" => apply = true,
-            "--changes" if command == "edit" => changes = Some(cli_path(value()?)?),
+            "--changes" if command == "edit" => changes = Some(native_cli_path(value()?)?),
             "--backup-id" if command == "revert" => {
                 backup_id = Some(value()?.into_string().map_err(|_| "Invalid backup ID")?);
             }
@@ -505,30 +509,12 @@ fn parse_mutation(
         return Err("--apply requires --expected-hash".into());
     }
     let operation = if command == "edit" {
-        let path = PathBuf::from(changes.ok_or("Supply --changes FILE")?);
-        let mut input = Vec::new();
-        crate::file::regular(&path, true)
-            .and_then(|mut file| file.read_to_end(&mut input))
-            .map_err(|e| format!("Cannot read changes file: {e}"))?;
-        let pairs: Vec<serde_json::Value> =
-            serde_json::from_slice(&input).map_err(|e| format!("Invalid changes file: {e}"))?;
-        if pairs.is_empty()
-            || pairs.len() > config.max_batch_changes
-            || pairs.iter().any(|pair| !pair.is_object())
-        {
-            return Err(format!(
-                "Provide 1 to {} search and replace objects",
-                config.max_batch_changes
-            ));
-        }
-        let changes =
-            serde_json::from_slice(&input).map_err(|e| format!("Invalid changes file: {e}"))?;
-        Command::Edit(edit::Edit {
+        Command::Edit {
             absolute_file_path,
-            changes,
+            changes: changes.ok_or("Supply --changes FILE")?,
             preview: !apply,
             expected_hash,
-        })
+        }
     } else {
         if !apply {
             return Err("Revert requires --apply and --expected-hash".into());
@@ -945,9 +931,39 @@ fn read_page(
     ))
 }
 
+struct RowBudget(usize);
+
+impl Write for RowBudget {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.0.min(bytes.len());
+        self.0 -= n;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn overview_page(page: &navigation::OverviewPage, format: Format, budget: usize) -> PageResult {
     let remaining = &page.rows[page.start..];
-    fit_rows(remaining.len(), budget, None, |n| {
+    // Nested names can overlap in source. Count whole JSON rows without copying
+    // them, then let fit_rows account for the envelope and continuation.
+    let mut available = RowBudget(budget);
+    let mut count = 0;
+    for row in remaining {
+        if let Err(error) = serde_json::to_writer(&mut available, row) {
+            if error.io_error_kind() == Some(io::ErrorKind::WriteZero) {
+                break;
+            }
+            return Err(format!("Cannot encode response: {error}").into());
+        }
+        count += 1;
+    }
+    if count == 0 && !remaining.is_empty() {
+        return Err(ROW_TOO_LARGE);
+    }
+    fit_rows(count, budget, None, |n| {
         let mut metadata = serde_json::to_value(&page.facts).map_err(|e| e.to_string())?;
         let clipped = n < remaining.len();
         metadata["shown"] = serde_json::json!(n);
@@ -1424,6 +1440,25 @@ fn mutation_receipt(
     Ok(best)
 }
 
+fn read_changes(path: &Path, config: &Config) -> Result<Vec<edit::Change>, CliError> {
+    let mut input = Vec::new();
+    crate::file::regular(path, true)
+        .and_then(|mut file| file.read_to_end(&mut input))
+        .map_err(|e| format!("Cannot read changes file: {e}"))?;
+    let invalid = |e| CliError::Usage(format!("Invalid changes file: {e}"));
+    let pairs: Vec<serde_json::Value> = serde_json::from_slice(&input).map_err(invalid)?;
+    if pairs.is_empty()
+        || pairs.len() > config.max_batch_changes
+        || pairs.iter().any(|pair| !pair.is_object())
+    {
+        return Err(CliError::Usage(format!(
+            "Provide 1 to {} search and replace objects",
+            config.max_batch_changes
+        )));
+    }
+    serde_json::from_slice(&input).map_err(invalid)
+}
+
 fn run_mutation(
     command: &'static str,
     query: edit::Query,
@@ -1486,7 +1521,7 @@ fn run_mutation(
 
 pub fn run(args: Vec<OsString>) -> i32 {
     let config = Config::from_env();
-    let invocation = match parse(args, &config) {
+    let invocation = match parse(args) {
         Ok(invocation) => invocation,
         Err(reason) => {
             report(&reason);
@@ -1571,8 +1606,11 @@ pub fn run(args: Vec<OsString>) -> i32 {
                 }
             );
             let work = Work::cli(&config, domain.as_bytes());
-            match search::run(query, &work, &config)
-                .map_err(CliError::Operation)
+            match search::run_checked(query, &work, &config)
+                .map_err(|error| match error {
+                    search::SearchError::InvalidQuery(reason) => CliError::Usage(reason),
+                    search::SearchError::Operation(reason) => CliError::Operation(reason),
+                })
                 .and_then(|page| search_page(&page, format, budget))
             {
                 Ok(bytes) => deliver(&bytes, budget),
@@ -1635,7 +1673,25 @@ pub fn run(args: Vec<OsString>) -> i32 {
                 Err(error) => return failure(command, error, format, budget),
             }
         }
-        Invocation::Operation(Command::Edit(query), format) => {
+        Invocation::Operation(
+            Command::Edit {
+                absolute_file_path,
+                changes,
+                preview,
+                expected_hash,
+            },
+            format,
+        ) => {
+            let changes = match read_changes(&changes, &config) {
+                Ok(changes) => changes,
+                Err(error) => return failure("edit", error, format, budget),
+            };
+            let query = edit::Edit {
+                absolute_file_path,
+                changes,
+                preview,
+                expected_hash,
+            };
             return run_mutation("edit", edit::Query::Edit(query), None, format, &config);
         }
         Invocation::Operation(Command::Revert(query, hash), format) => {

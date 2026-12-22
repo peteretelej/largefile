@@ -696,6 +696,13 @@ impl Walk<'_> {
                 }
             }
             let path = entry.path();
+            if path.to_str().is_none() {
+                if first {
+                    report.skipped += 1;
+                    report.issue(dir, "non_utf8_path");
+                }
+                continue;
+            }
             let metadata = match entry.metadata() {
                 Ok(meta) => meta,
                 Err(e) => {
@@ -705,13 +712,6 @@ impl Walk<'_> {
                     continue;
                 }
             };
-            if path.to_str().is_none() {
-                if first {
-                    report.skipped += 1;
-                    report.issue(dir, "non_utf8_path");
-                }
-                continue;
-            }
             let is_link = link(&metadata);
             let directory = metadata.is_dir() && !is_link;
             if self.excluded(&path, directory, chain) {

@@ -9,10 +9,12 @@ largefile-mcp cli info
 ```
 
 ```json
-{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search","overview","enclosing","edit","revert","lookup","index"],"readable_snapshot_formats":[1],"writable_snapshot_formats":[1],"extractor_compatibility":"outline-1","compatible_extractors":["outline-1"],"extractor_policy":{"extractor_compatibility":"outline-1","path_convention":"windows","tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":5}}}
+{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search","overview","enclosing","edit","revert","lookup","index"],"readable_snapshot_formats":[1],"writable_snapshot_formats":[1],"extractor_compatibility":"outline-2","compatible_extractors":["outline-2"],"extractor_policy":{"extractor_compatibility":"outline-2","path_convention":"windows","tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":5}}}
 ```
 
 `response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. `extractor_compatibility` identifies the extraction semantics and `extractor_policy` reports the effective local settings. Snapshot storage format numbers and compatible extractor identifiers describe what saved data can be written and read independently of the current live settings.
+
+The `outline-2` extractor recognizes multiple prototypes in a single declaration. Rebuild any `outline-1` development snapshots from their original source sets before using this reader. The storage format remains version 1.
 
 ## Look up declarations in a named file set
 
@@ -31,7 +33,7 @@ largefile-mcp cli lookup --root . --manifest files.json --path fixture.ts --line
 The first command on a Windows checkout with the default extraction settings returns:
 
 ```json
-{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{},"omitted":0,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-1","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":1,"revision":"example","scope":"complete","shown":1,"snapshot_id":"1da28192552ebe9713784aa6590de88bb8676e1ff6bffabe8e98bb08e685b630","total_matches":1,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{},"omitted":0,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-2","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":1,"revision":"example","scope":"complete","shown":1,"snapshot_id":"14aab2cd8b616ba0877631af021f53bf06a6f6205d3e17a39992abcaf83bc42d","total_matches":1,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
 ```
 
 For a second example, include a missing member and query an absent declaration.
@@ -45,7 +47,7 @@ largefile-mcp cli lookup --root . --manifest files.json --name missing
 ```
 
 ```json
-{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"unknown","observed_matches":0,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-1","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":0,"snapshot_id":"2d0b5a65192e55b991df4ef58f684a8d3e78d3f55fb39c70995bd238ba7bfef7","total_matches":null,"rows":[]}}
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"unknown","observed_matches":0,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-2","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":0,"snapshot_id":"5563754ad559dbcf3f6c4dfe548a538f5a2e71a4f2cc1883f44ca66a6e62d784","total_matches":null,"rows":[]}}
 ```
 
 - Supply either an exact case-sensitive `--name` with an optional `--path`, or `--path` and a positive `--line`. Named declarations include prototypes. Line selection returns the innermost containing definition or Markdown section using source order for competing siblings. Every result includes the immediate parent when present, including anonymous parents.
@@ -88,7 +90,7 @@ largefile-mcp cli read "$workdir/fixture.ts" --offset 45 --limit 12
 For the Windows fixture and policy in the preceding live example, the preparation command returns the following receipt.
 
 ```json
-{"response_version":1,"command":"index","result":{"omission_counts":{"missing":1},"omitted":1,"parsed":1,"policy":{"extractor_compatibility":"outline-1","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","snapshot_format":1,"snapshot_id":"2d0b5a65192e55b991df4ef58f684a8d3e78d3f55fb39c70995bd238ba7bfef7"}}
+{"response_version":1,"command":"index","result":{"omission_counts":{"missing":1},"omitted":1,"parsed":1,"policy":{"extractor_compatibility":"outline-2","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","snapshot_format":1,"snapshot_id":"5563754ad559dbcf3f6c4dfe548a538f5a2e71a4f2cc1883f44ca66a6e62d784"}}
 ```
 
 Inspection returns the same summary with command `info`. With `--omissions`, it also returns `rows` containing `{"path":"missing.rs","reason":"missing"}`, along with `shown`, `delivery`, and `continuation`. If delivery is clipped, pass the token to the same inspection command and preserve the format.
@@ -96,14 +98,14 @@ Inspection returns the same summary with command `info`. With `--omissions`, it 
 Saved lookup returns the same result fields as live lookup, plus `snapshot_format`. The producer's path convention applies to `--path`, even for an empty snapshot. An invalid query path is a usage error (exit 2). A damaged snapshot is an operational failure (exit 1). Here is the result for the saved name query.
 
 ```json
-{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-1","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":1,"snapshot_format":1,"snapshot_id":"2d0b5a65192e55b991df4ef58f684a8d3e78d3f55fb39c70995bd238ba7bfef7","total_matches":null,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-2","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":1,"snapshot_format":1,"snapshot_id":"5563754ad559dbcf3f6c4dfe548a538f5a2e71a4f2cc1883f44ca66a6e62d784","total_matches":null,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
 ```
 
 The line query for line 58 selects the enclosing anonymous range 39-60. After preparation exits, both queries and inspection depend only on the saved file. Pass the received ID on every invocation. Saved lookup and omission continuations are separate from each other and from live lookup, and bind the query, response version, storage format, output format, snapshot ID and position.
 
 Inspect and lookup validate the entire saved file, including its integrity and logical identity, before returning any results. Each page uses recorded producer settings, even if the reader's parser is disabled. Invalid data, incompatible extraction or storage, an unexpected ID, or a changed cursor fails. A complete file may record incomplete source coverage. A storage record over 64 MiB fails explicitly. Use a smaller or different named set if preparation exceeds your environment's resources.
 
-`index` writes and verifies a sibling temporary file, reserves room for the receipt and publishes without replacing an existing destination. A failure to deliver the receipt can occur after publication. Inspect the destination before retrying. Filesystem durability depends on the host. Interruption may leave an unfinished temporary file, which must pass the complete validation to be used.
+`index` rejects an occupied destination, including a dangling link, before scanning the source set. It writes and verifies a sibling temporary file, reserves room for the receipt and publishes without replacing an existing destination. A failure to deliver the receipt can occur after publication. Inspect the destination before retrying. Filesystem durability depends on the host. Interruption may leave an unfinished temporary file, which must pass the complete validation to be used.
 
 To rely on historical ranges for live source, compare the recorded raw SHA-256 with the hash on **every** verified read page for that exact path. Reject a mismatch even if lines look unchanged. Equal file bytes at two revisions alone do not establish an identical set, producer policy, extraction semantics or pin. Prepare explicitly at a fresh destination for a new snapshot. Retain existing files when downgrading and use a compatible reader or rebuild from the intended source set.
 
@@ -174,7 +176,7 @@ largefile-mcp cli enclosing tests/test_data/typescript/vscode-extension.ts --lin
 
 The result includes `scope`, `validation`, `content_hash` (raw byte SHA-256), `encoding`, `encoding_warning`, `file_size` in bytes, `total_lines`, `max_length` and `threshold` in characters, `has_long_lines`, `long_lines`, `search_hints`, `symbols` and `changed_symbols` (including anonymous containers). A binary sample has `scope=sample`, a `binary_hint`, and null hash, encoding warning and line counts.
 
-`outline_status=ok` identifies recognized syntax or Markdown headings. `unsupported_language` and `parse_failed` include a `fallback` reason such as `unsupported_language`, `disabled`, `syntax_error`, `size_limit` or `symbol_limit` when text fallback was used. Fallback rows have kind `text`, no names, and only cover the reported `fallback_line_limit`. Imports, anonymous and synthetic containers also lack lookup names. Prototypes retain their own kind and name and are excluded from enclosure. Syntactic declaration names and literal text matches are source facts. Neither establishes resolved references.
+`outline_status=ok` identifies recognized syntax or Markdown headings. `unsupported_language` and `parse_failed` include a `fallback` reason such as `unsupported_language`, `disabled`, `syntax_error`, `size_limit` or `symbol_limit` when text fallback was used. Fallback rows have kind `text`, no names, and only cover the reported `fallback_line_limit`. Imports, anonymous and synthetic containers also lack lookup names. Prototypes retain their own kind and name and are excluded from enclosure. A C or C++ declaration such as `int first(void), (*callback)(void), second(void);` yields `first` and `second` in source order with the same declaration span. The function pointer variable is excluded. Syntactic declaration names and literal text matches are source facts. Neither establishes resolved references.
 
 `enclosing` accepts a positive `--line N`, `--depth N` (default 1, enclosing parent depth) and `--context-lines N` (default 40 for fallback). It returns the same fields as `read`, with command `enclosing`. In the TypeScript fixture above, line 52 selects `function wrap()` at span `[45,56]`; depth 2 selects span `[39,60]`. Line 58 also selects `[39,60]`. A context window has `mode=context_window` and a fallback reason. `read --mode semantic` retains its independent 21-line fallback.
 
@@ -222,14 +224,14 @@ response_version=1 command=search delivery="complete" files_searched=1 report={"
 ### Search coverage and delivery
 
 - `scope=complete` establishes `total_matches` for the selected tree. `scope=incomplete` and `scope=suffix` report only `observed_matches`; they cannot establish a whole-query total. A resumed count covers only the suffix, so do not add it to earlier counts. `files_searched` includes only fully verified files.
-- The `report` object contains visit, exclusion, link, skip, absent, denied, binary and overlap counts, plus `first_excluded`, `first_link`, `first_binary` and the first `issue` as `[reason, path]` when applicable. The `unchecked` field records the first unchecked directory entry for list or find. A non-UTF-8 path is reported as an issue; machine paths are never recovered from shortened display labels.
+- The `report` object contains visit, exclusion, link, skip, absent, denied, binary and overlap counts, plus `first_excluded`, `first_link`, `first_binary` and the first `issue` as `[reason, path]` when applicable. The `unchecked` field records the first unchecked directory entry for list or find. List, find and search skip entries with non-UTF-8 names, count them in `skipped` and report `["non_utf8_path", parent_directory]` if this is the first issue. Results for readable siblings remain available with `scope=incomplete`.
 - `shown` counts actual delivered rows. If `continuation` is present, repeat the same effective search arguments and output format with `--continuation TOKEN`, even if `delivery=complete`. The cursor may start at an unchecked file or the first omitted verified row. It checks the query and verified file identity where available, but other files can change between pages. Keep the tree stable or restart the search when you need complete current evidence. Restart without the token on a stale cursor. CLI read, search, MCP, JSON and text cursor domains are distinct.
 - `incomplete` describes an interrupted scan with `reason`, `unchecked_root`, `unchecked` (relative path when known), `retry`, `restart_line` and `checked_lines` (inclusive range or null). A regex line-limit interruption may have rows marked `provisional=true` for checked lines. Read from `omitted_line` if present, then inspect `restart_line` using `read` or literal search. A verified cursor on the same page may still recover earlier omitted rows.
 - Compact fallback returns a location when the first full snippet cannot fit. `snippets=omitted`, `follow_up=read` and `delivery=clipped` signal the missing text. Use a direct read at that location. Raise the byte budget when even one complete row cannot fit.
 
 ## Preview, edit and restore
 
-Save exact search and replacement pairs in a UTF-8 JSON file, for example `changes.json`:
+Save exact search and replacement pairs in a UTF-8 JSON file such as `changes.json`. The local `--changes` path accepts native filenames, including non-UTF-8 names on Unix.
 
 ```json
 [{"search":"old value","replace":"new value"}]
@@ -265,7 +267,9 @@ JSON commands write one compact UTF-8 object and a newline to stdout. A successf
 | --- | --- |
 | 0 | Delivered result, including explicit partial scope or delivery |
 | 1 | Failed operation, insufficient output budget or failed output stream |
-| 2 | Invalid command, operand or option |
+| 2 | Invalid command, operand syntax or option, or malformed change objects |
+
+Filesystem checks happen during execution. Passing a regular file to `list` or `find`, or failing to open or read `--changes`, returns 1 with a failure record when it fits. A stale continuation also returns 1. Invalid search expressions, empty or overlong `--include-pattern` globs (allowed length 1 to 8,192 characters) and invalid changes JSON return 2. A failed changes-file read or validation leaves the target and backup store untouched.
 
 Diagnostics go to stderr. Usage errors and responses that cannot fit mandatory fields or forward progress leave stdout empty.
 

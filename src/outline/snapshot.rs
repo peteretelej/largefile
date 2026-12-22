@@ -265,6 +265,11 @@ pub fn publish<E: From<String>>(
     let directory = dest
         .parent()
         .ok_or_else(|| "Choose a snapshot destination directory".to_owned())?;
+    match std::fs::symlink_metadata(dest) {
+        Ok(_) => return Err("Snapshot destination already exists".to_owned().into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Cannot inspect snapshot destination: {error}").into()),
+    }
     let mut output = NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
     let mut physical = Sha256::new();
     let header = Header {
@@ -299,6 +304,22 @@ pub fn publish<E: From<String>>(
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn publication_rechecks_destination_after_preparation() {
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("snapshot");
+        let manifest = Manifest {
+            revision: "pin".into(),
+            files: vec![],
+        };
+        let result = publish(temp.path(), manifest, &dest, &Config::from_env(), |_| {
+            std::fs::write(&dest, b"other publisher").unwrap();
+            Ok::<_, String>(vec![])
+        });
+        assert!(result.unwrap_err().contains("Cannot publish snapshot"));
+        assert_eq!(std::fs::read(dest).unwrap(), b"other publisher");
+    }
 
     #[test]
     fn well_formed_records_require_supported_policy_and_semantic_invariants() {
@@ -342,6 +363,7 @@ mod tests {
         header.policy.tree_sitter = true;
         for (format, extractor, timeout) in [
             (2, COMPATIBILITY, 1),
+            (FORMAT, "outline-1", 1),
             (FORMAT, "unsupported", 1),
             (FORMAT, COMPATIBILITY, 0),
         ] {

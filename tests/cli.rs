@@ -386,6 +386,8 @@ fn cli_mutation_rejects_bad_intent() {
             None,
         );
         assert_eq!(out.status.code(), Some(2), "{changes}");
+        assert!(out.stdout.is_empty());
+        assert!(!out.stderr.is_empty());
     }
     ws.write_text("changes.json", valid);
     let hash = sha256_hex(b"before");
@@ -1296,6 +1298,119 @@ fn cli_search_paging_and_provisional_evidence() {
     assert_eq!(compact["result"]["delivery"], "clipped");
     assert_eq!(compact["result"]["rows"][0]["column"], 602);
     assert!(compact["result"]["rows"][0].get("snippet").is_none());
+}
+
+#[test]
+fn cli_c_prototypes_in_one_declaration_are_live_and_saved() {
+    let ws = TestWorkspace::new();
+    ws.write_text(
+        "api.h",
+        "int first(void), (*callback)(void),\n    second(void), *third(void);\n",
+    );
+    write_manifest(&ws, &["api.h"]);
+    let overview = json(&invoke(&ws, &["cli", "overview", "api.h"], None), 0);
+    let rows = overview["result"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let receipt = json(&invoke(&ws, &index_args("saved"), None), 0);
+    let id = receipt["result"]["snapshot_id"].as_str().unwrap();
+    for (row, name) in rows.iter().zip(["first", "second", "third"]) {
+        assert_eq!(row["name"], name);
+        let live = lookup_args(&["--name", name]);
+        let saved = [
+            "cli",
+            "lookup",
+            "--file",
+            "saved",
+            "--expect-id",
+            id,
+            "--name",
+            name,
+        ];
+        for args in [live.as_slice(), saved.as_slice()] {
+            let page = json(&invoke(&ws, args, None), 0);
+            let result = &page["result"];
+            assert_eq!(result["snapshot_id"], id);
+            assert_eq!(result["total_matches"], 1);
+            let found = &result["rows"][0];
+            assert_eq!(found["name"], name);
+            assert_eq!(found["kind"], "prototype");
+            assert_eq!(found["first"], 1);
+            assert_eq!(found["last"], 2);
+        }
+    }
+}
+
+#[test]
+fn cli_overview_clips_before_overlapping_computed_names() {
+    let ws = TestWorkspace::new();
+    let source = format!(
+        "function small() {{}}\nconst obj = {}'{}'{};",
+        "{[".repeat(128),
+        "x".repeat(1024 * 1024),
+        "]() {}}".repeat(128)
+    );
+    ws.write_text("nested.js", &source);
+    for text in [false, true] {
+        let mut args = vec!["cli", "overview", "nested.js"];
+        if text {
+            args.push("--text");
+        }
+        let output = invoke(&ws, &args, Some(1600));
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.len() <= 1600);
+        let token = if text {
+            let text = std::str::from_utf8(&output.stdout).unwrap();
+            let mut lines = text.lines();
+            let header = lines.next().unwrap();
+            assert!(
+                header
+                    .split_whitespace()
+                    .any(|field| field == "symbols=129")
+            );
+            assert!(header.contains("delivery=\"clipped\""));
+            assert!(lines.next().unwrap().contains("\"name\":\"small\""));
+            assert!(lines.next().is_none());
+            let value = header
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix("continuation="))
+                .unwrap();
+            serde_json::from_str::<String>(value).unwrap()
+        } else {
+            let page = json(&output, 0);
+            let result = &page["result"];
+            assert_eq!(result["symbols"], 129);
+            assert_eq!(result["shown"], 1);
+            assert_eq!(result["delivery"], "clipped");
+            assert_eq!(result["rows"][0]["name"], "small");
+            result["continuation"].as_str().unwrap().to_owned()
+        };
+        args.extend(["--continuation", &token]);
+        assert_budget_failure(&invoke(&ws, &args, Some(1600)));
+    }
+}
+
+#[test]
+fn cli_index_rejects_occupied_destination_before_opening_root() {
+    let ws = TestWorkspace::new();
+    write_manifest(&ws, &["api.h"]);
+    let dest = ws.write_text("occupied", "keep");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("missing", ws.path("dangling")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file("missing", ws.path("dangling")).unwrap();
+    for path in ["occupied", "dangling"] {
+        let mut args = index_args(path);
+        args[3] = "absent-root";
+        let failure = json(&invoke(&ws, &args, None), 1);
+        assert!(
+            failure["failure"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("destination already exists")
+        );
+    }
+    assert_eq!(std::fs::read(dest).unwrap(), b"keep");
+    assert!(ws.path("dangling").is_symlink());
 }
 
 #[test]
@@ -2683,4 +2798,139 @@ fn lookup_live_denied_member() {
     let data = json(&output, 0);
     assert_eq!(data["result"]["omission_counts"]["denied"], 1);
     assert_eq!(data["result"]["rows"][0]["path"], "ok.rs");
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn cli_discovery_keeps_siblings_of_unreadable_non_utf8_entries() {
+    use std::{
+        fs,
+        os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    };
+    let ws = TestWorkspace::new();
+    ws.write_text("tree/ok.txt", "hit");
+    ws.write_text(OsStr::from_bytes(b"tree/limited/\xff"), "hit");
+    let dir = ws.path("tree/limited");
+    let original = fs::metadata(&dir).unwrap().permissions();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o400)).unwrap();
+    let outputs = [
+        &["cli", "list", "tree"][..],
+        &["cli", "find", "tree", "--pattern", "*"],
+        &["cli", "search", "tree", "--literal", "hit"],
+    ]
+    .map(|args| {
+        let mut args = args.to_vec();
+        args.extend(["--respect-gitignore", "false"]);
+        invoke(&ws, &args, None)
+    });
+    fs::set_permissions(&dir, original).unwrap();
+    for output in outputs {
+        let response = json(&output, 0);
+        let result = &response["result"];
+        assert_eq!(result["scope"], "incomplete");
+        assert_eq!(result["report"]["skipped"], 1);
+        assert_eq!(
+            result["report"]["issue"],
+            serde_json::json!(["non_utf8_path", dir])
+        );
+        assert!(result["rows"].as_array().unwrap().iter().any(|row| {
+            std::path::Path::new(row["path"].as_str().unwrap()).ends_with("ok.txt")
+        }));
+    }
+}
+
+#[test]
+fn cli_search_rejects_invalid_expression_and_include_pattern() {
+    let ws = TestWorkspace::new();
+    let long = "a".repeat(8193);
+    for (options, reason) in [
+        (&["--regex", "("][..], "expression"),
+        (
+            &["--literal", "x", "--include-pattern", ""],
+            "filename glob",
+        ),
+        (
+            &["--literal", "x", "--include-pattern", long.as_str()],
+            "filename glob",
+        ),
+    ] {
+        let mut args = vec!["cli", "search", "."];
+        args.extend_from_slice(options);
+        let out = invoke(&ws, &args, None);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(reason));
+    }
+}
+
+#[test]
+fn cli_edit_distinguishes_changes_file_access_from_invalid_contents() {
+    let ws = TestWorkspace::new();
+    let target = ws.write_text("data.txt", "before");
+    let hash = sha256_hex(b"before");
+    let args = [
+        "cli",
+        "edit",
+        "data.txt",
+        "--changes",
+        "changes.json",
+        "--apply",
+        "--expected-hash",
+        &hash,
+    ];
+    let failed = json(&invoke(&ws, &args, None), 1);
+    assert_eq!(failed["command"], "edit");
+    assert_eq!(failed["failure"]["scope"], "incomplete");
+    assert!(
+        failed["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Cannot read changes file")
+    );
+    ws.write_text("changes.json", r#"[{"search":"before"}]"#);
+    let invalid = invoke(&ws, &args, None);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+    assert!(!invalid.stderr.is_empty());
+    assert_eq!(std::fs::read(&target).unwrap(), b"before");
+    assert!(!ws.backups().exists());
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn cli_edit_reads_utf8_changes_from_native_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let ws = TestWorkspace::new();
+    let target = ws.write_text("data.txt", "before");
+    let changes = OsStr::from_bytes(b"changes-\xff.json");
+    ws.write_text(changes, r#"[{"search":"before","replace":"after"}]"#);
+    let mut args = ["cli", "edit", "data.txt", "--changes"]
+        .map(OsStr::new)
+        .to_vec();
+    args.push(changes);
+    let result = json(&invoke_native(&ws, &args, None), 0);
+    assert_eq!(result["result"]["preview"], true);
+    assert_eq!(result["result"]["proposed_hash"], sha256_hex(b"after"));
+    assert_eq!(std::fs::read(&target).unwrap(), b"before");
+    assert!(!ws.backups().exists());
+}
+
+#[test]
+fn cli_discovery_rejects_file_as_directory_at_runtime() {
+    let ws = TestWorkspace::new();
+    ws.write_text("data.txt", "text");
+    for args in [
+        &["cli", "list", "data.txt"][..],
+        &["cli", "find", "data.txt", "--pattern", "*"],
+    ] {
+        let response = json(&invoke(&ws, args, None), 1);
+        assert_eq!(response["command"], args[1]);
+        assert_eq!(response["failure"]["scope"], "incomplete");
+        assert!(
+            response["failure"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("directory")
+        );
+    }
 }

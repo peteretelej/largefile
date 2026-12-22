@@ -65,10 +65,7 @@ pub fn outline(
         let node = cursor.node();
         let parent = ancestors.last().and_then(|&(_, index)| index);
         let mut enclosing = parent;
-        if node.is_named()
-            && let Some((kind, label, name)) =
-                definition(node, ancestors.last().map(|&(n, _)| n), &source, ext)
-        {
+        let mut emit = |(kind, label, name): Definition<'_>| {
             if items.len() == super::MAX_SYMBOLS {
                 return Err("symbol_limit");
             }
@@ -86,6 +83,21 @@ pub fn outline(
                 name: name.map(|name| Name::source(&source, name)),
                 parent,
             });
+            Ok(())
+        };
+        if node.kind() == "declaration" {
+            for part in node.children_by_field_name("declarator", &mut node.walk()) {
+                work.check()?;
+                if let Some(name) = declarator(part, node.kind())
+                    && let Some(text) = source.get(name.byte_range())
+                {
+                    emit(named("prototype", "", text, "()"))?;
+                }
+            }
+        } else if node.is_named()
+            && let Some(item) = definition(node, ancestors.last().map(|&(n, _)| n), &source, ext)
+        {
+            emit(item)?;
         }
         if cursor.goto_first_child() {
             ancestors.push((node, enclosing));
@@ -100,10 +112,9 @@ pub fn outline(
     }
 }
 
-fn declarator(mut node: Node<'_>) -> Option<Node<'_>> {
-    let typedef = node.kind() == "type_definition";
-    let prototype = node.kind() == "declaration";
-    node = node.child_by_field_name("declarator")?;
+fn declarator<'a>(mut node: Node<'a>, owner: &str) -> Option<Node<'a>> {
+    let typedef = owner == "type_definition";
+    let prototype = owner == "declaration";
     let mut function = false;
     loop {
         match node.kind() {
@@ -169,6 +180,8 @@ fn definition<'a, 'text>(
         })
     };
     let kind = node.kind();
+    let declarator_name =
+        || declarator(node.child_by_field_name("declarator")?, kind).and_then(name);
     let definition = match kind {
         "function_definition" if ext == "py" => named("function", "def ", title()?, "()"),
         "function_definition" if ext == "php" => named("function", "function ", title()?, "()"),
@@ -178,12 +191,11 @@ fn definition<'a, 'text>(
             field().or_else(|| child(&["word"]).and_then(name))?,
             "()",
         ),
-        "function_definition" => match declarator(node).and_then(name) {
+        "function_definition" => match declarator_name() {
             Some(name) => named("function", "", name, "()"),
             None => ("anonymous", "()".into(), None),
         },
-        "declaration" => named("prototype", "", name(declarator(node)?)?, "()"),
-        "type_definition" => prefixed_label("typedef", declarator(node).and_then(name)),
+        "type_definition" => prefixed_label("typedef", declarator_name()),
         "function_declaration" => {
             let keyword = match ext {
                 "go" => "func",

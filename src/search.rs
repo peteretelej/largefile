@@ -604,23 +604,41 @@ impl Matcher<'_> {
     }
 }
 
+pub enum SearchError {
+    InvalidQuery(String),
+    Operation(String),
+}
+
 pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
+    run_checked(q, work, config).map_err(|error| match error {
+        SearchError::InvalidQuery(reason) | SearchError::Operation(reason) => reason,
+    })
+}
+
+pub fn run_checked(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, SearchError> {
+    use SearchError::{InvalidQuery, Operation};
     let work = &work.with_timing(q.mode == Mode::Regex);
     if q.paths.is_empty() || q.pattern.is_empty() || q.pattern.chars().count() > 8192 {
-        return Err("Supply nonempty paths and a pattern of 1 to 8192 characters".into());
+        return Err(InvalidQuery(
+            "Supply nonempty paths and a pattern of 1 to 8192 characters".into(),
+        ));
     }
     for path in &q.paths {
-        walk::validate(path)?;
+        walk::validate(path).map_err(InvalidQuery)?;
     }
     if q.count_only && q.locations_only {
-        return Err("Choose either count_only or locations_only".into());
+        return Err(InvalidQuery(
+            "Choose either count_only or locations_only".into(),
+        ));
     }
     if q.max_results.is_some_and(|n| !(1..=500).contains(&n))
         || q.context_lines.is_some_and(|n| n > 50)
     {
-        return Err("Use 1 to 500 results and 0 to 50 context lines".into());
+        return Err(InvalidQuery(
+            "Use 1 to 500 results and 0 to 50 context lines".into(),
+        ));
     }
-    let include = walk::glob(q.include_pattern.as_deref().unwrap_or("*"))?;
+    let include = walk::glob(q.include_pattern.as_deref().unwrap_or("*")).map_err(InvalidQuery)?;
     let walk = Walk {
         config,
         work,
@@ -629,10 +647,15 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
         traversal: walk::Traversal::Search(&include),
         max_depth: usize::MAX,
     };
-    let mut resume = q.continuation.as_deref().map(Cursor::parse).transpose()?;
+    let mut resume = q
+        .continuation
+        .as_deref()
+        .map(Cursor::parse)
+        .transpose()
+        .map_err(|reason| Operation(reason.into()))?;
     let binding = Sha256::new().chain_update(work.cursor_domain).chain_update(
         serde_json::to_vec(&(&q, walk.respect_gitignore, &config.ignored_dirs))
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| Operation(e.to_string()))?,
     );
     if work.check().is_err() {
         return Ok(Page {
@@ -656,7 +679,7 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
                     .size_limit(512 * 1024)
                     .dfa_size_limit(1024 * 1024)
                     .build()
-                    .map_err(|e| format!("Invalid or unsupported expression. {e}"))?,
+                    .map_err(|e| InvalidQuery(format!("Invalid or unsupported expression. {e}")))?,
             )
         }
     };
@@ -807,7 +830,7 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
         });
         if let Err(e) = result {
             if work.check().is_ok() || e == STALE {
-                return Err(e);
+                return Err(Operation(e));
             }
             page.stop = Some(format!(
                 "reason=timeout unchecked_root={root} retry=narrow_paths_or_raise_timeout"
@@ -826,7 +849,7 @@ pub fn run(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, String> {
         }
     }
     if resume.is_some() && page.stop.is_none() {
-        return Err(STALE.into());
+        return Err(Operation(STALE.into()));
     }
     let complete = page.stop.is_none() && !report.incomplete();
     let scope = if !complete {

@@ -224,10 +224,10 @@ fn dispatch(
             };
             let page = search::run(query, work, config)
                 .map_err(|e| ErrorData::invalid_params(e, None))?;
-            budget.rows(page.len(), |n| page.render(n, false))
+            budget.rows(page.len(), page.first_provisional(), |n| page.render(n, false))
                 .or_else(|e| {
                     if page.len() > 0 {
-                        budget.rows(1, |n| page.render(n, true))
+                        budget.rows(1, None, |n| page.render(n, true))
                     } else {
                         Err(e)
                     }
@@ -241,7 +241,7 @@ fn dispatch(
             };
             let page = walk::discover(query, work, config)
                 .map_err(|e| ErrorData::invalid_params(e, None))?;
-            budget.rows(page.rows.len(), |n| page.render(n))
+            budget.rows(page.rows.len(), None, |n| page.render(n))
         }
         "search_directory" => budget.text(
             true,
