@@ -1764,6 +1764,40 @@ fn ambiguous_windows_path_is_usage_error() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_snapshot_paths_reject_device_namespace_and_allow_verbatim_paths() {
+    let ws = TestWorkspace::new();
+    ws.write_text("a.rs", "fn example() {}");
+    write_manifest(&ws, &["a.rs"]);
+    let device_root = format!(r"\\.\{}", ws.root().display());
+    let device_dest = format!(r"{device_root}\snapshot");
+    let mut bad_root = index_args("snapshot");
+    bad_root[3] = &device_root;
+    for args in [
+        bad_root.as_slice(),
+        &index_args(&device_dest),
+        &["cli", "info", "--file", &device_dest],
+        &["cli", "lookup", "--file", &device_dest, "--name", "example"],
+    ] {
+        let output = invoke(&ws, args, None);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("drive or UNC share"));
+        assert!(!ws.path("snapshot").try_exists().unwrap());
+    }
+
+    let root = ws.root().canonicalize().unwrap();
+    let dest = root.join("snapshot");
+    let dest = dest.to_str().unwrap();
+    let mut args = index_args(dest);
+    args[3] = root.to_str().unwrap();
+    let receipt = json(&invoke(&ws, &args, None), 0);
+    assert_eq!(receipt["result"]["parsed"], 1);
+    let info = json(&invoke(&ws, &["cli", "info", "--file", dest], None), 0);
+    assert_eq!(info["result"], receipt["result"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn unrepresentable_path_is_usage_error() {
@@ -2785,7 +2819,7 @@ fn lookup_live_denied_member() {
     let permissions = {
         use std::os::unix::fs::PermissionsExt;
         let original = fs::metadata(&path).unwrap().permissions();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::File::open(&path).is_ok() {
             fs::set_permissions(&path, original).unwrap();
             return;

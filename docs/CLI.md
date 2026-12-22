@@ -122,7 +122,7 @@ largefile-mcp cli read src/main.rs --mode semantic --pattern 'fn main'
 largefile-mcp cli read application.log --mode tail --limit 50 --fast --text
 ```
 
-`PATH` can be absolute or relative to the invocation directory. Quote paths with spaces in your shell. Place options before `--` and the operand after it if the path starts with a dash. Literal tildes have no special meaning to the CLI. Windows paths must be fully qualified or ordinary relative paths.
+`PATH` can be absolute or relative to the invocation directory. Quote paths with spaces in your shell. Place options before `--` and the operand after it if the path starts with a dash. Literal tildes have no special meaning to the CLI.
 
 | Option | Effect |
 | --- | --- |
@@ -268,6 +268,8 @@ JSON commands write one compact UTF-8 object and a newline to stdout. A successf
 | 0 | Delivered result, including explicit partial scope or delivery |
 | 1 | Failed operation, insufficient output budget or failed output stream |
 | 2 | Invalid command, operand syntax or option, or malformed change objects |
+
+On Windows, all filesystem arguments, including `--root`, `--manifest`, `--out` and `--file`, accept ordinary relative paths and fully qualified drive or UNC paths, including their verbatim forms (`\\?\C:\…` and `\\?\UNC\server\share\…`). Device paths (`\\.\…`) and other unsupported namespaces are usage errors (exit 2) before any file operation.
 
 Filesystem checks happen during execution. Passing a regular file to `list` or `find`, or failing to open or read `--changes`, returns 1 with a failure record when it fits. A stale continuation also returns 1. Invalid search expressions, empty or overlong `--include-pattern` globs (allowed length 1 to 8,192 characters) and invalid changes JSON return 2. A failed changes-file read or validation leaves the target and backup store untouched.
 

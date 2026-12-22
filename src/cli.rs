@@ -193,13 +193,15 @@ fn native_cli_path(raw: OsString) -> Result<PathBuf, String> {
     {
         return Err("Use a relative or fully qualified absolute path".into());
     }
-    Ok(if path.is_absolute() {
+    let path = if path.is_absolute() {
         path
     } else {
         std::env::current_dir()
             .map_err(|e| format!("Cannot resolve invocation directory: {e}"))?
             .join(path)
-    })
+    };
+    walk::validate(&path)?;
+    Ok(path)
 }
 
 fn cli_path(raw: OsString) -> Result<String, String> {
@@ -1710,6 +1712,14 @@ pub fn run(args: Vec<OsString>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn native_cli_path_preserves_unc_paths() {
+        for path in [r"\\host\share\file", r"\\?\UNC\host\share\file"] {
+            assert_eq!(native_cli_path(path.into()).unwrap(), Path::new(path));
+        }
+    }
 
     #[test]
     fn committed_error_receipts_reserve_recovery_evidence() {
