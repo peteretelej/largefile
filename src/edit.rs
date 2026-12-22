@@ -33,7 +33,7 @@ use windows::single_link;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Change {
+pub struct Change {
     search: String,
     replace: String,
 }
@@ -41,18 +41,18 @@ struct Change {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
-    absolute_file_path: PathBuf,
-    changes: Vec<Change>,
+    pub absolute_file_path: PathBuf,
+    pub changes: Vec<Change>,
     #[serde(default)]
-    preview: bool,
-    expected_hash: Option<String>,
+    pub preview: bool,
+    pub expected_hash: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Revert {
-    absolute_file_path: PathBuf,
-    backup_id: Option<String>,
+    pub absolute_file_path: PathBuf,
+    pub backup_id: Option<String>,
 }
 
 pub enum Query {
@@ -117,6 +117,15 @@ pub enum Committed {
     RetentionIncomplete,
 }
 
+fn require_hash(expected: &str, actual: &str) -> Result<(), String> {
+    if expected != actual {
+        return Err(format!(
+            "Stale expected_hash. Read again. content_hash={actual}"
+        ));
+    }
+    Ok(())
+}
+
 pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, String> {
     work.check()?;
     let path = file::absolute(match &query {
@@ -179,11 +188,8 @@ pub fn prepare(query: Query, config: &Config, work: &Work<'_>) -> Result<Plan, S
     let (before, bytes, diff) = match query {
         Query::Edit(e) => {
             let result = text::apply(&mut source, e.changes, work)?;
-            if e.expected_hash.is_some_and(|hash| hash != result.0) {
-                return Err(format!(
-                    "Stale expected_hash. Read again. content_hash={}",
-                    result.0
-                ));
+            if let Some(hash) = e.expected_hash {
+                require_hash(&hash, &result.0)?;
             }
             result
         }
@@ -285,6 +291,10 @@ fn verify_path(path: &Path, original: &File) -> Result<(), String> {
 }
 
 impl Plan {
+    pub fn require_hash(&self, expected: &str) -> Result<(), String> {
+        require_hash(expected, &self.before)
+    }
+
     fn verify(&mut self, work: &Work<'_>) -> Result<(), String> {
         if self.source.fingerprint(work, 0, self.source.end)?.hash != self.before {
             return Err(CHANGED.into());

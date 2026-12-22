@@ -30,6 +30,8 @@ A verified search cursor binds the query and position to file identity and bytes
 
 [`edit.rs`](../src/edit.rs) serializes edits and restores within one server. The edit engine buffers decoded text and replacement bytes in memory. It checks every match against the original, validates optional hash preconditions and rejects ambiguous conversions. A preview stops before commit.
 
+The CLI requires explicit apply intent and the expected raw hash for edits and restores, plus an exact backup ID for restore. Edit defaults to preview. Restore checks the expected hash against the prepared current bytes, independently of the chosen backup bytes. Each adapter reserves its own encoded success and committed-error receipts before calling the shared commit operation. A subsequent independent source recheck is still required before replacement.
+
 For a write the server reserves room for the outcome and undo ID, saves the original bytes, checks the target again and replaces it using a same-directory temporary file. A direct edit through a symlink targets the resolved file. External writers and other server processes can race the final replacement. The filesystem and operating system determine durability. An interrupted response cannot establish that a write failed.
 
 Native backup names combine the canonical target path digest, a timestamp and the saved byte digest. Legacy backup lookup also recognizes the earlier path-based namespace and decimal timestamp IDs. Restoring reads the selected backup before retention can remove it and saves the displaced version for undo. A successful replacement can still have a sync or cleanup error. Check the actual hash before retrying.

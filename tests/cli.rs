@@ -129,7 +129,9 @@ fn discovery_help_and_usage() {
             "find",
             "search",
             "overview",
-            "enclosing"
+            "enclosing",
+            "edit",
+            "revert"
         ]
         .map(Value::from)
     );
@@ -170,8 +172,330 @@ fn discovery_help_and_usage() {
         out.status.success()
             && String::from_utf8(out.stdout)
                 .unwrap()
-                .contains("commands=info,read,list,find,search,overview,enclosing")
+                .contains("commands=info,read,list,find,search,overview,enclosing,edit,revert")
     );
+}
+
+#[test]
+fn cli_guarded_edit_and_restore() {
+    let ws = TestWorkspace::new();
+    let original = b"before\r\nsecond\r\n";
+    let proposed = b"after\r\nsecond\r\n";
+    let target = ws.write_bytes("data.txt", original);
+    ws.write_text("changes.json", r#"[{"search":"before","replace":"after"}]"#);
+    let before = sha256_hex(original);
+    let after = sha256_hex(proposed);
+    let preview_args = ["cli", "edit", "data.txt", "--changes", "changes.json"];
+    let preview = json(&invoke(&ws, &preview_args, None), 0);
+    assert_eq!(preview["result"]["committed"], false);
+    assert_eq!(preview["result"]["content_hash"], before);
+    assert_eq!(preview["result"]["proposed_hash"], after);
+    let read = json(&invoke(&ws, &["cli", "read", "data.txt"], None), 0);
+    assert_eq!(read["result"]["content_hash"], before);
+    assert!(
+        preview["result"]["diff"]
+            .as_str()
+            .unwrap()
+            .contains("after")
+    );
+    let mut edit_args = preview_args.to_vec();
+    edit_args.extend(["--expected-hash", &before]);
+    let guarded_preview = json(&invoke(&ws, &edit_args, None), 0);
+    assert_eq!(guarded_preview["result"]["committed"], false);
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+    assert!(!ws.backups().exists());
+    edit_args.push("--apply");
+
+    std::fs::write(&target, b"before\r\neditor\r\n").unwrap();
+    let stale = json(&invoke(&ws, &edit_args, None), 1);
+    assert!(
+        stale["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Stale expected_hash")
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"before\r\neditor\r\n");
+    assert!(!ws.backups().exists());
+    std::fs::write(&target, original).unwrap();
+
+    let refused = invoke(&ws, &edit_args, Some(250));
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+    assert!(!ws.backups().exists());
+
+    let edited = json(&invoke(&ws, &edit_args, None), 0);
+    assert_eq!(edited["result"]["committed"], true);
+    assert_eq!(edited["result"]["content_hash"], after);
+    let backup_id = edited["result"]["backup_id"].as_str().unwrap();
+    assert!(backup_id.starts_with("lf2.") && backup_id.ends_with(&before));
+    assert_eq!(
+        std::fs::read(ws.backups().join(backup_id)).unwrap(),
+        original
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), proposed);
+    let restore_args = [
+        "cli",
+        "revert",
+        "data.txt",
+        "--backup-id",
+        backup_id,
+        "--apply",
+        "--expected-hash",
+        &after,
+    ];
+    std::fs::write(&target, b"editor saved\r\n").unwrap();
+    let stale = json(&invoke(&ws, &restore_args, None), 1);
+    assert!(
+        stale["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Stale expected_hash")
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"editor saved\r\n");
+    assert_eq!(ws.backups().read_dir().unwrap().count(), 1);
+    std::fs::write(&target, proposed).unwrap();
+
+    // Only the success receipt fits this budget.
+    let mut success_receipt = edited.clone();
+    success_receipt["command"] = "revert".into();
+    success_receipt["result"]["diff"] = "".into();
+    let success_budget = serde_json::to_vec(&success_receipt).unwrap().len() + 1;
+    let refused = invoke(&ws, &restore_args, Some(success_budget));
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(std::fs::read(&target).unwrap(), proposed);
+    assert_eq!(ws.backups().read_dir().unwrap().count(), 1);
+
+    let restored = json(&invoke(&ws, &restore_args, None), 0);
+    assert_eq!(restored["result"]["committed"], true);
+    assert_eq!(restored["result"]["content_hash"], before);
+    let undo = restored["result"]["backup_id"].as_str().unwrap();
+    assert!(undo.ends_with(&after));
+    assert_eq!(std::fs::read(ws.backups().join(undo)).unwrap(), proposed);
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+}
+
+#[test]
+fn cli_mutation_rejects_bad_intent() {
+    let ws = TestWorkspace::new();
+    let target = ws.write_text("data.txt", "before");
+    let valid = r#"[{"search":"before","replace":"after"}]"#;
+    for changes in [
+        "null",
+        "[]",
+        "[1]",
+        "[{}]",
+        "[[\"before\",\"after\"]]",
+        r#"[{"search":"before","replace":false}]"#,
+        r#"[{"search":"before","replace":"after","extra":1}]"#,
+        r#"[{"search":"before","search":"other","replace":"after"}]"#,
+    ] {
+        ws.write_text("changes.json", changes);
+        let out = invoke(
+            &ws,
+            &["cli", "edit", "data.txt", "--changes", "changes.json"],
+            None,
+        );
+        assert_eq!(out.status.code(), Some(2), "{changes}");
+    }
+    ws.write_text("changes.json", valid);
+    let hash = sha256_hex(b"before");
+    let uppercase = hash.to_uppercase();
+    for args in [
+        &["cli", "edit", "data.txt"][..],
+        &[
+            "cli",
+            "edit",
+            "data.txt",
+            "--changes",
+            "changes.json",
+            "--apply",
+        ],
+        &[
+            "cli",
+            "edit",
+            "data.txt",
+            "--changes",
+            "changes.json",
+            "--expected-hash",
+            "bad",
+        ],
+        &[
+            "cli",
+            "edit",
+            "data.txt",
+            "--changes",
+            "changes.json",
+            "--expected-hash",
+            &uppercase,
+        ],
+        &[
+            "cli",
+            "revert",
+            "data.txt",
+            "--backup-id",
+            "123",
+            "--expected-hash",
+            &hash,
+        ],
+        &["cli", "revert", "data.txt", "--backup-id", "123", "--apply"],
+        &[
+            "cli",
+            "revert",
+            "data.txt",
+            "--apply",
+            "--expected-hash",
+            &hash,
+        ],
+        &[
+            "cli",
+            "revert",
+            "data.txt",
+            "--backup-id",
+            "",
+            "--apply",
+            "--expected-hash",
+            &hash,
+        ],
+    ] {
+        let out = invoke(&ws, args, None);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty());
+    }
+    assert_eq!(std::fs::read(&target).unwrap(), b"before");
+    assert!(!ws.backups().exists());
+    ws.write_text(
+        "changes.json",
+        r#"[{"search":"before","replace":"after"},{"search":"other","replace":"done"}]"#,
+    );
+    let args = ["cli", "edit", "data.txt", "--changes", "changes.json"].map(OsStr::new);
+    assert_eq!(
+        invoke_with_env(&ws, &args, None, &[("LARGEFILE_MAX_BATCH_CHANGES", "1")])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn cli_restores_explicit_legacy_id_and_retains_displaced_bytes() {
+    let ws = TestWorkspace::new();
+    let path = ws.write_text("data.txt", "current");
+    let hash = sha256_hex(b"current");
+    let (id, previous) = common::write_legacy_1_1_backup(
+        ws.backups(),
+        path.to_str().unwrap(),
+        b"original",
+        "1234567890",
+    );
+    let args = [
+        "cli",
+        "revert",
+        "data.txt",
+        "--backup-id",
+        &id,
+        "--apply",
+        "--expected-hash",
+        &hash,
+    ]
+    .map(OsStr::new);
+    let restored = json(
+        &invoke_with_env(&ws, &args, None, &[("LARGEFILE_MAX_BACKUPS", "1")]),
+        0,
+    );
+    assert_eq!(restored["result"]["content_hash"], sha256_hex(b"original"));
+    assert_eq!(restored["result"]["retention"], "complete");
+    let undo = restored["result"]["backup_id"].as_str().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"original");
+    assert_eq!(std::fs::read(ws.backups().join(undo)).unwrap(), b"current");
+    assert!(!previous.exists());
+    assert_eq!(ws.backups().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn cli_mutation_clipped_diff_still_reports_commit() {
+    let ws = TestWorkspace::new();
+    let target = ws.write_text("data.txt", "before");
+    let proposed = "é".repeat(1000);
+    let changes = serde_json::json!([{"search":"before","replace":proposed}]);
+    ws.write_text("changes.json", &changes.to_string());
+    let before = sha256_hex(b"before");
+    let args = [
+        "cli",
+        "edit",
+        "data.txt",
+        "--changes",
+        "changes.json",
+        "--apply",
+        "--expected-hash",
+        &before,
+    ];
+    let output = invoke(&ws, &args, Some(650));
+    assert!(output.stdout.len() <= 650);
+    let result = json(&output, 0);
+    assert_eq!(result["result"]["delivery"], "clipped");
+    assert_eq!(result["result"]["committed"], true);
+    assert_eq!(
+        result["result"]["content_hash"],
+        sha256_hex(proposed.as_bytes())
+    );
+    assert_eq!(std::fs::read(target).unwrap(), proposed.as_bytes());
+}
+
+#[cfg(windows)]
+#[test]
+fn cli_retention_failure_preserves_committed_receipt() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let ws = TestWorkspace::new();
+    let target = ws.write_text("data.txt", "before");
+    ws.write_text("changes.json", r#"[{"search":"before","replace":"after"}]"#);
+    let before = sha256_hex(b"before");
+    let after = sha256_hex(b"after");
+    let value = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "edit",
+                "data.txt",
+                "--changes",
+                "changes.json",
+                "--apply",
+                "--expected-hash",
+                &before,
+            ],
+            None,
+        ),
+        0,
+    );
+    let id = value["result"]["backup_id"].as_str().unwrap();
+    let old = ws.backups().join(id);
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&old)
+        .unwrap();
+    let args = [
+        "cli",
+        "revert",
+        "data.txt",
+        "--backup-id",
+        id,
+        "--apply",
+        "--expected-hash",
+        &after,
+    ]
+    .map(OsStr::new);
+    let result = json(
+        &invoke_with_env(&ws, &args, None, &[("LARGEFILE_MAX_BACKUPS", "1")]),
+        1,
+    );
+    assert_eq!(result["result"]["committed"], true);
+    assert_eq!(result["result"]["retention"], "incomplete");
+    assert_eq!(result["result"]["content_hash"], before);
+    let undo = result["result"]["backup_id"].as_str().unwrap();
+    assert_eq!(std::fs::read(ws.backups().join(undo)).unwrap(), b"after");
+    assert_eq!(std::fs::read(&target).unwrap(), b"before");
+    assert_eq!(std::fs::read(&old).unwrap(), b"before");
 }
 
 #[test]

@@ -9,7 +9,7 @@ largefile-mcp cli info
 ```
 
 ```json
-{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search","overview","enclosing"],"readable_snapshot_formats":[],"writable_snapshot_formats":[],"extractor_compatibility":null}}
+{"response_version":1,"command":"info","result":{"package_version":"2.0.2","commands":["info","read","list","find","search","overview","enclosing","edit","revert"],"readable_snapshot_formats":[],"writable_snapshot_formats":[],"extractor_compatibility":null}}
 ```
 
 `response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. Snapshot format lists are empty and extractor compatibility is null in this implementation.
@@ -129,6 +129,36 @@ response_version=1 command=search delivery="complete" files_searched=1 report={"
 - `shown` counts actual delivered rows. If `continuation` is present, repeat the same effective search arguments and output format with `--continuation TOKEN`, even if `delivery=complete`. The cursor may start at an unchecked file or the first omitted verified row. It checks the query and verified file identity where available, but other files can change between pages. Keep the tree stable or restart the search when you need complete current evidence. Restart without the token on a stale cursor. CLI read, search, MCP, JSON and text cursor domains are distinct.
 - `incomplete` describes an interrupted scan with `reason`, `unchecked_root`, `unchecked` (relative path when known), `retry`, `restart_line` and `checked_lines` (inclusive range or null). A regex line-limit interruption may have rows marked `provisional=true` for checked lines. Read from `omitted_line` if present, then inspect `restart_line` using `read` or literal search. A verified cursor on the same page may still recover earlier omitted rows.
 - Compact fallback returns a location when the first full snippet cannot fit. `snippets=omitted`, `follow_up=read` and `delivery=clipped` signal the missing text. Use a direct read at that location. Raise the byte budget when even one complete row cannot fit.
+
+## Preview, edit and restore
+
+Save exact search and replacement pairs in a UTF-8 JSON file, for example `changes.json`:
+
+```json
+[{"search":"old value","replace":"new value"}]
+```
+
+```bash
+largefile-mcp cli edit notes.txt --changes changes.json
+largefile-mcp cli edit notes.txt --changes changes.json --apply --expected-hash "$before_hash"
+largefile-mcp cli revert notes.txt --backup-id "$backup_id" --apply --expected-hash "$after_hash"
+```
+
+Edit defaults to preview. The first command returns the original raw SHA-256 in `content_hash`, the prospective raw SHA-256 in `proposed_hash`, a diff and `committed=false`. It leaves the target and backup store untouched. The changes file must contain 1 to `LARGEFILE_MAX_BATCH_CHANGES` (default 50) objects, each with exactly two string fields `search` and `replace`. Matching and encoding safeguards are shared with [MCP edit](API.md#edit_content). A verified live `read` can also supply the original hash.
+
+For the second command, set `before_hash` to the verified original hash. Edit and revert both require explicit `--apply` and a 64-character lowercase hex `--expected-hash` for any write. An expected hash alone leaves edit in preview mode. If an editor saves different bytes after preview or read, the write fails. Read the target again and review the changes before trying again.
+
+After an edit, set `backup_id` to the returned full native backup ID and `after_hash` to the returned resulting hash. Revert also accepts an exact legacy decimal timestamp ID. It requires an explicit ID and validates the current target hash before restoring the selected backup's bytes. A restore saves the displaced bytes in another backup and returns its ID for undo. Retention applies per target after either write.
+
+For example, applying `before` to `after` can return this receipt (the backup ID depends on the target and time):
+
+```json
+{"response_version":1,"command":"edit","result":{"backup_id":"lf2.<path-digest>.<timestamp>.<before-hash>","committed":true,"content_hash":"<after-hash>","delivery":"complete","diff":"@@ line 1 @@\n-before\n+after\n","preview":false,"proposed_hash":null,"retention":"complete","sync":"complete"}}
+```
+
+`--text` emits the same metadata as JSON-valued status fields followed by the diff and a framing newline. `delivery=clipped` means some or all of the diff exceeded the output budget. A write is refused before replacement when any mandatory success or committed-error receipt cannot fit. If replacement occurred but syncing failed, the result has `committed=true`, `sync=failed` and `retention=skipped`. Incomplete backup retention has `committed=true`, `sync=complete` and `retention=incomplete`. Both exit with status 1 and carry the resulting raw hash and displaced-bytes backup ID. An operational failure before replacement instead has a `failure` record when the budget permits.
+
+Other processes can still race a write's final replacement. If the command is interrupted or output delivery fails, verify the actual raw hash and backups before retrying. Keep backup IDs and use the same path and private backup store for restoration.
 
 ## Responses and paging
 

@@ -1,6 +1,6 @@
 use std::{
     ffi::OsString,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::PathBuf,
 };
 
@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::{
     config::Config,
-    navigation,
+    edit, navigation,
     read::{self, Mode},
     search,
     server::Work,
@@ -41,6 +41,14 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "enclosing",
         "enclosing PATH --line N [--depth N] [--context-lines N] [--continuation TOKEN] [--text]",
+    ),
+    (
+        "edit",
+        "edit PATH --changes FILE [--expected-hash HASH] [--apply] [--text] (--apply requires --expected-hash)",
+    ),
+    (
+        "revert",
+        "revert PATH --backup-id ID --apply --expected-hash HASH [--text]",
     ),
 ];
 
@@ -99,6 +107,8 @@ enum Command {
     Find(walk::Find),
     Search(search::Query),
     Navigate(navigation::Query),
+    Edit(edit::Edit),
+    Revert(edit::Revert, String),
 }
 
 enum Invocation {
@@ -147,7 +157,7 @@ fn cli_path(raw: OsString) -> Result<String, String> {
         .map_err(|_| "Path cannot be represented in UTF-8".into())
 }
 
-fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
+fn parse(args: Vec<OsString>, config: &Config) -> Result<Invocation, String> {
     if args.len() == 1 && args[0] == "--help" {
         return Ok(Invocation::Help(help(None)));
     }
@@ -176,6 +186,9 @@ fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
     }
     if matches!(command, "overview" | "enclosing") {
         return parse_navigation(command, args);
+    }
+    if matches!(command, "edit" | "revert") {
+        return parse_mutation(command, args, config);
     }
     let mut format = Format::Json;
     let mut path = None;
@@ -236,6 +249,106 @@ fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
         query.absolute_file_path = cli_path(path.ok_or("Missing PATH")?)?;
         query.validate()?;
         Command::Read(query)
+    };
+    Ok(Invocation::Operation(operation, format))
+}
+
+fn parse_mutation(
+    command: &str,
+    mut args: std::vec::IntoIter<OsString>,
+    config: &Config,
+) -> Result<Invocation, String> {
+    let (mut path, mut changes, mut backup_id, mut expected_hash) = (None, None, None, None);
+    let mut apply = false;
+    let mut format = Format::Json;
+    let mut options = true;
+    let mut seen = std::collections::HashSet::new();
+    while let Some(arg) = args.next() {
+        if options && arg == "--" {
+            options = false;
+            continue;
+        }
+        if !options || !arg.as_encoded_bytes().starts_with(b"-") {
+            if path.is_some() {
+                return Err("Supply exactly one PATH".into());
+            }
+            path = Some(PathBuf::from(cli_path(arg)?));
+            continue;
+        }
+        let option = arg.into_string().map_err(|_| "Invalid option")?;
+        if !seen.insert(option.clone()) {
+            return Err(format!("Duplicate option {option}"));
+        }
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("Missing value for {option}"))
+        };
+        match option.as_str() {
+            "--text" => format = Format::Text,
+            "--apply" => apply = true,
+            "--changes" if command == "edit" => changes = Some(cli_path(value()?)?),
+            "--backup-id" if command == "revert" => {
+                backup_id = Some(value()?.into_string().map_err(|_| "Invalid backup ID")?);
+            }
+            "--expected-hash" => {
+                let hash = value()?
+                    .into_string()
+                    .map_err(|_| "Invalid expected hash")?;
+                if hash.len() != 64
+                    || !hash
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                {
+                    return Err("Use a 64-character lowercase hex --expected-hash".into());
+                }
+                expected_hash = Some(hash);
+            }
+            _ => return Err(format!("Unexpected option {option}")),
+        }
+    }
+    let absolute_file_path = path.ok_or("Missing PATH")?;
+    if apply && expected_hash.is_none() {
+        return Err("--apply requires --expected-hash".into());
+    }
+    let operation = if command == "edit" {
+        let path = PathBuf::from(changes.ok_or("Supply --changes FILE")?);
+        let mut input = Vec::new();
+        crate::file::regular(&path, true)
+            .and_then(|mut file| file.read_to_end(&mut input))
+            .map_err(|e| format!("Cannot read changes file: {e}"))?;
+        let pairs: Vec<serde_json::Value> =
+            serde_json::from_slice(&input).map_err(|e| format!("Invalid changes file: {e}"))?;
+        if pairs.is_empty()
+            || pairs.len() > config.max_batch_changes
+            || pairs.iter().any(|pair| !pair.is_object())
+        {
+            return Err(format!(
+                "Provide 1 to {} search and replace objects",
+                config.max_batch_changes
+            ));
+        }
+        let changes =
+            serde_json::from_slice(&input).map_err(|e| format!("Invalid changes file: {e}"))?;
+        Command::Edit(edit::Edit {
+            absolute_file_path,
+            changes,
+            preview: !apply,
+            expected_hash,
+        })
+    } else {
+        if !apply {
+            return Err("Revert requires --apply and --expected-hash".into());
+        }
+        let backup_id = backup_id
+            .filter(|id| !id.is_empty())
+            .ok_or("Revert requires --backup-id ID")?;
+        Command::Revert(
+            edit::Revert {
+                absolute_file_path,
+                backup_id: Some(backup_id),
+            },
+            expected_hash.ok_or("Revert requires --expected-hash")?,
+        )
     };
     Ok(Invocation::Operation(operation, format))
 }
@@ -768,15 +881,153 @@ fn run_discovery(
     walk_page(command, &page, format, config.output_bytes)
 }
 
+fn mutation_receipt(
+    command: &'static str,
+    plan: &edit::Plan,
+    outcome: Option<edit::Committed>,
+    format: Format,
+    budget: usize,
+) -> Result<Vec<u8>, String> {
+    let committed = outcome.is_some();
+    let (sync, retention) = match outcome {
+        None => (None, None),
+        Some(edit::Committed::Complete) => (Some("complete"), Some("complete")),
+        Some(edit::Committed::SyncFailed) => (Some("failed"), Some("skipped")),
+        Some(edit::Committed::RetentionIncomplete) => (Some("complete"), Some("incomplete")),
+    };
+    let render = |shown: usize| {
+        let mut result = serde_json::json!({
+            "committed": committed,
+            "preview": plan.preview,
+            "content_hash": if committed { &plan.after } else { &plan.before },
+            "proposed_hash": (!committed).then_some(&plan.after),
+            "backup_id": committed.then_some(&plan.id),
+            "sync": sync,
+            "retention": retention,
+            "delivery": if shown == plan.diff.len() { "complete" } else { "clipped" },
+        });
+        if format == Format::Text {
+            let fields = result
+                .as_object()
+                .ok_or("Missing mutation metadata")?
+                .iter()
+                .filter(|(_, value)| !value.is_null())
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            Ok(format!(
+                "response_version={VERSION} command={command} {fields}\n{}\n",
+                &plan.diff[..shown]
+            )
+            .into_bytes())
+        } else {
+            result["diff"] = serde_json::json!(&plan.diff[..shown]);
+            encode(&Response {
+                response_version: VERSION,
+                command,
+                result,
+            })
+        }
+    };
+    if plan.diff.len() <= budget {
+        let full = render(plan.diff.len())?;
+        if full.len() <= budget {
+            return Ok(full);
+        }
+    }
+    let mut best = render(0)?;
+    if best.len() > budget {
+        return Err("Raise output budget: mutation receipt does not fit".into());
+    }
+    let (mut lo, mut hi) = (0, budget.min(plan.diff.len().saturating_sub(1)));
+    while lo < hi {
+        let probe = lo + (hi - lo).div_ceil(2);
+        let mut mid = probe;
+        while !plan.diff.is_char_boundary(mid) {
+            mid += 1;
+        }
+        if mid <= hi {
+            let bytes = render(mid)?;
+            if bytes.len() <= budget {
+                lo = mid;
+                best = bytes;
+                continue;
+            }
+        }
+        hi = probe - 1;
+    }
+    Ok(best)
+}
+
+fn run_mutation(
+    command: &'static str,
+    query: edit::Query,
+    restore_hash: Option<&str>,
+    format: Format,
+    config: &Config,
+) -> i32 {
+    let work = Work::cli(config, b"");
+    let budget = config.output_bytes;
+    let plan = match edit::prepare(query, config, &work) {
+        Ok(plan) => plan,
+        Err(reason) => return failure(command, &reason, format, budget),
+    };
+    if let Some(expected) = restore_hash
+        && let Err(reason) = plan.require_hash(expected)
+    {
+        return failure(command, &reason, format, budget);
+    }
+    let render = |outcome| mutation_receipt(command, &plan, outcome, format, budget);
+    if plan.preview {
+        return match render(None).and_then(|bytes| deliver(&bytes, budget)) {
+            Ok(()) => 0,
+            Err(reason) => failure(command, &reason, format, budget),
+        };
+    }
+    let reserved = || {
+        Ok::<_, String>((
+            render(Some(edit::Committed::Complete))?,
+            render(Some(edit::Committed::SyncFailed))?,
+            render(Some(edit::Committed::RetentionIncomplete))?,
+        ))
+    };
+    let (success, sync, retention) = match reserved() {
+        Ok(receipts) => receipts,
+        Err(reason) => return failure(command, &reason, format, budget),
+    };
+    let recovery = format!(
+        "Replacement committed. backup_id={} content_hash={}",
+        plan.id, plan.after
+    );
+    let (bytes, status) = match plan.commit(config, &work) {
+        Ok(edit::Committed::Complete) => (success, 0),
+        Ok(edit::Committed::SyncFailed) => {
+            report("Replacement committed; sync failed and retention was skipped");
+            (sync, 1)
+        }
+        Ok(edit::Committed::RetentionIncomplete) => {
+            report("Replacement committed; backup retention incomplete");
+            (retention, 1)
+        }
+        Err(reason) => return failure(command, &reason, format, budget),
+    };
+    if let Err(reason) = deliver(&bytes, budget) {
+        report(&reason);
+        report(&recovery);
+        return 1;
+    }
+    status
+}
+
 pub fn run(args: Vec<OsString>) -> i32 {
-    let invocation = match parse(args) {
+    let config = Config::from_env();
+    let invocation = match parse(args, &config) {
         Ok(invocation) => invocation,
         Err(reason) => {
             report(&reason);
             return 2;
         }
     };
-    let config = Config::from_env();
     let budget = config.output_bytes;
     let result = match invocation {
         Invocation::Help(text) => deliver(text.as_bytes(), usize::MAX),
@@ -871,12 +1122,78 @@ pub fn run(args: Vec<OsString>) -> i32 {
                 Err(reason) => return failure(command, &reason, format, budget),
             }
         }
+        Invocation::Operation(Command::Edit(query), format) => {
+            return run_mutation("edit", edit::Query::Edit(query), None, format, &config);
+        }
+        Invocation::Operation(Command::Revert(query, hash), format) => {
+            return run_mutation(
+                "revert",
+                edit::Query::Revert(query),
+                Some(&hash),
+                format,
+                &config,
+            );
+        }
     };
     match result {
         Ok(()) => 0,
         Err(reason) => {
             report(&reason);
             1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committed_error_receipts_reserve_recovery_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.txt");
+        std::fs::write(&path, b"before").unwrap();
+        let mut config = Config::from_env();
+        config.backup_dir = Some(dir.path().join("backups"));
+        let changes = serde_json::from_str(r#"[{"search":"before","replace":"after"}]"#).unwrap();
+        let query = edit::Query::Edit(edit::Edit {
+            absolute_file_path: path,
+            changes,
+            preview: false,
+            expected_hash: None,
+        });
+        let plan = edit::prepare(query, &config, &Work::cli(&config, b"")).unwrap();
+        for (outcome, sync, retention) in [
+            (edit::Committed::SyncFailed, "failed", "skipped"),
+            (
+                edit::Committed::RetentionIncomplete,
+                "complete",
+                "incomplete",
+            ),
+        ] {
+            let bytes = mutation_receipt("edit", &plan, Some(outcome), Format::Json, 8000).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["result"]["committed"], true);
+            assert_eq!(value["result"]["sync"], sync);
+            assert_eq!(value["result"]["retention"], retention);
+            assert_eq!(value["result"]["backup_id"], plan.id);
+            assert_eq!(value["result"]["content_hash"], plan.after);
+        }
+        for (outcome, sync, retention) in [
+            (edit::Committed::SyncFailed, "failed", "skipped"),
+            (
+                edit::Committed::RetentionIncomplete,
+                "complete",
+                "incomplete",
+            ),
+        ] {
+            let bytes = mutation_receipt("edit", &plan, Some(outcome), Format::Text, 8000).unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(text.contains("committed=true"));
+            assert!(text.contains(&format!("sync=\"{sync}\"")));
+            assert!(text.contains(&format!("retention=\"{retention}\"")));
+            assert!(text.contains(&plan.id));
+            assert!(text.contains(&plan.after));
         }
     }
 }
