@@ -360,6 +360,10 @@ impl Page {
         self.rows[..n].iter().map(|row| &row.facts)
     }
 
+    pub fn first_provisional(&self) -> Option<usize> {
+        self.rows.iter().position(|row| row.cursor.is_none())
+    }
+
     pub fn has_snippets(&self) -> bool {
         self.rows
             .first()

@@ -503,21 +503,24 @@ fn read_page(page: &read::Page, format: Format, budget: usize) -> Result<Vec<u8>
 
 fn render_rows(
     command: &'static str,
-    mut result: serde_json::Value,
+    metadata: serde_json::Value,
+    rows: &[impl Serialize],
     format: Format,
 ) -> Result<Vec<u8>, String> {
     if format == Format::Json {
+        #[derive(Serialize)]
+        struct RowsResult<'a, T> {
+            #[serde(flatten)]
+            metadata: serde_json::Value,
+            rows: &'a [T],
+        }
         return encode(&Response {
             response_version: VERSION,
             command,
-            result,
+            result: RowsResult { metadata, rows },
         });
     }
-    let rows = result
-        .as_object_mut()
-        .and_then(|fields| fields.remove("rows"))
-        .ok_or("Missing rows")?;
-    let fields = result
+    let fields = metadata
         .as_object()
         .ok_or("Missing metadata")?
         .iter()
@@ -525,17 +528,17 @@ fn render_rows(
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let mut text = format!("response_version={VERSION} command={command} {fields}\n");
-    for row in rows.as_array().ok_or("Missing rows")? {
-        text.push_str(&row.to_string());
-        text.push('\n');
+    let mut text = format!("response_version={VERSION} command={command} {fields}\n").into_bytes();
+    for row in rows {
+        text.extend(encode(row)?);
     }
-    Ok(text.into_bytes())
+    Ok(text)
 }
 
 fn fit_rows(
     count: usize,
     budget: usize,
+    recovery_boundary: Option<usize>,
     render: impl Fn(usize) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<u8>, String> {
     let full = render(count)?;
@@ -544,6 +547,17 @@ fn fit_rows(
     }
     let (mut lo, mut hi) = (0, count.saturating_sub(1));
     let mut best = None;
+    // The continuation can disappear when the first undelivered row becomes provisional.
+    // Probe that boundary before searching within either monotonic range.
+    if let Some(n) = recovery_boundary.filter(|&n| n > 0 && n < count) {
+        let bytes = render(n)?;
+        if bytes.len() <= budget {
+            lo = n;
+            best = Some(bytes);
+        } else {
+            hi = n - 1;
+        }
+    }
     while lo < hi {
         let n = lo + (hi - lo).div_ceil(2);
         let bytes = render(n)?;
@@ -564,9 +578,8 @@ fn walk_page(
     budget: usize,
 ) -> Result<Vec<u8>, String> {
     let report = serde_json::to_value(&page.report).map_err(|e| e.to_string())?;
-    fit_rows(page.rows.len(), budget, |n| {
+    fit_rows(page.rows.len(), budget, None, |n| {
         let clipped = page.clipped || n < page.rows.len();
-        let rows = serde_json::to_value(&page.rows[..n]).map_err(|e| e.to_string())?;
         render_rows(
             command,
             serde_json::json!({
@@ -579,8 +592,8 @@ fn walk_page(
                 "shown": n,
                 "delivery": if clipped { "clipped" } else { "complete" },
                 "retry": (clipped || page.scope == "incomplete").then_some("narrow_directory"),
-                "rows": rows,
             }),
+            &page.rows[..n],
             format,
         )
     })
@@ -618,16 +631,19 @@ fn search_page(page: &search::Page, format: Format, budget: usize) -> Result<Vec
                 "snippets": compact.then_some("omitted"),
                 "follow_up": compact.then_some("read"),
                 "tree": "live",
-                "rows": rows,
             }),
+            &rows,
             format,
         )
     };
-    fit_rows(page.len(), budget, |n| render(n, false)).or_else(|error| {
+    fit_rows(page.len(), budget, page.first_provisional(), |n| {
+        render(n, false)
+    })
+    .or_else(|error| {
         if !page.has_snippets() {
             Err(error)
         } else {
-            fit_rows(1, budget, |n| render(n, true))
+            fit_rows(1, budget, None, |n| render(n, true))
         }
     })
 }

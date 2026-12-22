@@ -254,6 +254,73 @@ fn cli_list_find_selection_and_limits() {
 }
 
 #[test]
+fn cli_list_find_wide_modification_time() {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        modified_unix_ns: i128,
+    }
+    #[derive(serde::Deserialize)]
+    struct ResultBody {
+        rows: Vec<Row>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Response {
+        result: ResultBody,
+    }
+
+    let ws = TestWorkspace::new();
+    let path = ws.write_text("tree/old.txt", "data");
+    let Some(time) = std::time::UNIX_EPOCH.checked_sub(Duration::from_secs(10_000_000_000)) else {
+        eprintln!("Host cannot represent a wide modification time");
+        return;
+    };
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    if file.set_modified(time).is_err() {
+        eprintln!("Filesystem cannot set a wide modification time");
+        return;
+    }
+    let actual = file.metadata().unwrap().modified().unwrap();
+    let Ok(before_epoch) = std::time::UNIX_EPOCH.duration_since(actual) else {
+        eprintln!("Filesystem did not retain a pre-epoch modification time");
+        return;
+    };
+    let expected = -(before_epoch.as_nanos() as i128);
+    if expected >= i64::MIN as i128 {
+        eprintln!("Filesystem did not retain a wide modification time");
+        return;
+    }
+
+    for args in [
+        &["cli", "list", "tree"][..],
+        &["cli", "find", "tree", "--pattern", "*.txt"],
+    ] {
+        let output = invoke(&ws, args, None);
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let response: Response = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response.result.rows.len(), 1);
+        assert_eq!(response.result.rows[0].modified_unix_ns, expected);
+        let exact = invoke(&ws, args, Some(output.stdout.len()));
+        assert_eq!(exact.stdout, output.stdout);
+        assert!(exact.status.success());
+
+        let mut args = args.to_vec();
+        args.push("--text");
+        let output = invoke(&ws, &args, None);
+        assert!(output.status.success() && output.stderr.is_empty());
+        let text = String::from_utf8_lossy(&output.stdout);
+        let row: Row = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(row.modified_unix_ns, expected);
+        let exact = invoke(&ws, &args, Some(output.stdout.len()));
+        assert_eq!(exact.stdout, output.stdout);
+        assert!(exact.status.success());
+    }
+}
+
+#[test]
 fn cli_search_locations_counts_and_context() {
     let ws = TestWorkspace::new();
     let fixture = common::test_data_path("typescript/vscode-extension.ts");
@@ -552,6 +619,79 @@ fn cli_search_paging_and_provisional_evidence() {
     assert_eq!(compact["result"]["delivery"], "clipped");
     assert_eq!(compact["result"]["rows"][0]["column"], 602);
     assert!(compact["result"]["rows"][0].get("snippet").is_none());
+}
+
+#[test]
+fn cli_search_budget_at_provisional_boundary() {
+    let ws = TestWorkspace::new();
+    ws.write_text("a", "hit\nhit\n");
+    ws.write_text("b", &format!("hit\n{}\n", "x".repeat(300_000)));
+    let args = [
+        "cli",
+        "search",
+        "--regex",
+        "hit",
+        "a",
+        "b",
+        "--locations-only",
+        "--respect-gitignore",
+        "false",
+    ];
+    let full = json(&invoke(&ws, &args, None), 0);
+    assert_eq!(full["result"]["shown"], 3);
+    assert_eq!(full["result"]["rows"][2]["provisional"], true);
+
+    let clipped = invoke(&ws, &args, Some(750));
+    assert!(clipped.stdout.len() <= 750);
+    let result = json(&clipped, 0);
+    let body = &result["result"];
+    assert_eq!(body["scope"], "incomplete");
+    assert_eq!(body["delivery"], "clipped");
+    assert!(body["total_matches"].is_null());
+    assert_eq!(body["observed_matches"], 3);
+    assert_eq!(body["shown"], 2);
+    assert_eq!(
+        body["rows"].as_array().unwrap(),
+        &full["result"]["rows"].as_array().unwrap()[..2]
+    );
+    assert!(body["continuation"].is_null());
+    assert_eq!(body["omitted_line"], 1);
+    assert_eq!(body["incomplete"]["unchecked"], "b");
+    assert_eq!(body["incomplete"]["restart_line"], 2);
+    assert_eq!(
+        body["incomplete"]["checked_lines"],
+        serde_json::json!([1, 1])
+    );
+    assert_eq!(
+        invoke(&ws, &args, Some(clipped.stdout.len())).stdout,
+        clipped.stdout
+    );
+
+    let mut text_args = args.to_vec();
+    text_args.push("--text");
+    let full_text = invoke(&ws, &text_args, None);
+    assert!(full_text.status.success());
+    let budget = full_text.stdout.len() - 1;
+    let clipped_text = invoke(&ws, &text_args, Some(budget));
+    assert!(clipped_text.status.success() && clipped_text.stderr.is_empty());
+    assert!(clipped_text.stdout.len() <= budget);
+    let text = String::from_utf8_lossy(&clipped_text.stdout);
+    assert_eq!(text.lines().count(), 3);
+    assert!(text.contains("shown=2") && text.contains("omitted_line=1"));
+    assert!(!text.contains("continuation="));
+
+    ws.write_text("a", &"hit\n".repeat(8));
+    let prefix = json(&invoke(&ws, &args, Some(900)), 0);
+    let body = &prefix["result"];
+    let shown = body["shown"].as_u64().unwrap();
+    assert!((1..8).contains(&shown));
+    let token = body["continuation"].as_str().unwrap();
+    let mut resumed = args.to_vec();
+    resumed.extend(["--continuation", token]);
+    let next = json(&invoke(&ws, &resumed, None), 0);
+    assert_eq!(next["result"]["rows"][0]["line"], shown + 1);
+    assert_eq!(next["result"]["rows"][0]["path"], "a");
+    assert!(next["result"]["total_matches"].is_null());
 }
 
 #[test]
