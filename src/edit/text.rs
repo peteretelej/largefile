@@ -398,7 +398,7 @@ pub fn apply(
             }
             out
         }
-        Codec::Utf32Le | Codec::Utf32Be => {
+        Codec::Utf32Le(_) | Codec::Utf32Be(_) => {
             drop(spans);
             drop(text);
             let total = changed
@@ -414,7 +414,7 @@ pub fn apply(
                 if i.is_multiple_of(BLOCK) {
                     work.check()?;
                 }
-                out.extend_from_slice(&if codec == Codec::Utf32Le {
+                out.extend_from_slice(&if matches!(codec, Codec::Utf32Le(_)) {
                     (ch as u32).to_le_bytes()
                 } else {
                     (ch as u32).to_be_bytes()

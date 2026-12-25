@@ -8,7 +8,11 @@ use std::{
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encodify::{base64::STANDARD_NO_PAD, utf7::MAIL};
-use encoding_rs::{Decoder, DecoderResult, Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
+use encoding_rs::{
+    Decoder, DecoderResult, Encoding, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_874,
+    WINDOWS_1252, WINDOWS_1254, X_USER_DEFINED,
+};
+use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::server::Work;
@@ -31,6 +35,7 @@ pub const CHANGED: &str = "File changed during read. Restart without continuatio
 pub const INVALID: &str = "Invalid or incomplete encoded text. Check the file encoding";
 pub const BINARY: &str = "Binary signature detected. Choose a text file";
 pub const AMBIGUOUS: &str = "Binary or ambiguous NUL data. Check the text encoding";
+pub const BOM_CONFLICT_PREFIX: &str = "Byte order mark conflicts with declared encoding";
 pub const DENIED: &str = "Permission denied. Check file permissions or locks";
 pub const MISSING: &str = "File not found. Check the path";
 
@@ -265,24 +270,57 @@ impl Source {
     }
 
     pub fn codecs(&self) -> Result<Vec<Codec>, String> {
-        Self::detect(&self.sample, self.end)
+        Ok(self
+            .resolve_codecs(None)?
+            .into_iter()
+            .map(|resolved| resolved.codec)
+            .collect())
+    }
+
+    pub fn resolve_codecs(
+        &self,
+        declared: Option<DeclaredEncoding>,
+    ) -> Result<Vec<ResolvedCodec>, String> {
+        Self::resolve_bytes(&self.sample, self.end, declared)
     }
 
     pub fn detect(bytes: &[u8], end: u64) -> Result<Vec<Codec>, String> {
+        Ok(Self::resolve_bytes(bytes, end, None)?
+            .into_iter()
+            .map(|resolved| resolved.codec)
+            .collect())
+    }
+
+    fn resolve_bytes(
+        bytes: &[u8],
+        end: u64,
+        declared: Option<DeclaredEncoding>,
+    ) -> Result<Vec<ResolvedCodec>, String> {
         if binary(bytes) {
             return Err(BINARY.into());
         }
-        let signature = match bytes {
-            [0xff, 0xfe, 0, 0, ..] => Some(Codec::Utf32Le),
-            [0, 0, 0xfe, 0xff, ..] => Some(Codec::Utf32Be),
-            [0xfe, 0xff, ..] => Some(Codec::Text(UTF_16BE, 2)),
-            [0xff, 0xfe, ..] => Some(Codec::Text(UTF_16LE, 2)),
-            [0xef, 0xbb, 0xbf, ..] => Some(Codec::Text(UTF_8, 3)),
-            [b'+', b'/', b'v', b'8' | b'9' | b'+' | b'/', ..] => Some(Codec::Utf7),
-            _ => None,
-        };
-        if let Some(codec) = signature {
-            return Ok(vec![codec]);
+        if let Some(declared) = declared {
+            return match bom_signature(bytes) {
+                Some((bom_enc, bom_codec)) if bom_enc == declared => Ok(vec![ResolvedCodec {
+                    codec: bom_codec,
+                    source: EncodingSource::Declared,
+                }]),
+                Some((bom_enc, _)) => Err(format!(
+                    "{BOM_CONFLICT_PREFIX}: file has {} BOM, declared {}",
+                    bom_enc.name(),
+                    declared.name()
+                )),
+                None => Ok(vec![ResolvedCodec {
+                    codec: declared.without_bom(),
+                    source: EncodingSource::Declared,
+                }]),
+            };
+        }
+        if let Some((_, codec)) = bom_signature(bytes) {
+            return Ok(vec![ResolvedCodec {
+                codec,
+                source: EncodingSource::Bom,
+            }]);
         }
         if bytes.contains(&0) {
             let mut zeros = [0, 0];
@@ -296,14 +334,17 @@ impl Source {
             }
             let side = usize::from(zeros[1] > zeros[0]);
             if zeros[side] > zeros[1 - side] * 2 && zeros[side] * 8 >= bytes.len() {
-                return Ok(vec![Codec::Text(
-                    if side == 1 { UTF_16LE } else { UTF_16BE },
-                    0,
-                )]);
+                return Ok(vec![ResolvedCodec {
+                    codec: Codec::Text(if side == 1 { UTF_16LE } else { UTF_16BE }, 0),
+                    source: EncodingSource::Detected,
+                }]);
             }
             return Err(AMBIGUOUS.into());
         }
-        let mut choices = vec![Codec::Text(UTF_8, 0)];
+        let mut choices = vec![ResolvedCodec {
+            codec: Codec::Text(UTF_8, 0),
+            source: EncodingSource::Detected,
+        }];
         if bytes.iter().filter(|b| !b.is_ascii()).count() >= 8
             && std::str::from_utf8(bytes).is_err_and(|e| e.error_len().is_some())
         {
@@ -311,10 +352,16 @@ impl Source {
             detector.feed(bytes, bytes.len() as u64 == end);
             let encoding = detector.guess(None, Utf8Detection::Deny);
             if encoding != WINDOWS_1252 {
-                choices.push(Codec::Text(encoding, 0));
+                choices.push(ResolvedCodec {
+                    codec: Codec::Text(encoding, 0),
+                    source: EncodingSource::Detected,
+                });
             }
         }
-        choices.push(Codec::Text(WINDOWS_1252, 0));
+        choices.push(ResolvedCodec {
+            codec: Codec::Text(WINDOWS_1252, 0),
+            source: EncodingSource::Inferred,
+        });
         Ok(choices)
     }
 
@@ -346,7 +393,7 @@ impl Source {
     ) -> Result<Scan, String> {
         let mut decoder = match codec {
             Codec::Text(encoding, _) => Some(encoding.new_decoder_without_bom_handling()),
-            _ => None,
+            Codec::Utf32Le(_) | Codec::Utf32Be(_) | Codec::Utf7 => None,
         };
         let mut utf7 = Utf7 {
             started: start != 0,
@@ -376,7 +423,7 @@ impl Source {
             } else {
                 for word in bytes.chunks(4) {
                     let unit = word.try_into().map_err(|_| INVALID)?;
-                    let cp = if matches!(codec, Codec::Utf32Le) {
+                    let cp = if matches!(codec, Codec::Utf32Le(_)) {
                         u32::from_le_bytes(unit)
                     } else {
                         u32::from_be_bytes(unit)
@@ -411,11 +458,136 @@ pub struct Scan {
     pub until: u64,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Codec {
-    Text(&'static Encoding, usize),
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EncodingSource {
+    Declared,
+    Bom,
+    Detected,
+    Inferred,
+}
+
+impl EncodingSource {
+    #[allow(dead_code)]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Declared => "declared",
+            Self::Bom => "bom",
+            Self::Detected => "detected",
+            Self::Inferred => "inferred",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclaredEncoding {
+    Text(&'static Encoding),
     Utf32Le,
     Utf32Be,
+    Utf7,
+}
+
+impl Serialize for DeclaredEncoding {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
+impl DeclaredEncoding {
+    #[allow(dead_code)]
+    pub fn parse(label: &str) -> Result<Self, String> {
+        let invalid = || format!("Unsupported or invalid encoding {label:?}");
+        if label.is_empty()
+            || label
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        {
+            return Err(invalid());
+        }
+        let lower = label.to_ascii_lowercase();
+        match lower.as_str() {
+            "utf-32le" => return Ok(Self::Utf32Le),
+            "utf-32be" => return Ok(Self::Utf32Be),
+            "utf-7" => return Ok(Self::Utf7),
+            "cp932" => return Ok(Self::Text(SHIFT_JIS)),
+            _ => {}
+        }
+        let enc = Encoding::for_label_no_replacement(lower.as_bytes()).ok_or_else(invalid)?;
+        if enc == X_USER_DEFINED {
+            return Err(invalid());
+        }
+        let allowed = if enc == WINDOWS_1252 {
+            matches!(lower.as_str(), "windows-1252" | "cp1252" | "x-cp1252")
+        } else if enc == WINDOWS_1254 {
+            matches!(lower.as_str(), "windows-1254" | "cp1254" | "x-cp1254")
+        } else if enc == WINDOWS_874 {
+            matches!(lower.as_str(), "windows-874" | "dos-874")
+        } else if enc == UTF_16LE {
+            lower == "utf-16le"
+        } else if enc == UTF_16BE {
+            lower == "utf-16be"
+        } else {
+            true
+        };
+        if !allowed {
+            return Err(invalid());
+        }
+        Ok(Self::Text(enc))
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Text(enc) => enc.name(),
+            Self::Utf32Le => "UTF-32LE",
+            Self::Utf32Be => "UTF-32BE",
+            Self::Utf7 => "UTF-7",
+        }
+    }
+
+    fn without_bom(self) -> Codec {
+        match self {
+            Self::Text(enc) => Codec::Text(enc, 0),
+            Self::Utf32Le => Codec::Utf32Le(0),
+            Self::Utf32Be => Codec::Utf32Be(0),
+            Self::Utf7 => Codec::Utf7,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedCodec {
+    pub codec: Codec,
+    #[allow(dead_code)]
+    pub source: EncodingSource,
+}
+
+impl ResolvedCodec {
+    #[allow(dead_code)]
+    pub fn warning(self) -> Option<&'static str> {
+        (self.source != EncodingSource::Declared && self.codec.ambiguous())
+            .then_some("inferred-read-only")
+    }
+}
+
+fn bom_signature(bytes: &[u8]) -> Option<(DeclaredEncoding, Codec)> {
+    match bytes {
+        [0xff, 0xfe, 0, 0, ..] => Some((DeclaredEncoding::Utf32Le, Codec::Utf32Le(4))),
+        [0, 0, 0xfe, 0xff, ..] => Some((DeclaredEncoding::Utf32Be, Codec::Utf32Be(4))),
+        [0xfe, 0xff, ..] => Some((DeclaredEncoding::Text(UTF_16BE), Codec::Text(UTF_16BE, 2))),
+        [0xff, 0xfe, ..] => Some((DeclaredEncoding::Text(UTF_16LE), Codec::Text(UTF_16LE, 2))),
+        [0xef, 0xbb, 0xbf, ..] => Some((DeclaredEncoding::Text(UTF_8), Codec::Text(UTF_8, 3))),
+        [b'+', b'/', b'v', b'8' | b'9' | b'+' | b'/', ..] => {
+            Some((DeclaredEncoding::Utf7, Codec::Utf7))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    Text(&'static Encoding, usize),
+    Utf32Le(usize),
+    Utf32Be(usize),
     Utf7,
 }
 
@@ -423,8 +595,8 @@ impl Codec {
     pub fn name(self) -> &'static str {
         match self {
             Self::Text(enc, _) => enc.name(),
-            Self::Utf32Le => "UTF-32LE",
-            Self::Utf32Be => "UTF-32BE",
+            Self::Utf32Le(_) => "UTF-32LE",
+            Self::Utf32Be(_) => "UTF-32BE",
             Self::Utf7 => "UTF-7",
         }
     }
@@ -436,7 +608,7 @@ impl Codec {
     pub fn bom(self) -> usize {
         match self {
             Self::Text(_, bytes) => bytes,
-            Self::Utf32Le | Self::Utf32Be => 4,
+            Self::Utf32Le(bytes) | Self::Utf32Be(bytes) => bytes,
             Self::Utf7 => 0,
         }
     }
@@ -445,9 +617,9 @@ impl Codec {
         match self {
             Self::Text(enc, _) if enc == UTF_16LE => vec![ch, 0],
             Self::Text(enc, _) if enc == UTF_16BE => vec![0, ch],
-            Self::Utf32Le => vec![ch, 0, 0, 0],
-            Self::Utf32Be => vec![0, 0, 0, ch],
-            _ => vec![ch],
+            Self::Text(_, _) | Self::Utf7 => vec![ch],
+            Self::Utf32Le(_) => vec![ch, 0, 0, 0],
+            Self::Utf32Be(_) => vec![0, 0, 0, ch],
         }
     }
 }
@@ -688,6 +860,430 @@ mod tests {
             };
             assert!(status.contains("is_binary=true"), "{status}");
             assert!(status.contains(expected_hint), "{status}");
+        }
+    }
+
+    #[test]
+    fn strict_label_parser_matrix() {
+        let accepted = [
+            ("utf-8", "UTF-8"),
+            ("utf8", "UTF-8"),
+            ("UTF-8", "UTF-8"),
+            ("windows-1252", "windows-1252"),
+            ("Windows-1252", "windows-1252"),
+            ("cp1252", "windows-1252"),
+            ("x-cp1252", "windows-1252"),
+            ("shift_jis", "Shift_JIS"),
+            ("Shift_JIS", "Shift_JIS"),
+            ("shift-jis", "Shift_JIS"),
+            ("sjis", "Shift_JIS"),
+            ("cp932", "Shift_JIS"),
+            ("CP932", "Shift_JIS"),
+            ("ms932", "Shift_JIS"),
+            ("windows-31j", "Shift_JIS"),
+            ("x-sjis", "Shift_JIS"),
+            ("ms_kanji", "Shift_JIS"),
+            ("csshiftjis", "Shift_JIS"),
+            ("utf-16le", "UTF-16LE"),
+            ("UTF-16LE", "UTF-16LE"),
+            ("utf-16be", "UTF-16BE"),
+            ("UTF-16BE", "UTF-16BE"),
+            ("utf-32le", "UTF-32LE"),
+            ("UTF-32LE", "UTF-32LE"),
+            ("utf-32be", "UTF-32BE"),
+            ("UTF-32BE", "UTF-32BE"),
+            ("utf-7", "UTF-7"),
+            ("UTF-7", "UTF-7"),
+            ("iso-8859-2", "ISO-8859-2"),
+            ("euc-jp", "EUC-JP"),
+            ("iso-2022-jp", "ISO-2022-JP"),
+            ("windows-1254", "windows-1254"),
+            ("cp1254", "windows-1254"),
+            ("x-cp1254", "windows-1254"),
+            ("windows-874", "windows-874"),
+            ("dos-874", "windows-874"),
+        ];
+        for (label, expected) in accepted {
+            let parsed = DeclaredEncoding::parse(label).unwrap_or_else(|e| {
+                panic!("expected {label:?} to parse as {expected}, got error: {e}")
+            });
+            assert_eq!(parsed.name(), expected, "{label:?}");
+            assert_eq!(
+                serde_json::to_string(&parsed).unwrap(),
+                serde_json::to_string(expected).unwrap(),
+                "canonical serialization for {label:?}"
+            );
+        }
+        assert_eq!(
+            DeclaredEncoding::parse("cp932").unwrap(),
+            DeclaredEncoding::parse("shift_jis").unwrap()
+        );
+
+        let rejected = [
+            // Unknown, empty, whitespace, and control characters
+            "",
+            "not-an-encoding",
+            "utf-32",
+            " utf-8",
+            "utf-8 ",
+            "shift_jis\n",
+            "\tutf-8",
+            "utf-8\r",
+            "utf-8\x00",
+            "utf\x0b-8",
+            // Deceptive WHATWG aliases remapped to windows-1252
+            "ascii",
+            "us-ascii",
+            "ansi_x3.4-1968",
+            "latin1",
+            "l1",
+            "iso-8859-1",
+            "iso_8859-1",
+            "iso88591",
+            "iso8859-1",
+            "cp819",
+            "ibm819",
+            "iso-ir-100",
+            "csisolatin1",
+            "iso_8859-1:1987",
+            // Deceptive WHATWG aliases remapped to windows-1254
+            "iso-8859-9",
+            "latin5",
+            "l5",
+            "iso_8859-9",
+            "iso88599",
+            "iso8859-9",
+            "csisolatin5",
+            "iso-ir-148",
+            "iso_8859-9:1989",
+            // Deceptive WHATWG aliases remapped to windows-874
+            "iso-8859-11",
+            "iso885911",
+            "iso8859-11",
+            "tis-620",
+            // Deceptive WHATWG aliases remapped to UTF-16LE / UTF-16BE
+            "utf-16",
+            "unicode",
+            "ucs-2",
+            "csunicode",
+            "iso-10646-ucs-2",
+            "unicodefeff",
+            "unicodefffe",
+            // Dummy replacement and private-use encodings
+            "replacement",
+            "hz-gb-2312",
+            "iso-2022-cn",
+            "iso-2022-cn-ext",
+            "iso-2022-kr",
+            "csiso2022kr",
+            "x-user-defined",
+        ];
+        for label in rejected {
+            let err = DeclaredEncoding::parse(label).unwrap_err();
+            assert!(
+                err.contains(&format!("{label:?}")),
+                "rejection error for {label:?} should name the label: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn declared_bom_binary_precedence_bomless_and_provenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = Work::for_test(&|| false);
+
+        let stream_file = |path: &Path, codec: Codec| -> Result<String, String> {
+            let mut source = Source::open(path, None)?;
+            let mut out = String::new();
+            source.stream(&work, codec, 0, |chunk| {
+                out.push_str(chunk);
+                Ok(true)
+            })?;
+            Ok(out)
+        };
+
+        let utf16 = |text: &str, le: bool, with_bom: bool| -> Vec<u8> {
+            let mut bytes = Vec::new();
+            if with_bom {
+                bytes.extend_from_slice(if le { &[0xff, 0xfe] } else { &[0xfe, 0xff] });
+            }
+            for unit in text.encode_utf16() {
+                bytes.extend_from_slice(&if le {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            bytes
+        };
+
+        let utf32 = |text: &str, le: bool, with_bom: bool| -> Vec<u8> {
+            let mut bytes = Vec::new();
+            if with_bom {
+                bytes.extend_from_slice(if le {
+                    &[0xff, 0xfe, 0, 0]
+                } else {
+                    &[0, 0, 0xfe, 0xff]
+                });
+            }
+            for ch in text.chars() {
+                bytes.extend_from_slice(&if le {
+                    (ch as u32).to_le_bytes()
+                } else {
+                    (ch as u32).to_be_bytes()
+                });
+            }
+            bytes
+        };
+
+        // 1. Matching BOMs strip only the BOM under both Declared and Bom provenance.
+        let bom_cases: &[(&str, &str, Vec<u8>, &str)] = &[
+            (
+                "utf8-bom.txt",
+                "utf-8",
+                [b"\xef\xbb\xbf".as_slice(), "hello 日\n".as_bytes()].concat(),
+                "hello 日\n",
+            ),
+            (
+                "utf16le-bom.txt",
+                "utf-16le",
+                utf16("hello 日\n", true, true),
+                "hello 日\n",
+            ),
+            (
+                "utf16be-bom.txt",
+                "utf-16be",
+                utf16("hello 日\n", false, true),
+                "hello 日\n",
+            ),
+            (
+                "utf32le-bom.txt",
+                "utf-32le",
+                utf32("hello 日\n", true, true),
+                "hello 日\n",
+            ),
+            (
+                "utf32be-bom.txt",
+                "utf-32be",
+                utf32("hello 日\n", false, true),
+                "hello 日\n",
+            ),
+            (
+                "utf7-bom.txt",
+                "utf-7",
+                b"+/v8-hello +ZeVnLIqe-\n".to_vec(),
+                "hello 日本語\n",
+            ),
+        ];
+        for (name, label, raw, expected_text) in bom_cases {
+            let path = dir.path().join(name);
+            fs::write(&path, raw).unwrap();
+            let declared = DeclaredEncoding::parse(label).unwrap();
+            let source = Source::open(&path, None).unwrap();
+
+            let resolved_declared = source.resolve_codecs(Some(declared)).unwrap();
+            assert_eq!(resolved_declared.len(), 1, "{name}");
+            assert_eq!(resolved_declared[0].source, EncodingSource::Declared);
+            assert_eq!(resolved_declared[0].warning(), None);
+            assert_eq!(resolved_declared[0].codec.name(), declared.name());
+            assert_eq!(
+                stream_file(&path, resolved_declared[0].codec).unwrap(),
+                *expected_text,
+                "declared BOM decode for {name}"
+            );
+
+            let resolved_auto = source.resolve_codecs(None).unwrap();
+            assert_eq!(resolved_auto.len(), 1, "{name}");
+            assert_eq!(resolved_auto[0].source, EncodingSource::Bom);
+            assert_eq!(resolved_auto[0].warning(), None);
+            assert_eq!(resolved_auto[0].codec, resolved_declared[0].codec);
+        }
+
+        // 2. Conflicting BOMs fail with BOM_CONFLICT_PREFIX (including UTF-32LE vs UTF-16LE).
+        let conflict_cases: &[(&[u8], &str, &str)] = &[
+            (&utf32("A\n", true, true), "utf-16le", "UTF-32LE"),
+            (b"\xef\xbb\xbfhello\n", "shift_jis", "UTF-8"),
+            (&utf16("A\n", false, true), "utf-16le", "UTF-16BE"),
+            (&utf32("A\n", false, true), "utf-32le", "UTF-32BE"),
+            (b"+/v8-hello\n", "utf-8", "UTF-7"),
+        ];
+        for (raw, label, expected_bom) in conflict_cases {
+            let declared = DeclaredEncoding::parse(label).unwrap();
+            let err = Source::resolve_bytes(raw, raw.len() as u64, Some(declared)).unwrap_err();
+            assert!(err.starts_with(BOM_CONFLICT_PREFIX), "{err}");
+            assert!(err.contains(expected_bom), "{err}");
+            assert!(err.contains(declared.name()), "{err}");
+        }
+
+        // 3. Binary magic signatures still fail with BINARY even when encoding is declared.
+        let declared_cp1252 = DeclaredEncoding::parse("windows-1252").unwrap();
+        let declared_utf8 = DeclaredEncoding::parse("utf-8").unwrap();
+        for raw in [
+            b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".as_slice(),
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".as_slice(),
+        ] {
+            assert_eq!(
+                Source::resolve_bytes(raw, raw.len() as u64, Some(declared_cp1252))
+                    .err()
+                    .as_deref(),
+                Some(BINARY)
+            );
+            assert_eq!(
+                Source::resolve_bytes(raw, raw.len() as u64, Some(declared_utf8))
+                    .err()
+                    .as_deref(),
+                Some(BINARY)
+            );
+        }
+
+        // 4. BOM-less UTF-32LE / UTF-32BE preserve the first character (bom() == 0).
+        for (name, label, le, text) in [
+            ("utf32le-nobom.txt", "utf-32le", true, "A日\n"),
+            ("utf32be-nobom.txt", "utf-32be", false, "B日\n"),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, utf32(text, le, false)).unwrap();
+            let declared = DeclaredEncoding::parse(label).unwrap();
+            let source = Source::open(&path, None).unwrap();
+            let resolved = source.resolve_codecs(Some(declared)).unwrap();
+            assert_eq!(resolved.len(), 1);
+            assert_eq!(resolved[0].codec.bom(), 0);
+            assert_eq!(resolved[0].source, EncodingSource::Declared);
+            assert_eq!(resolved[0].warning(), None);
+            assert_eq!(stream_file(&path, resolved[0].codec).unwrap(), text);
+        }
+
+        // 5. BOM-less UTF-16LE / UTF-16BE do not trigger AMBIGUOUS under declared mode.
+        for (name, label, le) in [
+            ("utf16le-nobom.txt", "utf-16le", true),
+            ("utf16be-nobom.txt", "utf-16be", false),
+        ] {
+            let text = "日本語αβ\n";
+            let raw = utf16(text, le, false);
+            assert_eq!(
+                Source::resolve_bytes(&raw, raw.len() as u64, None)
+                    .err()
+                    .as_deref(),
+                Some(AMBIGUOUS),
+                "precondition: non-ASCII UTF-16 without BOM hits AMBIGUOUS automatically"
+            );
+            let path = dir.path().join(name);
+            fs::write(&path, &raw).unwrap();
+            let declared = DeclaredEncoding::parse(label).unwrap();
+            let source = Source::open(&path, None).unwrap();
+            let resolved = source.resolve_codecs(Some(declared)).unwrap();
+            assert_eq!(resolved.len(), 1);
+            assert_eq!(resolved[0].codec.bom(), 0);
+            assert_eq!(resolved[0].source, EncodingSource::Declared);
+            assert_eq!(resolved[0].warning(), None);
+            assert_eq!(stream_file(&path, resolved[0].codec).unwrap(), text);
+        }
+
+        // 6. BOM-less UTF-7 decodes cleanly without stripping non-BOM content.
+        let utf7_path = dir.path().join("utf7-nobom.txt");
+        fs::write(&utf7_path, b"hello +ZeVnLIqe-\n").unwrap();
+        let utf7_declared = DeclaredEncoding::parse("utf-7").unwrap();
+        let utf7_source = Source::open(&utf7_path, None).unwrap();
+        let utf7_resolved = utf7_source.resolve_codecs(Some(utf7_declared)).unwrap();
+        assert_eq!(utf7_resolved.len(), 1);
+        assert_eq!(utf7_resolved[0].codec, Codec::Utf7);
+        assert_eq!(utf7_resolved[0].source, EncodingSource::Declared);
+        assert_eq!(utf7_resolved[0].warning(), None);
+        assert_eq!(
+            stream_file(&utf7_path, utf7_resolved[0].codec).unwrap(),
+            "hello 日本語\n"
+        );
+
+        // 7. Strict non-fallback decoding rejects invalid bytes with INVALID (no U+FFFD).
+        let invalid_cases: &[(&str, &str, &[u8])] = &[
+            ("bad-sjis.txt", "shift_jis", b"\x81\x20\n"),
+            ("bad-utf8.txt", "utf-8", b"\x93\xfa\x96\x7b\x8c\xea\n"),
+            ("trunc-utf32le.txt", "utf-32le", &[b'A', 0, 0, 0, b'B']),
+            ("surrogate-utf32be.txt", "utf-32be", &[0, 0, 0xd8, 0]),
+        ];
+        for (name, label, raw) in invalid_cases {
+            let path = dir.path().join(name);
+            fs::write(&path, raw).unwrap();
+            let declared = DeclaredEncoding::parse(label).unwrap();
+            let source = Source::open(&path, None).unwrap();
+            let resolved = source.resolve_codecs(Some(declared)).unwrap();
+            assert_eq!(resolved.len(), 1, "declared mode must not fall back");
+            assert_eq!(
+                stream_file(&path, resolved[0].codec).err().as_deref(),
+                Some(INVALID),
+                "{name}"
+            );
+        }
+
+        // 8. Automatic resolution provenance and warning classification.
+        let utf8_auto = Source::resolve_bytes(b"plain utf-8\n", 12, None).unwrap();
+        assert_eq!(
+            utf8_auto[0],
+            ResolvedCodec {
+                codec: Codec::Text(UTF_8, 0),
+                source: EncodingSource::Detected,
+            }
+        );
+        assert_eq!(utf8_auto[0].warning(), None);
+
+        // chardetng non-windows-1252 guess (>= 8 non-ASCII Shift-JIS bytes)
+        let sjis_long = b"\x93\xfa\x96\x7b\x8c\xea\x82\xcc\x83\x65\x83\x58\x83\x67\n";
+        let sjis_auto = Source::resolve_bytes(sjis_long, sjis_long.len() as u64, None).unwrap();
+        assert_eq!(sjis_auto.len(), 3);
+        assert_eq!(sjis_auto[0].codec, Codec::Text(UTF_8, 0));
+        assert_eq!(sjis_auto[0].source, EncodingSource::Detected);
+        assert_eq!(sjis_auto[0].warning(), None);
+        assert_eq!(sjis_auto[1].codec, Codec::Text(SHIFT_JIS, 0));
+        assert_eq!(sjis_auto[1].source, EncodingSource::Detected);
+        assert_eq!(sjis_auto[1].warning(), Some("inferred-read-only"));
+        assert_eq!(sjis_auto[2].codec, Codec::Text(WINDOWS_1252, 0));
+        assert_eq!(sjis_auto[2].source, EncodingSource::Inferred);
+        assert_eq!(sjis_auto[2].warning(), Some("inferred-read-only"));
+
+        // BOM-less UTF-16LE / UTF-16BE NUL cadence
+        for (le, enc) in [(true, UTF_16LE), (false, UTF_16BE)] {
+            let raw = utf16("hello world\n", le, false);
+            let auto = Source::resolve_bytes(&raw, raw.len() as u64, None).unwrap();
+            assert_eq!(
+                auto,
+                vec![ResolvedCodec {
+                    codec: Codec::Text(enc, 0),
+                    source: EncodingSource::Detected,
+                }]
+            );
+            assert_eq!(auto[0].warning(), Some("inferred-read-only"));
+        }
+
+        // Short 7-byte Shift-JIS skips chardetng (< 8 non-ASCII bytes) and falls back to Inferred windows-1252
+        let sjis_short = b"\x93\xfa\x96\x7b\x8c\xea\n";
+        let short_auto = Source::resolve_bytes(sjis_short, sjis_short.len() as u64, None).unwrap();
+        assert_eq!(
+            short_auto,
+            vec![
+                ResolvedCodec {
+                    codec: Codec::Text(UTF_8, 0),
+                    source: EncodingSource::Detected,
+                },
+                ResolvedCodec {
+                    codec: Codec::Text(WINDOWS_1252, 0),
+                    source: EncodingSource::Inferred,
+                },
+            ]
+        );
+        assert_eq!(short_auto[1].warning(), Some("inferred-read-only"));
+
+        // EncodingSource string and serde representation
+        for (source, expected) in [
+            (EncodingSource::Declared, "declared"),
+            (EncodingSource::Bom, "bom"),
+            (EncodingSource::Detected, "detected"),
+            (EncodingSource::Inferred, "inferred"),
+        ] {
+            assert_eq!(source.as_str(), expected);
+            let encoded = serde_json::to_string(&source).unwrap();
+            assert_eq!(encoded, format!("{expected:?}"));
+            let decoded: EncodingSource = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, source);
         }
     }
 }
