@@ -3,7 +3,7 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
-## Unreleased
+## 2.2.0 (2026-12-26)
 
 - Source locations now count LF boundaries. CRLF displays as LF, and a lone CR stays in the line. This changes line numbers for files with bare CR across reads, search, navigation, edit previews and saved declaration lookups.
 - Restart paged requests and rebuild saved outlines. The CLI uses extractor `outline-4` with snapshot format 2.
