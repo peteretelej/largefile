@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     config::Config,
-    file::{self, INVALID, Source},
+    file::{self, DeclaredEncoding, INVALID, Source},
     read::{Lines, Literal},
     server::Work,
     walk::{self, Entry, Report, Walk},
@@ -61,6 +61,14 @@ pub struct Query {
     locations_only: bool,
     #[serde(skip_serializing)]
     continuation: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    encoding: Option<DeclaredEncoding>,
+}
+
+impl Query {
+    pub fn set_encoding(&mut self, encoding: Option<DeclaredEncoding>) {
+        self.encoding = encoding;
+    }
 }
 
 #[derive(Deserialize)]
@@ -115,6 +123,7 @@ impl TryFrom<LegacyQuery> for Query {
             count_only: q.count_only,
             locations_only: q.locations_only,
             continuation: q.continuation,
+            encoding: None,
         })
     }
 }
@@ -550,7 +559,8 @@ impl Matcher<'_> {
         budget: usize,
     ) -> Result<(Matches, Coverage), String> {
         let mut source = Source::discovered(&entry.path)?;
-        for codec in source.codecs()? {
+        for resolved in source.resolve_codecs(self.query.encoding)? {
+            let codec = resolved.codec;
             let mut matches = Matches::default();
             let mut lines = Lines::default();
             let mut current = Line::default();
@@ -598,6 +608,9 @@ impl Matcher<'_> {
             for n in source.id {
                 identity.update(n.to_le_bytes());
             }
+            identity.update(resolved.codec.name().as_bytes());
+            identity.update([0]);
+            identity.update(resolved.source.as_str().as_bytes());
             return Ok((matches, Coverage::Complete(digest(identity))));
         }
         Err(INVALID.into())
@@ -626,6 +639,11 @@ pub fn run_checked(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, S
     for path in &q.paths {
         walk::validate(path).map_err(InvalidQuery)?;
     }
+    if q.encoding.is_some() && q.paths.len() != 1 {
+        return Err(InvalidQuery(
+            "Use --encoding with a single file path".into(),
+        ));
+    }
     if q.count_only && q.locations_only {
         return Err(InvalidQuery(
             "Choose either count_only or locations_only".into(),
@@ -644,7 +662,11 @@ pub fn run_checked(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, S
         work,
         include_hidden: q.include_hidden,
         respect_gitignore: q.respect_gitignore.unwrap_or(config.respect_gitignore),
-        traversal: walk::Traversal::Search(&include),
+        traversal: if q.encoding.is_some() {
+            walk::Traversal::SearchFile(&include)
+        } else {
+            walk::Traversal::Search(&include)
+        },
         max_depth: usize::MAX,
     };
     let mut resume = q
@@ -780,6 +802,7 @@ pub fn run_checked(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, S
                     return Ok(false);
                 }
                 Err(_) if cursor.1 != 0 => return Err(STALE.into()),
+                Err(reason) if q.encoding.is_some() => return Err(reason),
                 Err(reason) => {
                     if matches!(reason.as_str(), file::BINARY | file::AMBIGUOUS) {
                         report.binary(&entry.path);

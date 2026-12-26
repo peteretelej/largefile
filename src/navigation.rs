@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     config::Config,
-    file::{self, Codec, Source},
+    file::{self, Codec, DeclaredEncoding, EncodingSource, Source},
     read::{self, Lines, Literal},
     server::Work,
 };
@@ -36,6 +36,8 @@ pub struct Enclosing {
     pub context_lines: Option<u64>,
     #[serde(skip_serializing)]
     pub continuation: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<DeclaredEncoding>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -46,6 +48,8 @@ pub struct Overview {
     pub changed_lines: Vec<Range>,
     #[serde(skip_serializing)]
     pub continuation: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<DeclaredEncoding>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -522,6 +526,7 @@ pub struct OverviewFacts {
     pub scope: &'static str,
     pub validation: &'static str,
     pub encoding: &'static str,
+    pub encoding_source: Option<EncodingSource>,
     pub encoding_warning: Option<&'static str>,
     pub content_hash: Option<String>,
     pub file_size: u64,
@@ -689,10 +694,15 @@ fn run_inner(
 ) -> Result<Output, String> {
     work.check()?;
     let mut changes = Changes::default();
-    let (path, continuation, target) = match query {
+    let (path, continuation, declared, target) = match query {
         Query::Overview(q) => {
             changes = Changes::parse(&q.changed_lines)?;
-            (&q.absolute_file_path, q.continuation.as_deref(), None)
+            (
+                &q.absolute_file_path,
+                q.continuation.as_deref(),
+                q.encoding,
+                None,
+            )
         }
         Query::Semantic(q) => {
             q.validate()?;
@@ -706,6 +716,7 @@ fn run_inner(
             (
                 &q.absolute_file_path,
                 q.continuation.as_deref(),
+                q.encoding,
                 Some(target),
             )
         }
@@ -721,6 +732,7 @@ fn run_inner(
             (
                 &q.absolute_file_path,
                 q.continuation.as_deref(),
+                q.encoding,
                 Some(target),
             )
         }
@@ -733,9 +745,11 @@ fn run_inner(
         .unwrap_or_default()
         .to_ascii_lowercase();
     let mut source = Source::open(path, None)?;
-    let codecs = match source.codecs() {
+    let codecs = match source.resolve_codecs(declared) {
         Err(reason)
-            if target.is_none() && matches!(reason.as_str(), file::BINARY | file::AMBIGUOUS) =>
+            if target.is_none()
+                && declared.is_none()
+                && matches!(reason.as_str(), file::BINARY | file::AMBIGUOUS) =>
         {
             if continuation.is_some() {
                 return Err("Stale continuation. Restart without continuation".into());
@@ -751,6 +765,7 @@ fn run_inner(
                     scope: "sample",
                     validation: "sample",
                     encoding: "unknown",
+                    encoding_source: None,
                     encoding_warning: None,
                     content_hash: None,
                     file_size: source.end,
@@ -784,7 +799,8 @@ fn run_inner(
         }
         other => other?,
     };
-    for codec in codecs {
+    for resolved in codecs {
+        let codec = resolved.codec;
         let doc = match Document::scan(&mut source, codec, pattern, config.max_line_length, work) {
             Err(e) if e == file::INVALID => {
                 source.verify(false)?;
@@ -813,13 +829,14 @@ fn run_inner(
         }
         let result = doc.symbols(&ext, config.enable_tree_sitter, work);
         work.check()?;
-        let id = (query, source.id);
+        let id = (query, source.id, resolved.codec.name(), resolved.source);
         let page = if let Some(target) = target {
             let selection = target.span(&doc, &ext, result);
             let (first, last) = (selection.first, selection.last);
             let facts = read::ReadFacts {
-                encoding: codec.name(),
-                encoding_warning: codec.ambiguous().then_some("inferred-read-only"),
+                encoding: resolved.codec.name(),
+                encoding_source: resolved.source,
+                encoding_warning: resolved.warning(),
                 scope: "complete",
                 content_hash: Some(doc.scan.hash.clone()),
                 total_lines: Some(doc.total),
@@ -887,12 +904,12 @@ fn run_inner(
         } else {
             let mut status = format!(
                 "scope=complete encoding={} content_hash={} total_lines={}",
-                codec.name(),
+                resolved.codec.name(),
                 doc.scan.hash,
                 doc.total
             );
-            if codec.ambiguous() {
-                status.push_str(" encoding_warning=inferred-read-only");
+            if let Some(warning) = resolved.warning() {
+                status.push_str(&format!(" encoding_warning={warning}"));
             }
             if source.fingerprint(work, 0, source.end)? != doc.scan {
                 return Err(file::CHANGED.into());
@@ -938,8 +955,9 @@ fn run_inner(
                 let facts = OverviewFacts {
                     scope: "complete",
                     validation: "verified",
-                    encoding: codec.name(),
-                    encoding_warning: codec.ambiguous().then_some("inferred-read-only"),
+                    encoding: resolved.codec.name(),
+                    encoding_source: Some(resolved.source),
+                    encoding_warning: resolved.warning(),
                     content_hash: Some(doc.scan.hash),
                     file_size: source.end,
                     is_binary: false,

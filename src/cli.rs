@@ -25,7 +25,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "read",
-        "read PATH [--offset N] [--limit N] [--mode lines|head|tail|semantic] [--pattern TEXT] [--fast] [--continuation TOKEN] [--text]",
+        "read PATH [--encoding NAME] [--offset N] [--limit N] [--mode lines|head|tail|semantic] [--pattern TEXT] [--fast] [--continuation TOKEN] [--text]",
     ),
     (
         "list",
@@ -37,15 +37,15 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "search",
-        "search (--literal PATTERN | --regex PATTERN) PATH... [--case-sensitive] [--invert] [--include-pattern GLOB] [--context-lines N] [--max-results N] [--locations-only | --count-only] [--include-hidden] [--respect-gitignore true|false] [--continuation TOKEN] [--text]",
+        "search (--literal PATTERN | --regex PATTERN) PATH... [--encoding NAME] [--case-sensitive] [--invert] [--include-pattern GLOB] [--context-lines N] [--max-results N] [--locations-only | --count-only] [--include-hidden] [--respect-gitignore true|false] [--continuation TOKEN] [--text]",
     ),
     (
         "overview",
-        "overview PATH [--changed-lines JSON] [--continuation TOKEN] [--text]",
+        "overview PATH [--encoding NAME] [--changed-lines JSON] [--continuation TOKEN] [--text]",
     ),
     (
         "enclosing",
-        "enclosing PATH --line N [--depth N] [--context-lines N] [--continuation TOKEN] [--text]",
+        "enclosing PATH --line N [--encoding NAME] [--depth N] [--context-lines N] [--continuation TOKEN] [--text]",
     ),
     (
         "edit",
@@ -260,6 +260,7 @@ fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
         pattern: None,
         fast: false,
         continuation: None,
+        encoding: None,
     };
     let mut options = true;
     let mut seen = std::collections::HashSet::new();
@@ -294,6 +295,9 @@ fn parse(args: Vec<OsString>) -> Result<Invocation, String> {
                 "--mode" => query.mode = Mode::try_from(value()?)?,
                 "--pattern" => query.pattern = Some(value()?),
                 "--continuation" => query.continuation = Some(value()?),
+                "--encoding" => {
+                    query.encoding = Some(crate::file::DeclaredEncoding::parse(&value()?)?)
+                }
                 "--fast" => query.fast = true,
                 _ => return Err(format!("Unexpected option {option}")),
             }
@@ -544,7 +548,8 @@ fn parse_navigation(
     let mut options = true;
     let mut seen = std::collections::HashSet::new();
     let mut changed_lines = Vec::new();
-    let (mut line, mut depth, mut context_lines, mut continuation) = (None, None, None, None);
+    let (mut line, mut depth, mut context_lines, mut continuation, mut encoding) =
+        (None, None, None, None, None);
     while let Some(arg) = args.next() {
         if options && arg == "--" {
             options = false;
@@ -570,6 +575,7 @@ fn parse_navigation(
         match option.as_str() {
             "--text" => format = Format::Text,
             "--continuation" => continuation = Some(value()?),
+            "--encoding" => encoding = Some(crate::file::DeclaredEncoding::parse(&value()?)?),
             "--changed-lines" if command == "overview" => {
                 changed_lines = serde_json::from_str(&value()?).map_err(|e| e.to_string())?;
             }
@@ -592,6 +598,7 @@ fn parse_navigation(
             absolute_file_path,
             changed_lines,
             continuation,
+            encoding,
         };
         query.validate()?;
         navigation::Query::Overview(query)
@@ -602,6 +609,7 @@ fn parse_navigation(
             depth,
             context_lines,
             continuation,
+            encoding,
         };
         query.validate()?;
         navigation::Query::Enclosing(query)
@@ -616,6 +624,7 @@ fn parse_discovery(
     use serde_json::{Map, Value, json};
     let mut fields = Map::new();
     let mut paths = Vec::new();
+    let mut encoding = None;
     let mut format = Format::Json;
     let mut options = true;
     let mut seen = std::collections::HashSet::new();
@@ -641,6 +650,10 @@ fn parse_discovery(
         let field = match option.as_str() {
             "--text" => {
                 format = Format::Text;
+                continue;
+            }
+            "--encoding" if command == "search" => {
+                encoding = Some(crate::file::DeclaredEncoding::parse(&value()?)?);
                 continue;
             }
             "--include-hidden" => json!(true),
@@ -711,8 +724,14 @@ fn parse_discovery(
         if fields.contains_key("locations_only") && fields.contains_key("count_only") {
             return Err("Choose one output mode".into());
         }
+        if encoding.is_some() && paths.len() != 1 {
+            return Err("Use --encoding with a single file path".into());
+        }
         fields.insert("paths".into(), json!(paths));
-        Command::Search(serde_json::from_value(Value::Object(fields)).map_err(|e| e.to_string())?)
+        let mut query: search::Query =
+            serde_json::from_value(Value::Object(fields)).map_err(|e| e.to_string())?;
+        query.set_encoding(encoding);
+        Command::Search(query)
     } else {
         if paths.len() != 1 {
             return Err("Supply exactly one directory".into());

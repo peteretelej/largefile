@@ -9,8 +9,8 @@ use std::{
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encodify::{base64::STANDARD_NO_PAD, utf7::MAIL};
 use encoding_rs::{
-    Decoder, DecoderResult, Encoding, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_874,
-    WINDOWS_1252, WINDOWS_1254, X_USER_DEFINED,
+    Decoder, DecoderResult, Encoding, ISO_2022_JP, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE,
+    WINDOWS_874, WINDOWS_1252, WINDOWS_1254, X_USER_DEFINED,
 };
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -468,7 +468,6 @@ pub enum EncodingSource {
 }
 
 impl EncodingSource {
-    #[allow(dead_code)]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Declared => "declared",
@@ -494,7 +493,6 @@ impl Serialize for DeclaredEncoding {
 }
 
 impl DeclaredEncoding {
-    #[allow(dead_code)]
     pub fn parse(label: &str) -> Result<Self, String> {
         let invalid = || format!("Unsupported or invalid encoding {label:?}");
         if label.is_empty()
@@ -535,6 +533,10 @@ impl DeclaredEncoding {
         Ok(Self::Text(enc))
     }
 
+    pub fn is_iso_2022_jp(self) -> bool {
+        matches!(self, Self::Text(enc) if enc == ISO_2022_JP)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Text(enc) => enc.name(),
@@ -557,12 +559,10 @@ impl DeclaredEncoding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResolvedCodec {
     pub codec: Codec,
-    #[allow(dead_code)]
     pub source: EncodingSource,
 }
 
 impl ResolvedCodec {
-    #[allow(dead_code)]
     pub fn warning(self) -> Option<&'static str> {
         (self.source != EncodingSource::Declared && self.codec.ambiguous())
             .then_some("inferred-read-only")

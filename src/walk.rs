@@ -330,6 +330,7 @@ const MAX_BATCH: usize = 4096;
 
 pub enum Traversal<'a> {
     Search(&'a FilenameGlob),
+    SearchFile(&'a FilenameGlob),
     Find,
     List(usize),
 }
@@ -641,12 +642,14 @@ impl Walk<'_> {
         let remaining = match self.traversal {
             Traversal::List(limit) => limit.saturating_sub(report.visited),
             Traversal::Find => self.config.max_files.saturating_sub(report.visited),
-            Traversal::Search(_) => self.config.max_files,
+            Traversal::Search(_) | Traversal::SearchFile(_) => self.config.max_files,
         };
         let batch_limit = match self.traversal {
             Traversal::List(_) => remaining.saturating_add(1).min(batch_cap),
             Traversal::Find => batch_cap,
-            Traversal::Search(_) => remaining.saturating_add(1).min(batch_cap),
+            Traversal::Search(_) | Traversal::SearchFile(_) => {
+                remaining.saturating_add(1).min(batch_cap)
+            }
         };
         let mut found = Children::new();
         let mut files = 0;
@@ -735,7 +738,7 @@ impl Walk<'_> {
                 }
                 continue;
             } else if !directory
-                && let Traversal::Search(include) = self.traversal
+                && let Traversal::Search(include) | Traversal::SearchFile(include) = self.traversal
                 && !include.is_match(name(&path))?
             {
                 if first {
@@ -811,7 +814,11 @@ impl Walk<'_> {
         mut visit: impl FnMut(Entry, &mut Report) -> Result<bool, String>,
     ) -> Result<(), String> {
         self.work.check()?;
-        let allow_file = matches!(self.traversal, Traversal::Search(_));
+        let allow_file = matches!(
+            self.traversal,
+            Traversal::Search(_) | Traversal::SearchFile(_)
+        );
+        let single_file = matches!(self.traversal, Traversal::SearchFile(_));
         let listing = matches!(self.traversal, Traversal::List(_));
         // A trailing slash would resolve a directory symlink before inspection on Unix.
         let meta = match fs::symlink_metadata(root.components().as_path()) {
@@ -830,6 +837,14 @@ impl Walk<'_> {
         };
         let is_link = link(&meta);
         let metadata = if is_link {
+            if single_file && !base.is_file() {
+                return Err(if base.is_dir() {
+                    "Path is a directory. Use --encoding only with a single regular file"
+                } else {
+                    "Choose a regular file"
+                }
+                .into());
+            }
             if !allow_file || !base.is_file() {
                 report.skipped_link(root);
                 report.issue(root, "directory_link");
@@ -839,6 +854,14 @@ impl Walk<'_> {
         } else {
             meta
         };
+        if single_file && !metadata.is_file() {
+            return Err(if metadata.is_dir() {
+                "Path is a directory. Use --encoding only with a single regular file"
+            } else {
+                "Choose a regular file"
+            }
+            .into());
+        }
         if base.to_str().is_none() {
             return Err("Use a UTF-8 path".into());
         }
@@ -867,7 +890,7 @@ impl Walk<'_> {
         }
         if !metadata.is_dir() {
             if metadata.is_file() {
-                if let Traversal::Search(include) = self.traversal
+                if let Traversal::Search(include) | Traversal::SearchFile(include) = self.traversal
                     && !include.is_match(name(root))?
                 {
                     report.exclude(&base);

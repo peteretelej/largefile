@@ -534,3 +534,65 @@ fn test_impossible_envelope_refusal() {
         session.close_and_wait();
     }
 }
+
+#[test]
+fn test_mcp_rejects_encoding_argument_and_keeps_headers_unchanged() {
+    let ws = TestWorkspace::new();
+    let path = ws.write_text("sample.py", "def greet():\n    return 'hi'\n");
+    let mut session = McpSession::spawn(&ws);
+
+    for tool in session.list_tools() {
+        let name = tool["name"].as_str().expect("tool name");
+        let props = tool["inputSchema"]["properties"]
+            .as_object()
+            .expect("tool properties");
+        assert!(
+            !props.contains_key("encoding"),
+            "MCP tool {name} must not expose an encoding parameter"
+        );
+    }
+
+    for (tool, args) in [
+        (
+            "read_content",
+            json!({"absolute_file_path": path, "encoding": "utf-8"}),
+        ),
+        (
+            "get_overview",
+            json!({"absolute_file_path": path, "encoding": "utf-8"}),
+        ),
+        (
+            "read_enclosing",
+            json!({"absolute_file_path": path, "line": 2, "encoding": "utf-8"}),
+        ),
+        (
+            "search",
+            json!({"paths": [path], "mode": "literal", "pattern": "greet", "encoding": "utf-8"}),
+        ),
+        (
+            "search_content",
+            json!({"absolute_file_path": path, "pattern": "greet", "encoding": "utf-8"}),
+        ),
+    ] {
+        let msg = session.call_tool_invalid_params(tool, args);
+        assert!(!msg.is_empty(), "{tool} must reject unknown encoding field");
+    }
+
+    for (tool, args) in [
+        ("read_content", json!({"absolute_file_path": path})),
+        ("get_overview", json!({"absolute_file_path": path})),
+        (
+            "read_enclosing",
+            json!({"absolute_file_path": path, "line": 2}),
+        ),
+    ] {
+        let reply = session.call_tool(tool, args);
+        assert!(
+            !reply.header.contains("encoding_source="),
+            "MCP {tool} status header must not emit encoding_source: {}",
+            reply.header
+        );
+    }
+
+    session.close_and_wait();
+}

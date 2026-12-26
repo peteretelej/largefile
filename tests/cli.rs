@@ -2968,3 +2968,716 @@ fn cli_discovery_rejects_file_as_directory_at_runtime() {
         );
     }
 }
+
+fn encode_utf16le(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() * 2);
+    for unit in text.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out
+}
+
+fn encode_utf32le(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() * 4);
+    for ch in text.chars() {
+        out.extend_from_slice(&(ch as u32).to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn cli_explicit_encoding_read_overview_enclosing_and_search() {
+    let ws = TestWorkspace::new();
+
+    // Short Shift-JIS sample: automatic inference falls back to windows-1252,
+    // while explicit --encoding shift_jis decodes exact text with declared provenance.
+    let sjis_short = b"\x93\xfa\x96\x7b\x8c\xea\n";
+    let sjis_sha = "09c6c0869c6ace4e25a384825744cd9004c0a1d706d036ace11671cfea9a010f";
+    assert_eq!(sha256_hex(sjis_short), sjis_sha);
+    ws.write_bytes("short.sjis", sjis_short);
+
+    let declared_json = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "short.sjis", "--encoding", "shift_jis"],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(declared_json["result"]["text"], "日本語\n");
+    assert_eq!(declared_json["result"]["content_hash"], sjis_sha);
+    assert_eq!(declared_json["result"]["encoding"], "Shift_JIS");
+    assert_eq!(declared_json["result"]["encoding_source"], "declared");
+    assert!(declared_json["result"]["encoding_warning"].is_null());
+
+    let declared_text_out = invoke(
+        &ws,
+        &[
+            "cli",
+            "read",
+            "short.sjis",
+            "--encoding",
+            "shift_jis",
+            "--text",
+        ],
+        None,
+    );
+    assert_eq!(declared_text_out.status.code(), Some(0));
+    let declared_text = String::from_utf8(declared_text_out.stdout).unwrap();
+    let (header, body) = declared_text.split_once('\n').unwrap();
+    assert!(header.contains("encoding=\"Shift_JIS\""), "{header}");
+    assert!(header.contains("encoding_source=\"declared\""), "{header}");
+    assert!(!header.contains("encoding_warning="), "{header}");
+    assert_eq!(body, "日本語\n\n");
+
+    let auto_json = json(&invoke(&ws, &["cli", "read", "short.sjis"], None), 0);
+    assert_eq!(auto_json["result"]["encoding"], "windows-1252");
+    assert_eq!(auto_json["result"]["encoding_source"], "inferred");
+    assert_eq!(
+        auto_json["result"]["encoding_warning"],
+        "inferred-read-only"
+    );
+
+    let auto_text_out = invoke(&ws, &["cli", "read", "short.sjis", "--text"], None);
+    assert_eq!(auto_text_out.status.code(), Some(0));
+    let auto_text = String::from_utf8(auto_text_out.stdout).unwrap();
+    let (auto_header, _) = auto_text.split_once('\n').unwrap();
+    assert!(
+        auto_header.contains("encoding=\"windows-1252\""),
+        "{auto_header}"
+    );
+    assert!(
+        auto_header.contains("encoding_source=\"inferred\""),
+        "{auto_header}"
+    );
+    assert!(
+        auto_header.contains("encoding_warning=\"inferred-read-only\""),
+        "{auto_header}"
+    );
+
+    // Provenance for BOM and detected UTF-8 reads.
+    ws.write_bytes("bom.txt", b"\xef\xbb\xbfhello\n");
+    let bom = json(&invoke(&ws, &["cli", "read", "bom.txt"], None), 0);
+    assert_eq!(bom["result"]["encoding"], "UTF-8");
+    assert_eq!(bom["result"]["encoding_source"], "bom");
+    ws.write_text("plain.txt", "hello\n");
+    let detected = json(&invoke(&ws, &["cli", "read", "plain.txt"], None), 0);
+    assert_eq!(detected["result"]["encoding"], "UTF-8");
+    assert_eq!(detected["result"]["encoding_source"], "detected");
+
+    // Shift-JIS, BOM-less UTF-16LE, and BOM-less UTF-32LE source files across
+    // read (head/tail/fast/semantic), overview, enclosing, and single-file search.
+    let sjis_py = b"def greet():\n    return \"\x93\xfa\x96\x7b\x8c\xea\"\n\ndef farewell():\n    return \"bye\"\n";
+    let utf16_py_text =
+        "def greet():\n    return \"日本語\"\n\ndef farewell():\n    return \"bye\"\n";
+    let utf32_rs_text = "fn greet() -> &'static str {\n    \"日本語\"\n}\n\nfn farewell() -> &'static str {\n    \"bye\"\n}\n";
+    ws.write_bytes("app_sjis.py", sjis_py);
+    ws.write_bytes("app_u16.py", &encode_utf16le(utf16_py_text));
+    ws.write_bytes("app_u32.rs", &encode_utf32le(utf32_rs_text));
+
+    for (file, flag_enc, canonical, needle) in [
+        ("app_sjis.py", "cp932", "Shift_JIS", "日本語"),
+        ("app_u16.py", "utf-16le", "UTF-16LE", "日本語"),
+        ("app_u32.rs", "utf-32le", "UTF-32LE", "日本語"),
+    ] {
+        for mode_args in [
+            &["--mode", "head", "--limit", "2"][..],
+            &["--mode", "head", "--fast", "--limit", "2"],
+            &["--mode", "tail", "--limit", "2"],
+            &["--mode", "tail", "--fast", "--limit", "2"],
+            &["--mode", "semantic", "--pattern", needle],
+        ] {
+            let mut args = vec!["cli", "read", file, "--encoding", flag_enc];
+            args.extend_from_slice(mode_args);
+            let res = json(&invoke(&ws, &args, None), 0);
+            assert_eq!(res["result"]["encoding"], canonical, "{file} {mode_args:?}");
+            assert_eq!(
+                res["result"]["encoding_source"], "declared",
+                "{file} {mode_args:?}"
+            );
+            assert!(
+                res["result"]["encoding_warning"].is_null(),
+                "{file} {mode_args:?}"
+            );
+            if mode_args.contains(&"head") || mode_args.contains(&"semantic") {
+                assert!(
+                    res["result"]["text"].as_str().unwrap().contains(needle),
+                    "{file} {mode_args:?}: {}",
+                    res["result"]["text"]
+                );
+            }
+        }
+
+        let ov = json(
+            &invoke(
+                &ws,
+                &["cli", "overview", file, "--encoding", flag_enc],
+                None,
+            ),
+            0,
+        );
+        assert_eq!(ov["result"]["encoding"], canonical, "{file}");
+        assert_eq!(ov["result"]["encoding_source"], "declared", "{file}");
+        assert!(ov["result"]["encoding_warning"].is_null(), "{file}");
+        assert_eq!(ov["result"]["outline_status"], "ok", "{file}");
+        assert!(
+            ov["result"]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["name"] == "greet"),
+            "{file}: {}",
+            ov["result"]["rows"]
+        );
+
+        let enc = json(
+            &invoke(
+                &ws,
+                &[
+                    "cli",
+                    "enclosing",
+                    file,
+                    "--line",
+                    "2",
+                    "--encoding",
+                    flag_enc,
+                ],
+                None,
+            ),
+            0,
+        );
+        assert_eq!(enc["result"]["encoding"], canonical, "{file}");
+        assert_eq!(enc["result"]["encoding_source"], "declared", "{file}");
+        assert!(enc["result"]["encoding_warning"].is_null(), "{file}");
+        assert!(
+            enc["result"]["text"].as_str().unwrap().contains(needle),
+            "{file}"
+        );
+
+        let srch = json(
+            &invoke(
+                &ws,
+                &[
+                    "cli",
+                    "search",
+                    "--literal",
+                    needle,
+                    file,
+                    "--encoding",
+                    flag_enc,
+                ],
+                None,
+            ),
+            0,
+        );
+        assert_eq!(srch["result"]["scope"], "complete", "{file}");
+        assert_eq!(srch["result"]["total_matches"], 1, "{file}");
+        assert_eq!(srch["result"]["rows"][0]["line"], 2, "{file}");
+    }
+
+    // Binary overview sample without --encoding emits encoding_source=null in JSON
+    // and omits encoding_source in --text; with --encoding it fails closed (exit 1).
+    ws.write_bytes("image.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
+    let bin_ov = json(&invoke(&ws, &["cli", "overview", "image.png"], None), 0);
+    assert_eq!(bin_ov["result"]["scope"], "sample");
+    assert_eq!(bin_ov["result"]["is_binary"], true);
+    assert!(bin_ov["result"]["encoding_source"].is_null());
+
+    let bin_ov_text = invoke(&ws, &["cli", "overview", "image.png", "--text"], None);
+    assert_eq!(bin_ov_text.status.code(), Some(0));
+    let bin_header = String::from_utf8(bin_ov_text.stdout).unwrap();
+    assert!(!bin_header.contains("encoding_source="), "{bin_header}");
+
+    // Fail-closed overview --encoding on binary magic, conflicting BOM, and strict decode errors.
+    ws.write_bytes("utf8bom.txt", b"\xef\xbb\xbfhello\n");
+    ws.write_bytes("bad_utf8.txt", b"\x80\x81\x82\n");
+    ws.write_bytes("bad_sjis.txt", b"\x81\x00\xff\n");
+    for (file, enc, expected_msg) in [
+        ("image.png", "utf-8", "Binary signature"),
+        ("utf8bom.txt", "shift_jis", "Byte order mark conflicts"),
+        (
+            "bad_utf8.txt",
+            "utf-8",
+            "Invalid or incomplete encoded text",
+        ),
+        (
+            "bad_sjis.txt",
+            "shift_jis",
+            "Invalid or incomplete encoded text",
+        ),
+    ] {
+        let failed = json(
+            &invoke(&ws, &["cli", "overview", file, "--encoding", enc], None),
+            1,
+        );
+        assert!(
+            failed["failure"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(expected_msg),
+            "{file} {enc}: {}",
+            failed["failure"]["message"]
+        );
+    }
+}
+
+#[test]
+fn cli_encoding_rejects_invalid_usage_stateful_fast_tail_and_search_boundaries() {
+    let ws = TestWorkspace::new();
+    ws.write_text("a.txt", "alpha\n");
+    ws.write_text("b.txt", "beta\n");
+    ws.write_bytes("iso2022.txt", b"first\n\x1b$BF|K\\8l\x1b(B\n");
+    ws.write_bytes("image.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
+    ws.write_bytes("utf8bom.txt", b"\xef\xbb\xbfhello\n");
+    ws.write_bytes("bad_utf8.txt", b"\x80\x81\x82\n");
+    ws.write_text("sub/inside.txt", "nested\n");
+    ws.write_text(".git/config", "hidden\n");
+    ws.write_text("changes.json", r#"[{"search":"alpha","replace":"omega"}]"#);
+
+    // Deceptive/invalid/duplicate/missing --encoding values exit 2 on all 4 commands.
+    for bad in [
+        "latin1",
+        "iso-8859-1",
+        "ascii",
+        "utf-16",
+        "utf-32",
+        "x-user-defined",
+        " utf-8",
+        "",
+    ] {
+        for args in [
+            &["cli", "read", "a.txt", "--encoding", bad][..],
+            &["cli", "overview", "a.txt", "--encoding", bad],
+            &[
+                "cli",
+                "enclosing",
+                "a.txt",
+                "--line",
+                "1",
+                "--encoding",
+                bad,
+            ],
+            &[
+                "cli",
+                "search",
+                "--literal",
+                "a",
+                "a.txt",
+                "--encoding",
+                bad,
+            ],
+        ] {
+            let out = invoke(&ws, args, None);
+            assert_eq!(out.status.code(), Some(2), "{args:?}");
+            assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+        }
+    }
+
+    // Duplicate --encoding and unsupported commands reject with exit 2.
+    let hash = sha256_hex(b"alpha\n");
+    for args in [
+        &[
+            "cli",
+            "read",
+            "a.txt",
+            "--encoding",
+            "utf-8",
+            "--encoding",
+            "utf-8",
+        ][..],
+        &["cli", "overview", "a.txt", "--encoding"],
+        &["cli", "enclosing", "a.txt", "--line", "1", "--encoding"],
+        &[
+            "cli",
+            "search",
+            "--literal",
+            "a",
+            "a.txt",
+            "b.txt",
+            "--encoding",
+            "utf-8",
+        ],
+        &[
+            "cli",
+            "edit",
+            "a.txt",
+            "--changes",
+            "changes.json",
+            "--encoding",
+            "utf-8",
+        ],
+        &[
+            "cli",
+            "revert",
+            "a.txt",
+            "--backup-id",
+            "id",
+            "--apply",
+            "--expected-hash",
+            hash.as_str(),
+            "--encoding",
+            "utf-8",
+        ],
+        &["cli", "list", "sub", "--encoding", "utf-8"],
+        &[
+            "cli",
+            "find",
+            "sub",
+            "--pattern",
+            "*",
+            "--encoding",
+            "utf-8",
+        ],
+    ] {
+        let out = invoke(&ws, args, None);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+    }
+
+    // Stateful ISO-2022-JP rejects --fast --mode tail (exit 2) while verified tail succeeds.
+    let fast_tail = invoke(
+        &ws,
+        &[
+            "cli",
+            "read",
+            "iso2022.txt",
+            "--mode",
+            "tail",
+            "--fast",
+            "--limit",
+            "1",
+            "--encoding",
+            "iso-2022-jp",
+        ],
+        None,
+    );
+    assert_eq!(fast_tail.status.code(), Some(2));
+    assert!(fast_tail.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&fast_tail.stderr).contains("ISO-2022-JP"));
+
+    let verified_tail = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "read",
+                "iso2022.txt",
+                "--mode",
+                "tail",
+                "--limit",
+                "1",
+                "--encoding",
+                "iso-2022-jp",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(verified_tail["result"]["encoding"], "ISO-2022-JP");
+    assert_eq!(verified_tail["result"]["encoding_source"], "declared");
+    assert_eq!(verified_tail["result"]["text"], "日本語\n");
+
+    // search --encoding rejects directories (including ignored/hidden .git) and dir symlinks with exit 1.
+    let dir_link = ws.path("sub_link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(ws.path("sub"), &dir_link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(ws.path("sub"), &dir_link).unwrap();
+
+    for target in ["sub", ".git", "sub_link"] {
+        let failed = json(
+            &invoke(
+                &ws,
+                &[
+                    "cli",
+                    "search",
+                    "--literal",
+                    "nested",
+                    target,
+                    "--encoding",
+                    "utf-8",
+                ],
+                None,
+            ),
+            1,
+        );
+        assert!(
+            failed["failure"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("directory"),
+            "{target}: {}",
+            failed["failure"]["message"]
+        );
+    }
+
+    // search --encoding fails closed (exit 1) on binary magic, BOM conflict, and decode errors.
+    for (file, enc, expected) in [
+        ("image.png", "utf-8", "Binary signature"),
+        ("utf8bom.txt", "shift_jis", "Byte order mark conflicts"),
+        (
+            "bad_utf8.txt",
+            "utf-8",
+            "Invalid or incomplete encoded text",
+        ),
+    ] {
+        let failed = json(
+            &invoke(
+                &ws,
+                &["cli", "search", "--literal", "x", file, "--encoding", enc],
+                None,
+            ),
+            1,
+        );
+        assert!(
+            failed["failure"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{file} {enc}: {}",
+            failed["failure"]["message"]
+        );
+    }
+}
+
+#[test]
+fn cli_continuations_reject_cross_codec_and_provenance_switches() {
+    let ws = TestWorkspace::new();
+    // ASCII source is valid under UTF-8, Shift_JIS, and windows-1252 with identical raw bytes.
+    let mut py = String::new();
+    for i in 0..40 {
+        py.push_str(&format!(
+            "def func_{i:02}():\n    return \"needle payload line {i:02} {}\"\n\n",
+            "x".repeat(40)
+        ));
+    }
+    ws.write_text("big.py", &py);
+
+    // 1. read (verified lines and --fast --mode head)
+    for extra in [&[][..], &["--mode", "head", "--fast"]] {
+        let mut p1_args = vec!["cli", "read", "big.py", "--encoding", "utf-8"];
+        p1_args.extend_from_slice(extra);
+        let page1 = json(&invoke(&ws, &p1_args, Some(650)), 0);
+        let token = page1["result"]["continuation"]
+            .as_str()
+            .expect("clipped read continuation");
+
+        // Same encoding resumes cleanly.
+        let mut ok_args = p1_args.clone();
+        ok_args.extend(["--continuation", token]);
+        let _ = json(&invoke(&ws, &ok_args, Some(650)), 0);
+
+        // Switching to another declared encoding fails (exit 1).
+        let mut diff_args = vec![
+            "cli",
+            "read",
+            "big.py",
+            "--encoding",
+            "windows-1252",
+            "--continuation",
+            token,
+        ];
+        diff_args.extend_from_slice(extra);
+        let _ = json(&invoke(&ws, &diff_args, Some(650)), 1);
+
+        // Switching from declared to automatic fails (exit 1).
+        let mut auto_args = vec!["cli", "read", "big.py", "--continuation", token];
+        auto_args.extend_from_slice(extra);
+        let _ = json(&invoke(&ws, &auto_args, Some(650)), 1);
+
+        // Switching from automatic to declared fails (exit 1).
+        let mut auto_p1_args = vec!["cli", "read", "big.py"];
+        auto_p1_args.extend_from_slice(extra);
+        let auto_p1 = json(&invoke(&ws, &auto_p1_args, Some(650)), 0);
+        let auto_token = auto_p1["result"]["continuation"]
+            .as_str()
+            .expect("clipped auto read continuation");
+        let mut decl_resume = vec![
+            "cli",
+            "read",
+            "big.py",
+            "--encoding",
+            "utf-8",
+            "--continuation",
+            auto_token,
+        ];
+        decl_resume.extend_from_slice(extra);
+        let _ = json(&invoke(&ws, &decl_resume, Some(650)), 1);
+    }
+
+    // 2. read --mode semantic and enclosing over a long function body
+    let mut long_fn = String::from("def big_section():\n");
+    for i in 0..40 {
+        long_fn.push_str(&format!(
+            "    v_{i:02} = \"semantic enclosing content line {i:02} {}\"\n",
+            "y".repeat(30)
+        ));
+    }
+    ws.write_text("section.py", &long_fn);
+
+    for base in [
+        &[
+            "cli",
+            "read",
+            "section.py",
+            "--mode",
+            "semantic",
+            "--offset",
+            "2",
+        ][..],
+        &["cli", "enclosing", "section.py", "--line", "2"],
+    ] {
+        let mut decl_args = base.to_vec();
+        decl_args.extend(["--encoding", "utf-8"]);
+        let p1 = json(&invoke(&ws, &decl_args, Some(650)), 0);
+        let token = p1["result"]["continuation"]
+            .as_str()
+            .expect("clipped nav read continuation");
+
+        let mut same = decl_args.clone();
+        same.extend(["--continuation", token]);
+        let _ = json(&invoke(&ws, &same, Some(650)), 0);
+
+        let mut other = base.to_vec();
+        other.extend(["--encoding", "shift_jis", "--continuation", token]);
+        let _ = json(&invoke(&ws, &other, Some(650)), 1);
+
+        let mut auto = base.to_vec();
+        auto.extend(["--continuation", token]);
+        let _ = json(&invoke(&ws, &auto, Some(650)), 1);
+    }
+
+    // 3. overview
+    let ov1 = json(
+        &invoke(
+            &ws,
+            &["cli", "overview", "big.py", "--encoding", "utf-8"],
+            Some(900),
+        ),
+        0,
+    );
+    let ov_token = ov1["result"]["continuation"]
+        .as_str()
+        .expect("clipped overview continuation");
+    let _ = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "overview",
+                "big.py",
+                "--encoding",
+                "utf-8",
+                "--continuation",
+                ov_token,
+            ],
+            Some(900),
+        ),
+        0,
+    );
+    let _ = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "overview",
+                "big.py",
+                "--encoding",
+                "windows-1252",
+                "--continuation",
+                ov_token,
+            ],
+            Some(900),
+        ),
+        1,
+    );
+    let _ = json(
+        &invoke(
+            &ws,
+            &["cli", "overview", "big.py", "--continuation", ov_token],
+            Some(900),
+        ),
+        1,
+    );
+
+    // 4. search
+    let srch1 = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "search",
+                "--literal",
+                "needle",
+                "big.py",
+                "--encoding",
+                "utf-8",
+                "--max-results",
+                "5",
+            ],
+            None,
+        ),
+        0,
+    );
+    let srch_token = srch1["result"]["continuation"]
+        .as_str()
+        .expect("clipped search continuation");
+    let _ = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "search",
+                "--literal",
+                "needle",
+                "big.py",
+                "--encoding",
+                "utf-8",
+                "--max-results",
+                "5",
+                "--continuation",
+                srch_token,
+            ],
+            None,
+        ),
+        0,
+    );
+    let _ = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "search",
+                "--literal",
+                "needle",
+                "big.py",
+                "--encoding",
+                "shift_jis",
+                "--max-results",
+                "5",
+                "--continuation",
+                srch_token,
+            ],
+            None,
+        ),
+        1,
+    );
+    let _ = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "search",
+                "--literal",
+                "needle",
+                "big.py",
+                "--max-results",
+                "5",
+                "--continuation",
+                srch_token,
+            ],
+            None,
+        ),
+        1,
+    );
+}

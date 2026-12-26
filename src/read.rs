@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    file::{BLOCK, CHANGED, Codec, INVALID, Scan, Source},
+    file::{
+        BLOCK, CHANGED, Codec, DeclaredEncoding, EncodingSource, INVALID, ResolvedCodec, Scan,
+        Source,
+    },
     server::Work,
 };
 
@@ -52,6 +55,8 @@ pub struct Query {
     pub fast: bool,
     #[serde(skip_serializing)]
     pub continuation: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<DeclaredEncoding>,
 }
 
 impl Query {
@@ -65,6 +70,12 @@ impl Query {
         }
         if self.fast && !matches!(self.mode, Mode::Head | Mode::Tail) {
             return Err("Use fast only with head or tail".into());
+        }
+        if self.fast
+            && self.mode == Mode::Tail
+            && self.encoding.is_some_and(DeclaredEncoding::is_iso_2022_jp)
+        {
+            return Err("Use verified tail mode (without --fast) for stateful ISO-2022-JP".into());
         }
         if let Some(pattern) = &self.pattern
             && (!matches!(self.mode, Mode::Lines | Mode::Semantic)
@@ -101,6 +112,7 @@ pub struct Page {
 #[derive(Serialize)]
 pub struct ReadFacts {
     pub encoding: &'static str,
+    pub encoding_source: EncodingSource,
     pub encoding_warning: Option<&'static str>,
     pub scope: &'static str,
     pub content_hash: Option<String>,
@@ -433,9 +445,9 @@ pub fn run(query: Query, work: &Work<'_>, bytes: usize) -> Result<Page, String> 
     if end.is_some_and(|end| end != source.end) {
         return Err(STALE.into());
     }
-    let codecs = source.codecs()?;
-    for codec in codecs {
-        let result = read(&query, &mut source, codec, cursor.as_ref(), bytes, work);
+    let codecs = source.resolve_codecs(query.encoding)?;
+    for resolved in codecs {
+        let result = read(&query, &mut source, resolved, cursor.as_ref(), bytes, work);
         work.check()?;
         source.verify(query.fast)?;
         match result {
@@ -449,11 +461,12 @@ pub fn run(query: Query, work: &Work<'_>, bytes: usize) -> Result<Page, String> 
 fn read(
     query: &Query,
     source: &mut Source,
-    codec: Codec,
+    resolved: ResolvedCodec,
     cursor: Option<&Cursor>,
     bytes: usize,
     work: &Work<'_>,
 ) -> Result<Page, String> {
+    let codec = resolved.codec;
     let tail = query.mode == Mode::Tail;
     let start = if query.fast && tail {
         tail_start(source, codec, query.limit, work)?
@@ -476,7 +489,8 @@ fn read(
     let position = cursor.map_or(0, |c| c.1);
     // A later fast head page may require a different codec. Bind the
     // delivered UTF-8 prefix so a retry must reproduce it byte for byte.
-    let encoding = (!query.fast || tail).then_some(codec.name());
+    let encoding = (!query.fast || tail || query.encoding.is_some())
+        .then_some((resolved.codec.name(), resolved.source));
     let binding = Sha256::new().chain_update(work.cursor_domain).chain_update(
         serde_json::to_vec(&(query, source.id, source.end, start, encoding, first))
             .map_err(|_| STALE)?,
@@ -516,8 +530,9 @@ fn read(
     }
     let total = lines.total();
     let facts = ReadFacts {
-        encoding: codec.name(),
-        encoding_warning: codec.ambiguous().then_some("inferred-read-only"),
+        encoding: resolved.codec.name(),
+        encoding_source: resolved.source,
+        encoding_warning: resolved.warning(),
         scope: if query.fast { "window" } else { "complete" },
         content_hash: (!query.fast).then(|| scan.hash.clone()),
         total_lines: (!query.fast).then_some(total),
@@ -609,6 +624,7 @@ mod tests {
             pattern: None,
             fast: false,
             continuation: None,
+            encoding: None,
         }
     }
 
@@ -700,8 +716,8 @@ mod tests {
         let mut q = query(&path, Mode::Tail);
         q.fast = true;
         q.limit = 1;
-        let codec = source.codecs().unwrap()[0];
-        let page = read(&q, &mut source, codec, None, 100, &work()).unwrap();
+        let resolved = source.resolve_codecs(None).unwrap()[0];
+        let page = read(&q, &mut source, resolved, None, 100, &work()).unwrap();
         assert_eq!(page.text, "last");
         assert!(source.verify(true).is_ok());
         assert!(source.verify(false).is_err());
