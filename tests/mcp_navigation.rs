@@ -61,7 +61,7 @@ fn assert_window(page: &ToolReply, first: usize) {
 fn check_definition(session: &mut McpSession, path: &Path, label: &str, first: usize, last: usize) {
     let raw = fs::read_to_string(path).unwrap();
     let hash = sha256_hex(raw.as_bytes());
-    let source = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let source = raw.replace("\r\n", "\n");
     let expected = lines(&source, first, last);
     let pattern = expected.lines().next().unwrap().trim();
     let span = format!("{first}-{last}");
@@ -109,6 +109,76 @@ fn check_definition(session: &mut McpSession, path: &Path, label: &str, first: u
 
 const HEADER: &str = "typedef int Count;\nconst char *title(void);\nvoid (*callback)(void);\nstruct Foo *f(void) {\n    return 0;\n}\n";
 const SCRIPT: &str = "interface Shape {\n val width: Int\n fun area(): Int {\n val local = 0\n return local\n }\n}\n";
+
+#[test]
+fn git_lines_select_the_changed_definition_and_statement() {
+    let ws = TestWorkspace::new();
+    let mut session = McpSession::spawn(&ws);
+    for (source, line, last) in [
+        ("def bare():\r    x = 1\n    return 2\n", 2, 2),
+        ("def bare():\r\n    x = 1\r\n    return 2\r\n", 3, 3),
+        ("\u{feff}def bare():\r    x = 1\n    return 2", 2, 2),
+    ] {
+        let path = ws.write_text("sample.py", source);
+        let expected = source.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+        let search = session.call_tool(
+            "search",
+            json!({"paths":[path], "mode":"literal","pattern":"return 2","locations_only":true}),
+        );
+        assert!(search.body.ends_with(&format!("{line}:5")));
+        let (status, selected) = session.read_content(&path, json!({"offset":line,"limit":1}));
+        assert_eq!(selected, lines(&expected, line, line));
+        assert_eq!(selected.trim(), "return 2");
+        assert_eq!(status["content_hash"], sha256_hex(source.as_bytes()));
+        let overview = session.call_tool(
+            "get_overview",
+            json!({"absolute_file_path":path, "changed_lines":[[line,line]]}),
+        );
+        assert_eq!(
+            overview.body,
+            format!("1-{last} function modified def bare()\n")
+        );
+        let enclosed = session.call_tool(
+            "read_enclosing",
+            json!({"absolute_file_path":path,"line":line}),
+        );
+        assert_eq!(enclosed.field("enclosing_symbol"), "def bare()");
+        assert_eq!(enclosed.body, expected);
+    }
+    let path = ws.write_text(
+        "two.py",
+        "def first():\r    x = 1\n    return 2\n\ndef second():\r    x = 1\n    return 2\n",
+    );
+    let overview = session.call_tool(
+        "get_overview",
+        json!({"absolute_file_path":path, "changed_lines":[[5,5,"added"]]}),
+    );
+    assert_eq!(
+        overview.body,
+        "1-2 function - def first()\n4-5 function modified def second()\n"
+    );
+    let (status, body) = session.read_content(&path, json!({"mode":"semantic","offset":5}));
+    assert_eq!(status["enclosing_symbol"], "def second()");
+    assert_eq!(body, "def second():\r    x = 1\n    return 2\n");
+    session.close_and_wait();
+}
+
+#[test]
+fn semantic_literal_distinguishes_headings_on_one_source_line() {
+    let ws = TestWorkspace::new();
+    let mut session = McpSession::spawn(&ws);
+    let text = "# One\r# Two\nbody\n";
+    let path = ws.write_text("sections.md", text);
+    let (status, body) = session.read_content(&path, json!({"mode":"semantic","pattern":"# Two"}));
+    assert_eq!(status["match_line"], "1");
+    assert_eq!(status["enclosing_symbol"], "# Two");
+    assert_eq!(status["span"], "1-2");
+    assert_eq!(body, text);
+    let (status, body) = session.read_content(&path, json!({"mode":"semantic","offset":1}));
+    assert_eq!(status["enclosing_symbol"], "# One");
+    assert_eq!(body, "# One\r# Two\n");
+    session.close_and_wait();
+}
 
 #[test]
 fn test_navigation_grammars_all_languages() {
@@ -163,7 +233,7 @@ fn test_navigation_grammars_all_languages() {
             &ws.write_text(file, &source),
             "function Render()",
             2,
-            4,
+            3,
         );
     }
     check_definition(&mut session, &ws.write_text("api.H", HEADER), "f()", 4, 6);
@@ -660,6 +730,9 @@ fn test_navigation_continuations_encoding_warnings_and_window_metadata() {
             }
             _ => unreachable!(),
         }
+        let mut altered = request.clone();
+        altered["encoding"] = json!("utf8");
+        assert_bad_cursor(&mut session, name, altered);
         let mut altered = request.clone();
         altered[key] = changed;
         assert_bad_cursor(&mut session, name, altered);

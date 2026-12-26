@@ -262,10 +262,15 @@ impl ServerHandler for Server {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        let encoding = serde_json::json!({
+            "type":"string", "minLength":1,
+            "description":"Strict source encoding for one file. Omit to detect. Legacy mappings use encoding_rs and can differ from other decoders."
+        });
         let schema = object(serde_json::json!({
             "type": "object", "required": ["absolute_file_path"], "additionalProperties": false,
             "properties": {
                 "absolute_file_path": {"type": "string"},
+                "encoding": encoding,
                 "offset": {"type": "integer", "minimum": 1, "default": 1},
                 "limit": {"type": "integer", "minimum": 1, "default": 100},
                 "mode": {"type": "string", "enum": ["lines", "head", "tail", "semantic"], "default": "lines"},
@@ -275,13 +280,14 @@ impl ServerHandler for Server {
             }
         }));
         let tool = Tool::new("read_content",
-            "Read text directly by one-based line range, head or tail. Semantic mode reads a definition or Markdown section at offset with a context fallback, ignoring limit. Verified by default with raw SHA-256. Returned text uses LF endings.",
+            "Read one-based lines, head or tail. LF ends a line. CRLF returns LF and lone CR is data. Semantic mode reads a definition or Markdown section at offset with a context fallback, ignoring limit. Verified by default with raw SHA-256.",
             schema).with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false));
         let mut tools = vec![tool];
         let overview = object(serde_json::json!({
             "type":"object","required":["absolute_file_path"],"additionalProperties":false,
             "properties":{
                 "absolute_file_path":{"type":"string"},
+                "encoding": encoding,
                 "changed_lines":{"type":"array","description":"Inclusive [start,end] or [start,end,type] ranges. Defaults to modified.","items":{
                     "type":"array","minItems":2,"maxItems":3,
                     "prefixItems":[{"type":"integer","minimum":1},{"type":"integer","minimum":1},{"type":"string","enum":["added","modified","removed"]}]
@@ -293,6 +299,7 @@ impl ServerHandler for Server {
             "type":"object","required":["absolute_file_path","line"],"additionalProperties":false,
             "properties":{
                 "absolute_file_path":{"type":"string"},
+                "encoding": encoding,
                 "line":{"type":"integer","minimum":1},
                 "depth":{"type":"integer","minimum":1,"default":1},
                 "context_lines":{"type":"integer","minimum":1,"default":40},
@@ -321,6 +328,7 @@ impl ServerHandler for Server {
             );
         }
         let search = serde_json::json!({
+            "encoding": encoding,
             "paths":{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},
             "pattern":{"type":"string","minLength":1,"maxLength":8192},
             "mode":{"type":"string","enum":["literal","regex"]},
@@ -346,7 +354,7 @@ impl ServerHandler for Server {
         for (name, description, mut props, required) in [
             (
                 "search",
-                "Search matching lines in absolute files or directories. Use explicit literal text or Rust regex. Results group by one-based root and relative path. Follow continuation for clipped evidence.",
+                "Search LF-delimited lines in absolute files or directories. Use literal text or Rust regex. For inferred_encoding, retry the file with a known encoding. Follow continuation for clipped evidence.",
                 search,
                 vec!["paths", "pattern", "mode"],
             ),
@@ -387,6 +395,7 @@ impl ServerHandler for Server {
             "additionalProperties": false,
             "properties": {
                 "absolute_file_path": {"type": "string", "minLength": 1},
+                "encoding": encoding,
                 "pattern": {"type": "string", "minLength": 1, "maxLength": 8192},
                 "regex": {"type": "boolean", "default": false},
                 "case_sensitive": {"type": "boolean", "default": false},
@@ -504,7 +513,7 @@ impl ServerHandler for Server {
                         cancelled: &|| context.ct.is_cancelled(),
                         deadline,
                         timed: true,
-                        cursor_domain: b"",
+                        cursor_domain: b"largefile-mcp:lf",
                     };
                     mutate(query, &work, &budget, &config)
                 }
@@ -513,7 +522,7 @@ impl ServerHandler for Server {
                         cancelled: &|| context.ct.is_cancelled(),
                         deadline,
                         timed: !matches!(request.name.as_ref(), "list_directory" | "find_files"),
-                        cursor_domain: b"",
+                        cursor_domain: b"largefile-mcp:lf",
                     };
                     dispatch(request, &work, &budget, &config)
                 }

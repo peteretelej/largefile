@@ -14,7 +14,7 @@
           "arguments": {"absolute_file_path":{"path":"logs/recent events.log"}},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=1 end_line=9 lines_returned=9 slice=complete delivery=complete\na\nb\nc\nd\ne\nf\ng\nA.*z\nend"
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=8 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=1 end_line=8 lines_returned=8 slice=complete delivery=complete\na\nb\nc\rd\ne\nf\ng\nA.*z\nend"
             }
           }
         },
@@ -23,7 +23,7 @@
           "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"offset":2,"limit":2},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=2 end_line=3 lines_returned=2 slice=complete delivery=complete\nb\nc\n"
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=8 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=2 end_line=3 lines_returned=2 slice=complete delivery=complete\nb\nc\rd\n"
             }
           }
         },
@@ -32,7 +32,7 @@
           "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"mode":"head","limit":2},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\na\nb\n"
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=8 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\na\nb\n"
             }
           }
         },
@@ -46,7 +46,7 @@
           },
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-8 offset=ignored scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=8 end_line=9 lines_returned=2 slice=complete delivery=complete\nA.*z\nend"
+              "/content/0/text": "encoding=UTF-8 offset=ignored scope=complete total_lines=8 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=7 end_line=8 lines_returned=2 slice=complete delivery=complete\nA.*z\nend"
             }
           }
         },
@@ -60,7 +60,7 @@
           },
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-8 offset=ignored match_line=8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=3 end_line=8 lines_returned=6 slice=complete delivery=complete\nc\nd\ne\nf\ng\nA.*z\n"
+              "/content/0/text": "encoding=UTF-8 offset=ignored match_line=7 scope=complete total_lines=8 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=2 end_line=7 lines_returned=6 slice=complete delivery=complete\nb\nc\rd\ne\nf\ng\nA.*z\n"
             }
           }
         },
@@ -69,7 +69,7 @@
           "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"pattern":"A.*","limit":1},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-8 match_line=8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=8 end_line=8 lines_returned=1 slice=complete delivery=complete\nA.*z\n"
+              "/content/0/text": "encoding=UTF-8 match_line=7 scope=complete total_lines=8 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=7 end_line=7 lines_returned=1 slice=complete delivery=complete\nA.*z\n"
             }
           }
         },
@@ -111,7 +111,7 @@
           "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"offset":99},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=9 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=99 end_line=9 lines_returned=0 slice=complete delivery=complete"
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=8 content_hash=624c2b13124591df9a3857a263bdc73b1c90b431fe8e89c37bd269f5c8626220 start_line=99 end_line=8 lines_returned=0 slice=complete delivery=complete"
             }
           }
         },
@@ -153,7 +153,7 @@
           "arguments": {"absolute_file_path":{"path":"logs/recent events.log"},"mode":"tail","limit":2},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=10 content_hash=a74113563f9c7274603be275d70f9af829e37f11edbabf3fa6f07fc4d6b0dec7 start_line=9 end_line=10 lines_returned=2 slice=complete delivery=complete\nend\nnew event\n"
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=9 content_hash=a74113563f9c7274603be275d70f9af829e37f11edbabf3fa6f07fc4d6b0dec7 start_line=8 end_line=9 lines_returned=2 slice=complete delivery=complete\nend\nnew event\n"
             }
           }
         },
@@ -907,7 +907,7 @@
           "arguments": {"absolute_file_path":{"path":"utf8.txt"}},
           "expect": {
             "match": {
-              "/content/0/text": "^scope=complete encoding=UTF-8 content_hash=30099e46318087a434ca6ef8d1713f647a086ced55318b5505859c4196642615 total_lines=3 .*is_binary=false file_size=23 line_count=3 "
+              "/content/0/text": "^scope=complete encoding=UTF-8 content_hash=30099e46318087a434ca6ef8d1713f647a086ced55318b5505859c4196642615 total_lines=2 .*is_binary=false file_size=23 line_count=2 "
             }
           }
         },
@@ -916,7 +916,7 @@
           "arguments": {"absolute_file_path":{"path":"utf8.txt"},"limit":3},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=3 content_hash=30099e46318087a434ca6ef8d1713f647a086ced55318b5505859c4196642615 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\none\ncafé ☕\nfinal"
+              "/content/0/text": "encoding=UTF-8 scope=complete total_lines=2 content_hash=30099e46318087a434ca6ef8d1713f647a086ced55318b5505859c4196642615 start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\none\ncafé ☕\rfinal"
             }
           }
         },
@@ -925,7 +925,7 @@
           "arguments": {"absolute_file_path":{"path":"u16le.txt"}},
           "expect": {
             "match": {
-              "/content/0/text": "^scope=complete encoding=UTF-16LE content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b total_lines=3 .*is_binary=false file_size=36 line_count=3 "
+              "/content/0/text": "^scope=complete encoding=UTF-16LE content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b total_lines=2 .*is_binary=false file_size=36 line_count=2 "
             }
           }
         },
@@ -934,7 +934,7 @@
           "arguments": {"absolute_file_path":{"path":"u16le.txt"},"limit":3},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-16LE scope=complete total_lines=3 content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\none\ncafé ☕\nfinal"
+              "/content/0/text": "encoding=UTF-16LE scope=complete total_lines=2 content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\none\ncafé ☕\rfinal"
             }
           }
         },
@@ -943,7 +943,7 @@
           "arguments": {"absolute_file_path":{"path":"u16le.txt"},"mode":"head","limit":1},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-16LE scope=complete total_lines=3 content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
+              "/content/0/text": "encoding=UTF-16LE scope=complete total_lines=2 content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
             }
           }
         },
@@ -952,7 +952,7 @@
           "arguments": {"absolute_file_path":{"path":"u16le.txt"},"mode":"tail","limit":1},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-16LE scope=complete total_lines=3 content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b start_line=3 end_line=3 lines_returned=1 slice=complete delivery=complete\nfinal"
+              "/content/0/text": "encoding=UTF-16LE scope=complete total_lines=2 content_hash=5314bcaa23e7eb58ab55f331da60b9d144b6508e2da820b77736c422dcd8f63b start_line=2 end_line=2 lines_returned=1 slice=complete delivery=complete\ncafé ☕\rfinal"
             }
           }
         },
@@ -961,7 +961,7 @@
           "arguments": {"absolute_file_path":{"path":"u16be.txt"}},
           "expect": {
             "match": {
-              "/content/0/text": "^scope=complete encoding=UTF-16BE content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 total_lines=3 .*is_binary=false file_size=36 line_count=3 "
+              "/content/0/text": "^scope=complete encoding=UTF-16BE content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 total_lines=2 .*is_binary=false file_size=36 line_count=2 "
             }
           }
         },
@@ -970,7 +970,7 @@
           "arguments": {"absolute_file_path":{"path":"u16be.txt"},"limit":3},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-16BE scope=complete total_lines=3 content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\none\ncafé ☕\nfinal"
+              "/content/0/text": "encoding=UTF-16BE scope=complete total_lines=2 content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\none\ncafé ☕\rfinal"
             }
           }
         },
@@ -979,7 +979,7 @@
           "arguments": {"absolute_file_path":{"path":"u16be.txt"},"mode":"head","limit":1},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-16BE scope=complete total_lines=3 content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
+              "/content/0/text": "encoding=UTF-16BE scope=complete total_lines=2 content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
             }
           }
         },
@@ -988,7 +988,7 @@
           "arguments": {"absolute_file_path":{"path":"u16be.txt"},"mode":"tail","limit":1},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-16BE scope=complete total_lines=3 content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 start_line=3 end_line=3 lines_returned=1 slice=complete delivery=complete\nfinal"
+              "/content/0/text": "encoding=UTF-16BE scope=complete total_lines=2 content_hash=2437ca9ad71aac3cf26c2ba5009152fa2bcaba62935ace04a0f68ef3f2a7f6f9 start_line=2 end_line=2 lines_returned=1 slice=complete delivery=complete\ncafé ☕\rfinal"
             }
           }
         },
@@ -997,7 +997,7 @@
           "arguments": {"absolute_file_path":{"path":"u32le.txt"}},
           "expect": {
             "match": {
-              "/content/0/text": "^scope=complete encoding=UTF-32LE content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c total_lines=3 .*is_binary=false file_size=72 line_count=3 "
+              "/content/0/text": "^scope=complete encoding=UTF-32LE content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c total_lines=2 .*is_binary=false file_size=72 line_count=2 "
             }
           }
         },
@@ -1006,7 +1006,7 @@
           "arguments": {"absolute_file_path":{"path":"u32le.txt"},"limit":3},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-32LE scope=complete total_lines=3 content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\none\ncafé ☕\nfinal"
+              "/content/0/text": "encoding=UTF-32LE scope=complete total_lines=2 content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\none\ncafé ☕\rfinal"
             }
           }
         },
@@ -1015,7 +1015,7 @@
           "arguments": {"absolute_file_path":{"path":"u32le.txt"},"mode":"head","limit":1},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-32LE scope=complete total_lines=3 content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
+              "/content/0/text": "encoding=UTF-32LE scope=complete total_lines=2 content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
             }
           }
         },
@@ -1024,7 +1024,7 @@
           "arguments": {"absolute_file_path":{"path":"u32le.txt"},"mode":"tail","limit":1},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-32LE scope=complete total_lines=3 content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c start_line=3 end_line=3 lines_returned=1 slice=complete delivery=complete\nfinal"
+              "/content/0/text": "encoding=UTF-32LE scope=complete total_lines=2 content_hash=80a0ae40441fca5fdcea2256d57dd11ca2217bfde26275f86f6d9e89b279006c start_line=2 end_line=2 lines_returned=1 slice=complete delivery=complete\ncafé ☕\rfinal"
             }
           }
         },
@@ -1033,7 +1033,7 @@
           "arguments": {"absolute_file_path":{"path":"u32be.txt"}},
           "expect": {
             "match": {
-              "/content/0/text": "^scope=complete encoding=UTF-32BE content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 total_lines=3 .*is_binary=false file_size=72 line_count=3 "
+              "/content/0/text": "^scope=complete encoding=UTF-32BE content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 total_lines=2 .*is_binary=false file_size=72 line_count=2 "
             }
           }
         },
@@ -1042,7 +1042,7 @@
           "arguments": {"absolute_file_path":{"path":"u32be.txt"},"limit":3},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-32BE scope=complete total_lines=3 content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\none\ncafé ☕\nfinal"
+              "/content/0/text": "encoding=UTF-32BE scope=complete total_lines=2 content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\none\ncafé ☕\rfinal"
             }
           }
         },
@@ -1051,7 +1051,7 @@
           "arguments": {"absolute_file_path":{"path":"u32be.txt"},"mode":"head","limit":1},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-32BE scope=complete total_lines=3 content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
+              "/content/0/text": "encoding=UTF-32BE scope=complete total_lines=2 content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 start_line=1 end_line=1 lines_returned=1 slice=complete delivery=complete\none\n"
             }
           }
         },
@@ -1060,7 +1060,7 @@
           "arguments": {"absolute_file_path":{"path":"u32be.txt"},"mode":"tail","limit":1},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-32BE scope=complete total_lines=3 content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 start_line=3 end_line=3 lines_returned=1 slice=complete delivery=complete\nfinal"
+              "/content/0/text": "encoding=UTF-32BE scope=complete total_lines=2 content_hash=31e08cecab3aa479df4404628af3a03af18a0efde8f009f7b0f63838d8d027f6 start_line=2 end_line=2 lines_returned=1 slice=complete delivery=complete\ncafé ☕\rfinal"
             }
           }
         },
@@ -1151,7 +1151,7 @@
           "arguments": {"absolute_file_path":{"path":"u16le.txt"},"mode":"tail","limit":1,"fast":true},
           "expect": {
             "values": {
-              "/content/0/text": "encoding=UTF-16LE scope=window observed_end=36 validation=local-only distant_changes=unchecked slice=complete delivery=complete\nfinal"
+              "/content/0/text": "encoding=UTF-16LE scope=window observed_end=36 validation=local-only distant_changes=unchecked slice=complete delivery=complete\ncafé ☕\rfinal"
             }
           }
         }
@@ -2687,7 +2687,7 @@
           "arguments": {"absolute_file_path":{"path":"u16le.txt"}},
           "expect": {
             "match": {
-              "/content/0/text": "^encoding=UTF-16LE scope=complete total_lines=3 content_hash=[0-9a-f]{64} start_line=1 end_line=3 lines_returned=3 slice=complete delivery=complete\\none\\ntea 🍵\\nfinal$"
+              "/content/0/text": "^encoding=UTF-16LE scope=complete total_lines=2 content_hash=[0-9a-f]{64} start_line=1 end_line=2 lines_returned=2 slice=complete delivery=complete\\none\\ntea 🍵\\rfinal$"
             }
           }
         },

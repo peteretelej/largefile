@@ -45,6 +45,153 @@ fn assert_tool_error(session: &mut McpSession, path: &Path, mut args: Value, rea
 }
 
 #[test]
+fn ambiguous_nuls_require_a_declaration_to_establish_absence() {
+    let ws = TestWorkspace::new();
+    let mut session = McpSession::spawn(&ws);
+    let bytes: Vec<_> = "日本語αβ\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let path = ws.write_bytes("wide.txt", &bytes);
+    let mut args = json!({"paths":[path],"mode":"literal","pattern":"日本語"});
+    let auto = session.call_tool("search", args.clone());
+    assert_eq!(auto.field("scope"), "incomplete");
+    assert_eq!(auto.field("issue"), "ambiguous_nul");
+    assert_eq!(auto.field("skipped"), "1");
+    assert!(!auto.has("total_matches"));
+    args["encoding"] = json!("utf-16le");
+    let hit = session.call_tool("search", args);
+    assert_eq!(hit.field("total_matches"), "1");
+    assert!(hit.body.contains("1:1 日本語"));
+    session.close_and_wait();
+}
+
+#[test]
+fn declared_decoding_and_search_coverage() {
+    let ws = TestWorkspace::new();
+    let mut session = McpSession::spawn(&ws);
+    let bytes = b"\x93\xfa\x96\x7b\x8c\xea\n";
+    let path = ws.write_bytes("short.txt", bytes);
+    let args = json!({"paths":[path],"mode":"literal","pattern":"日本語"});
+    let auto = session.call_tool("search", args.clone());
+    assert_eq!(auto.field("scope"), "incomplete");
+    assert_eq!(auto.field("encoding_warning"), "inferred-read-only");
+    assert_eq!(auto.field("issue"), "inferred_encoding");
+    assert_eq!(auto.field("observed_matches"), "0");
+    assert!(!auto.has("total_matches"));
+    for mode in ["lines", "semantic"] {
+        let err = session.read_error(&path, json!({"pattern":"日本語","mode":mode}));
+        assert!(
+            err.contains("scope=incomplete") && err.contains("windows-1252"),
+            "{err}"
+        );
+    }
+    let mut declared = args;
+    declared["encoding"] = json!("shift_jis");
+    let hit = session.call_tool("search", declared.clone());
+    assert_eq!(hit.field("total_matches"), "1");
+    assert!(hit.body.contains("1:1 日本語"));
+    for paths in [json!([ws.root()]), json!([path, path])] {
+        declared["paths"] = paths;
+        session.call_tool_invalid_params("search", declared.clone());
+    }
+    let err = session.call_tool_err("edit_content",json!({"absolute_file_path":path,"preview":true,"changes":[{"search":"日本語","replace":"text"}]}));
+    assert!(
+        err.contains("committed=false") && err.contains("Invalid or incomplete encoded text"),
+        "{err}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    for (raw, encoding, expected) in [
+        (bytes.as_slice(), "shift_jis", "日本語\n"),
+        (bytes, "windows-1252", "“ú–{Œê\n"),
+        (b"\x81\x60", "shift_jis", "\u{ff5e}"),
+        (b"\x81\x60", "cp932", "\u{ff5e}"),
+        (b"\x87\x40", "shift_jis", "\u{2460}"),
+        (b"\x87\x40", "cp932", "\u{2460}"),
+        (b"\x80", "windows-1252", "€"),
+        (b"\x81", "windows-1252", "\u{81}"),
+        (b"\x80", "gbk", "€"),
+        (b"\xef\xbb\xbf", "utf8", ""),
+        (b"\xef\xbb\xbf\xef\xbb\xbf", "utf8", "\u{feff}"),
+    ] {
+        fs::write(&path, raw).unwrap();
+        let (status, text) = session.read_content(&path, json!({"encoding":encoding}));
+        assert_eq!(text, expected);
+        assert_eq!(status["encoding_source"], "declared");
+        assert_eq!(status["content_hash"], sha256_hex(raw));
+        assert_eq!(
+            status["total_lines"],
+            expected.split_inclusive('\n').count().to_string()
+        );
+    }
+    for raw in [b"\x81".as_slice(), b"\xef\xbb\xbftext", b"GIF89aXYZ"] {
+        fs::write(&path, raw).unwrap();
+        for (tool, args) in [
+            (
+                "read_content",
+                json!({"absolute_file_path":path,"encoding":"shift_jis"}),
+            ),
+            (
+                "get_overview",
+                json!({"absolute_file_path":path,"encoding":"shift_jis"}),
+            ),
+            (
+                "search",
+                json!({"paths":[path],"mode":"literal","pattern":"text","encoding":"shift_jis"}),
+            ),
+        ] {
+            session.call_tool_err(tool, args);
+        }
+    }
+    session.close_and_wait();
+}
+
+#[test]
+fn lone_cr_across_blocks_and_declared_pages() {
+    let ws = TestWorkspace::new();
+    let mut session = McpSession::spawn_with_env(&ws, &[("LARGEFILE_MAX_OUTPUT_BYTES", "1100")]);
+    let raw = format!("{}\r日\r\r\nb\rc\r", "a".repeat(32767));
+    let path = ws.write_text("paged.txt", &raw);
+    let mut args = json!({"encoding":"utf8"});
+    let mut all = String::new();
+    loop {
+        let (status, body) = session.read_content(&path, args.clone());
+        assert_eq!(status["total_lines"], "2");
+        all.push_str(&body);
+        let first = args.get("continuation").is_none();
+        if !resume(&mut args, &status, all.len()) {
+            break;
+        }
+        if first {
+            session.read_error(&path, json!({"continuation":args["continuation"]}));
+            session.read_error(
+                &path,
+                json!({"continuation":args["continuation"],"encoding":"utf8","mode":"tail"}),
+            );
+        }
+    }
+    assert_eq!(all, raw.replace("\r\n", "\n"));
+    for fast in [false, true] {
+        assert_eq!(
+            session
+                .read_content(&path, json!({"mode":"tail","limit":1,"fast":fast}))
+                .1,
+            "b\rc\r"
+        );
+    }
+    let mut search = json!({"paths":[path],"mode":"literal","pattern":"\r","encoding":"utf8","max_results":1,"locations_only":true});
+    let hit = session.call_tool("search", search.clone());
+    assert!(hit.body.ends_with("1:32768"));
+    search["continuation"] = json!(hit.field("continuation"));
+    let next = session.call_tool("search", search.clone());
+    assert!(next.body.ends_with("2:2"));
+    search.as_object_mut().unwrap().remove("encoding");
+    session.call_tool_invalid_params("search", search);
+    session.close_and_wait();
+}
+
+#[test]
 fn test_decoded_reads_and_late_codec_retries() {
     let ws = TestWorkspace::new();
     let mut session = McpSession::spawn(&ws);
@@ -81,7 +228,7 @@ fn test_decoded_reads_and_late_codec_retries() {
     ] {
         fs::write(&path, &raw).unwrap();
         let hash = sha256_hex(&raw);
-        let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
+        let normalized = decoded.replace("\r\n", "\n");
         let lines: Vec<_> = normalized.split_inclusive('\n').collect();
         for (mode, limit, expected) in [
             ("lines", 100, normalized.as_str()),
@@ -293,9 +440,9 @@ fn test_ranges_patterns_and_validation() {
     }
     fs::write(&path, b"a\r\nb\nc\rd\ne\nf\ng\nA.*z\nend").unwrap();
     for (mode, start, end, expected) in [
-        ("lines", "3", "4", "c\nd\n"),
+        ("lines", "3", "4", "c\rd\ne\n"),
         ("head", "1", "2", "a\nb\n"),
-        ("tail", "8", "9", "A.*z\nend"),
+        ("tail", "7", "8", "A.*z\nend"),
     ] {
         let args = json!({"mode": mode, "offset": 3, "limit": 2});
         let (status, text) = session.read_content(&path, args);
@@ -303,20 +450,20 @@ fn test_ranges_patterns_and_validation() {
         assert_eq!(status["start_line"], start);
         assert_eq!(status["end_line"], end);
         assert_eq!(status["lines_returned"], "2");
-        assert_eq!(status["total_lines"], "9");
+        assert_eq!(status["total_lines"], "8");
         assert_eq!(
             status.get("offset").map(String::as_str),
             (mode != "lines").then_some("ignored")
         );
     }
-    for (limit, start, expected) in [(6, "3", "c\nd\ne\nf\ng\nA.*z\n"), (1, "8", "A.*z\n")] {
+    for (limit, start, expected) in [(6, "2", "b\nc\rd\ne\nf\ng\nA.*z\n"), (1, "7", "A.*z\n")] {
         let args = json!({"pattern": "A.*", "offset": 99, "limit": limit});
         let (status, text) = session.read_content(&path, args);
         assert_eq!(text, expected);
         assert_eq!(status["offset"], "ignored");
-        assert_eq!(status["match_line"], "8");
+        assert_eq!(status["match_line"], "7");
         assert_eq!(status["start_line"], start);
-        assert_eq!(status["end_line"], "8");
+        assert_eq!(status["end_line"], "7");
         assert_eq!(status["lines_returned"], limit.to_string());
     }
     assert_tool_error(&mut session, &path, json!({"pattern": "a.*"}), "not found");
@@ -513,7 +660,6 @@ fn test_multiblock_mixed_newline_cross_tool_line_alignment() {
     let ws = TestWorkspace::new();
     let mut session = McpSession::spawn(&ws);
     let mut raw = String::new();
-    let mut markers = Vec::new();
     for line in 1usize..=8_000 {
         let value = match line {
             4_200 => "connection-marker",
@@ -521,9 +667,6 @@ fn test_multiblock_mixed_newline_cross_tool_line_alignment() {
             _ => "ordinary",
         };
         let row = format!("{line:04} 文 {value:<44}");
-        if value != "ordinary" {
-            markers.push((line, value, format!("{row}\n")));
-        }
         raw.push_str(&row);
         if line == 600 {
             raw.push_str(&"x".repeat(BLOCK - 1 - raw.len()));
@@ -536,9 +679,15 @@ fn test_multiblock_mixed_newline_cross_tool_line_alignment() {
     let hash = sha256_hex(raw.as_bytes());
     let overview = session.call_tool("get_overview", json!({"absolute_file_path": path}));
     assert_eq!(overview.usize_field("file_size"), raw.len());
-    assert_eq!(overview.usize_field("total_lines"), 8_000);
+    let normalized = raw.replace("\r\n", "\n");
+    let lines: Vec<_> = normalized.split_inclusive('\n').collect();
+    assert_eq!(overview.usize_field("total_lines"), lines.len());
     assert_eq!(overview.field("content_hash"), hash);
-    for (line, marker, expected) in markers {
+    for marker in ["connection-marker", "HTTP-marker"] {
+        let index = lines.iter().position(|s| s.contains(marker)).unwrap();
+        let line = index + 1;
+        let expected = lines[index];
+        let column = expected.split_once(marker).unwrap().0.chars().count() + 1;
         let search = session.call_tool(
             "search",
             json!({"paths": [path], "mode": "literal", "pattern": marker, "locations_only": true}),
@@ -546,7 +695,10 @@ fn test_multiblock_mixed_newline_cross_tool_line_alignment() {
         assert_eq!(search.field("scope"), "complete");
         assert_eq!(search.usize_field("total_matches"), 1);
         assert_eq!(search.usize_field("shown"), 1);
-        assert_eq!(search.body.lines().nth(1).unwrap(), format!("{line}:8"));
+        assert_eq!(
+            search.body.lines().nth(1).unwrap(),
+            format!("{line}:{column}")
+        );
         for args in [
             json!({"offset": line, "limit": 1}),
             json!({"pattern": marker, "limit": 1}),
@@ -557,7 +709,7 @@ fn test_multiblock_mixed_newline_cross_tool_line_alignment() {
             assert_eq!(status["start_line"], line.to_string());
             assert_eq!(status["end_line"], line.to_string());
             assert_eq!(status["lines_returned"], "1");
-            assert_eq!(status["total_lines"], "8000");
+            assert_eq!(status["total_lines"], lines.len().to_string());
             assert_eq!(status["content_hash"], hash);
             if matched {
                 assert_eq!(status["match_line"], line.to_string());

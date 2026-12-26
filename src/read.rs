@@ -16,6 +16,17 @@ const STALE: &str = "Invalid or stale continuation. Restart without continuation
 const BAD_CURSOR: &str = "Invalid or stale continuation. Restart without continuation";
 pub const NO_MATCH: &str = "Literal pattern not found. Check spelling and case";
 
+pub fn no_match(resolved: ResolvedCodec) -> String {
+    if resolved.warning().is_some() {
+        format!(
+            "No match under inferred encoding {}. Specify the source encoding to verify",
+            resolved.codec.name()
+        )
+    } else {
+        NO_MATCH.into()
+    }
+}
+
 #[derive(Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase", try_from = "String")]
 pub enum Mode {
@@ -55,7 +66,11 @@ pub struct Query {
     pub fast: bool,
     #[serde(skip_serializing)]
     pub continuation: Option<String>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "DeclaredEncoding::deserialize_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub encoding: Option<DeclaredEncoding>,
 }
 
@@ -80,7 +95,7 @@ impl Query {
         if let Some(pattern) = &self.pattern
             && (!matches!(self.mode, Mode::Lines | Mode::Semantic)
                 || pattern.is_empty()
-                || pattern.contains(['\r', '\n']))
+                || pattern.contains('\n'))
         {
             return Err("Use a nonempty single-line pattern in lines or semantic mode".into());
         }
@@ -182,42 +197,30 @@ impl Page {
     }
 }
 
-// A line may span any number of chunks. Emit it in pieces, folding endings
-// only for display and keeping a pending LF across block boundaries.
 #[derive(Default)]
 pub struct Lines {
     count: u64,
-    skip_lf: bool,
     partial: bool,
 }
 
 impl Lines {
     pub fn feed(
         &mut self,
-        mut text: &str,
+        text: &str,
         mut visit: impl FnMut(u64, &str, bool) -> Result<(), String>,
     ) -> Result<(), String> {
-        if text.is_empty() {
-            return Ok(());
-        }
-        if self.skip_lf {
-            text = text.strip_prefix('\n').unwrap_or(text);
-            self.skip_lf = false;
-        }
-        while !text.is_empty() {
-            let end = text.find(['\r', '\n']).unwrap_or(text.len());
-            let (piece, rest) = text.split_at(end);
-            let complete = !rest.is_empty();
-            visit(self.count + 1, piece, complete)?;
-            self.partial = !complete;
-            if !complete {
-                break;
-            }
-            self.count += 1;
-            text = &rest[1..];
-            if rest.starts_with('\r') {
-                self.skip_lf = text.is_empty();
-                text = text.strip_prefix('\n').unwrap_or(text);
+        for piece in text.split_inclusive('\n') {
+            if let Some(body) = piece.strip_suffix('\n') {
+                visit(
+                    self.count + 1,
+                    body.strip_suffix('\r').unwrap_or(body),
+                    true,
+                )?;
+                self.count += 1;
+                self.partial = false;
+            } else {
+                visit(self.count + 1, piece, false)?;
+                self.partial = true;
             }
         }
         Ok(())
@@ -271,20 +274,13 @@ fn tail_start(
     mut limit: u64,
     work: &Work<'_>,
 ) -> Result<u64, String> {
-    // In UTF-7 a direct CR may be followed by a shifted LF. Decode one
-    // earlier physical line to establish the first logical boundary.
-    if matches!(codec, Codec::Utf7) {
-        limit = limit.saturating_add(1);
-    }
-    let cr = codec.newline(b'\r');
     let lf = codec.newline(b'\n');
-    let width = cr.len();
+    let width = lf.len();
     let mut buf = vec![0; BLOCK];
     let mut pos = source.end;
     if !pos.is_multiple_of(width as u64) {
         return Err(INVALID.into());
     }
-    let mut was_lf = false;
     while pos > 0 {
         work.check()?;
         let size = pos.min(BLOCK as u64) as usize;
@@ -292,13 +288,12 @@ fn tail_start(
         source.read_at(pos, &mut buf[..size])?;
         for (i, unit) in buf[..size].chunks_exact(width).enumerate().rev() {
             let after = pos + ((i + 1) * width) as u64;
-            if after < source.end && (unit == lf || unit == cr && !was_lf) {
+            if after < source.end && unit == lf {
                 limit -= 1;
                 if limit == 0 {
                     return Ok(after);
                 }
             }
-            was_lf = unit == lf;
         }
     }
     Ok(0)
@@ -306,7 +301,7 @@ fn tail_start(
 
 fn locate(
     source: &mut Source,
-    codec: Codec,
+    resolved: ResolvedCodec,
     start: u64,
     query: &Query,
     work: &Work<'_>,
@@ -314,7 +309,7 @@ fn locate(
     let mut lines = Lines::default();
     let mut matcher = Literal::default();
     let mut hit = None;
-    let scan = source.stream(work, codec, start, |text| {
+    let scan = source.stream(work, resolved.codec, start, |text| {
         lines.feed(text, |line, piece, complete| {
             if hit.is_none()
                 && let Some(pattern) = &query.pattern
@@ -337,7 +332,7 @@ fn locate(
         if source.fingerprint(work, start, scan.until)? != scan {
             return Err(CHANGED.into());
         }
-        return Err(NO_MATCH.into());
+        return Err(no_match(resolved));
     };
     Ok((first, hit, scan))
 }
@@ -477,7 +472,7 @@ fn read(
     let mut reference = None;
     let first = if query.pattern.is_some() || tail && (!query.fast || matches!(codec, Codec::Utf7))
     {
-        let (line, found, scan) = locate(source, codec, start, query, work)?;
+        let (line, found, scan) = locate(source, resolved, start, query, work)?;
         reference = Some(scan);
         hit = found;
         line
@@ -552,9 +547,7 @@ fn read(
         fallback: None,
     };
     let mut status = format!("encoding={}", facts.encoding);
-    if let Some(warning) = facts.encoding_warning {
-        status.push_str(&format!(" encoding_warning={warning}"));
-    }
+    resolved.append_provenance(&mut status);
     if facts.offset_ignored {
         status.push_str(" offset=ignored");
     }
@@ -670,8 +663,8 @@ mod tests {
             let mut q = query(file.path(), Mode::Lines);
             q.pattern = Some("a🙂".into());
             let page = run(q, &work(), BLOCK + 30).unwrap();
-            assert_eq!(page.text, format!("{}🙂\nfound\n", "a".repeat(prefix)));
-            assert!(page.status.contains("total_lines=4"));
+            assert_eq!(page.text, format!("{}🙂\nfound\ra\n", "a".repeat(prefix)));
+            assert!(page.status.contains("total_lines=3"));
         }
         let text = format!("{}\r\n{}z", "x".repeat(BLOCK - 1), "a".repeat(BLOCK - 2));
         fs::write(file.path(), &text).unwrap();

@@ -30,11 +30,13 @@ pub fn grammar(ext: &str) -> Option<Language> {
 
 pub fn outline(
     text: &str,
+    source: &str,
     ext: &str,
     language: Language,
     work: &Work<'_>,
 ) -> Result<Vec<Symbol>, &'static str> {
-    let source = Arc::<str>::from(text);
+    // Parser-only CR to LF substitutions preserve byte offsets into the source.
+    let source = Arc::<str>::from(source);
     let mut parser = Parser::new();
     parser
         .set_language(&language)
@@ -314,16 +316,20 @@ mod tests {
     use super::*;
     use crate::navigation::enclosing;
 
+    fn parse_source(text: &str, ext: &str, work: &Work<'_>) -> Result<Vec<Symbol>, &'static str> {
+        outline(text, text, ext, grammar(ext).unwrap(), work)
+    }
+
     #[test]
     fn cancellation_interrupts_parsing_before_traversal() {
         let input = "fn sample() {}\n".repeat(2000);
         let work = Work::for_test(&|| true);
-        let result = outline(&input, "rs", grammar("rs").unwrap(), &work);
+        let result = parse_source(&input, "rs", &work);
         assert_eq!(result.err(), Some("parse_interrupted"));
     }
 
     #[test]
-    fn go_structs_and_interfaces_appear_in_outline() {
+    fn go_structs_and_interfaces_appear_in_parse_source() {
         let source = r#"package demo
 
 type Daemon struct {
@@ -346,7 +352,7 @@ type (
 )
 "#;
         let work = Work::for_test(&|| false);
-        let symbols = outline(source, "go", grammar("go").unwrap(), &work).unwrap();
+        let symbols = parse_source(source, "go", &work).unwrap();
         let summary: Vec<_> = symbols
             .iter()
             .map(|s| (s.kind, s.label.as_str(), s.first, s.last))
@@ -366,7 +372,7 @@ type (
             "/tests/test_data/go/docker-daemon.go"
         ))
         .unwrap();
-        let daemon_symbols = outline(&daemon, "go", grammar("go").unwrap(), &work).unwrap();
+        let daemon_symbols = parse_source(&daemon, "go", &work).unwrap();
         assert!(daemon_symbols.iter().any(|s| s.kind == "struct"
             && s.label == "struct Daemon"
             && s.first == 99
@@ -374,7 +380,7 @@ type (
     }
 
     #[test]
-    fn rust_enums_and_traits_appear_in_outline() {
+    fn rust_enums_and_traits_appear_in_parse_source() {
         let source = r#"enum Color {
     Red,
     Blue,
@@ -393,7 +399,7 @@ impl Runner for Worker {
 }
 "#;
         let work = Work::for_test(&|| false);
-        let symbols = outline(source, "rs", grammar("rs").unwrap(), &work).unwrap();
+        let symbols = parse_source(source, "rs", &work).unwrap();
         let summary: Vec<_> = symbols
             .iter()
             .map(|s| (s.kind, s.label.as_str(), s.first, s.last, s.parent))
@@ -417,7 +423,7 @@ impl Runner for Worker {
         let parse_fixture = |rel: &str, ext: &str| -> Vec<Symbol> {
             let path = format!("{}/tests/test_data/{rel}", env!("CARGO_MANIFEST_DIR"));
             let text = std::fs::read_to_string(path).unwrap();
-            outline(&text, ext, grammar(ext).unwrap(), &work).unwrap()
+            parse_source(&text, ext, &work).unwrap()
         };
         fn summary(items: &[Symbol]) -> Vec<(&'static str, &str, u64)> {
             items
@@ -554,13 +560,7 @@ impl Runner for Worker {
         );
 
         // Secondary extensions: .psm1, .bash, and C++ header/source aliases.
-        let psm1 = outline(
-            "function Test-Module { 1 }\n",
-            "psm1",
-            grammar("psm1").unwrap(),
-            &work,
-        )
-        .unwrap();
+        let psm1 = parse_source("function Test-Module { 1 }\n", "psm1", &work).unwrap();
         assert_eq!(
             summary(&psm1),
             vec![("function", "function Test-Module", 1)]
@@ -577,10 +577,9 @@ impl Runner for Worker {
         );
 
         for ext in ["cc", "cxx", "hpp", "hh", "hxx"] {
-            let items = outline(
+            let items = parse_source(
                 "namespace pkg { struct Item { int id() { return 1; } }; }\n",
                 ext,
-                grammar(ext).unwrap(),
                 &work,
             )
             .unwrap();
@@ -596,10 +595,10 @@ impl Runner for Worker {
         }
 
         // Java @interface, enum, and constructor AST extraction.
-        let java = outline(
+        let java = parse_source(
             "@interface Transactional {\n    int timeout() default 0;\n}\nenum Status { OK, FAIL }\nclass Service {\n    Service(int id) {}\n}\n",
             "java",
-            grammar("java").unwrap(),
+
             &work,
         )
         .unwrap();
@@ -629,7 +628,7 @@ impl Runner for Worker {
             ("kt", "fun broken(:\n"),
         ] {
             assert_eq!(
-                outline(broken, ext, grammar(ext).unwrap(), &work).err(),
+                parse_source(broken, ext, &work).err(),
                 Some("syntax_error"),
                 "{ext}"
             );
@@ -639,7 +638,7 @@ impl Runner for Worker {
     #[test]
     fn declarators_name_precedence_ruby_receivers_kotlin_properties_and_preprocessors() {
         let work = Work::for_test(&|| false);
-        let parse = |ext: &str, src: &str| outline(src, ext, grammar(ext).unwrap(), &work).unwrap();
+        let parse = |ext: &str, src: &str| parse_source(src, ext, &work).unwrap();
         fn summary(items: &[Symbol]) -> Vec<(&'static str, &str, u64, u64)> {
             items
                 .iter()

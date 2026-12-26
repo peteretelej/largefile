@@ -17,7 +17,7 @@ use crate::{
     walk,
 };
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const COMMANDS: &[(&str, &str)] = &[
     (
         "info",
@@ -115,6 +115,7 @@ struct FailureDetail<'a> {
 
 #[derive(Serialize)]
 struct ExplicitEncodingInfo {
+    legacy_decoder: &'static str,
     flag: &'static str,
     commands: Vec<&'static str>,
     search_scope: &'static str,
@@ -634,7 +635,6 @@ fn parse_discovery(
     use serde_json::{Map, Value, json};
     let mut fields = Map::new();
     let mut paths = Vec::new();
-    let mut encoding = None;
     let mut format = Format::Json;
     let mut options = true;
     let mut seen = std::collections::HashSet::new();
@@ -662,10 +662,7 @@ fn parse_discovery(
                 format = Format::Text;
                 continue;
             }
-            "--encoding" if command == "search" => {
-                encoding = Some(crate::file::DeclaredEncoding::parse(&value()?)?);
-                continue;
-            }
+            "--encoding" if command == "search" => json!(value()?),
             "--include-hidden" => json!(true),
             "--respect-gitignore" => match value()?.as_str() {
                 "true" => json!(true),
@@ -734,13 +731,12 @@ fn parse_discovery(
         if fields.contains_key("locations_only") && fields.contains_key("count_only") {
             return Err("Choose one output mode".into());
         }
-        if encoding.is_some() && paths.len() != 1 {
+        if fields.contains_key("encoding") && paths.len() != 1 {
             return Err("Use --encoding with a single file path".into());
         }
         fields.insert("paths".into(), json!(paths));
-        let mut query: search::Query =
+        let query: search::Query =
             serde_json::from_value(Value::Object(fields)).map_err(|e| e.to_string())?;
-        query.set_encoding(encoding);
         Command::Search(query)
     } else {
         if paths.len() != 1 {
@@ -835,6 +831,7 @@ fn info(format: Format, config: &Config) -> Result<Vec<u8>, String> {
         compatible_extractors: vec![outline::COMPATIBILITY],
         extractor_policy: outline::Policy::from_config(config),
         explicit_encoding: ExplicitEncodingInfo {
+            legacy_decoder: "encoding_rs",
             flag: "--encoding",
             commands: vec!["read", "overview", "enclosing", "search"],
             search_scope: "single_file",
@@ -1188,7 +1185,16 @@ fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> PageResult {
     let mut path_state = lookup.query.path().map(|_| "out_of_set");
     let mut omission = None;
     let mut path_identity = serde_json::Value::Null;
+    let mut inferred = false;
     let consume = |member: &outline::Member| {
+        if lookup.query.path().is_none_or(|path| path == member.path)
+            && member
+                .identity
+                .as_ref()
+                .is_some_and(|id| id.encoding_warning.is_some())
+        {
+            inferred = true;
+        }
         if lookup.query.path() == Some(member.path.as_str()) {
             omission = member.omission;
             path_identity =
@@ -1226,7 +1232,12 @@ fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> PageResult {
     let total = page.total;
     let mut metadata = outline_metadata(&summary, saved)?;
     metadata["observed_matches"] = serde_json::json!(total);
-    metadata["total_matches"] = serde_json::json!((summary.omitted == 0).then_some(total));
+    if inferred {
+        metadata["scope"] = serde_json::json!("incomplete");
+        metadata["encoding_warning"] = serde_json::json!("inferred-read-only");
+    }
+    metadata["total_matches"] =
+        serde_json::json!((summary.omitted == 0 && !inferred).then_some(total));
     metadata["path"] = serde_json::json!(lookup.query.path());
     metadata["path_status"] = serde_json::json!(path_state);
     metadata["path_omission"] = serde_json::json!(omission);
@@ -1235,7 +1246,7 @@ fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> PageResult {
         "matched"
     } else if matches!(path_state, Some("omitted" | "out_of_set")) {
         "unavailable"
-    } else if path_state.is_none() && summary.omitted != 0 {
+    } else if inferred || path_state.is_none() && summary.omitted != 0 {
         "unknown"
     } else {
         "no_match"
@@ -1358,26 +1369,27 @@ fn search_page(page: &search::Page, format: Format, budget: usize) -> PageResult
                 Ok(value)
             })
             .collect::<Result<Vec<_>, String>>()?;
-        render_rows(
-            "search",
-            serde_json::json!({
-                "scope": page.scope,
-                "total_matches": (page.scope == "complete").then_some(page.observed),
-                "observed_matches": (page.scope != "complete").then_some(page.observed),
-                "files_searched": page.files,
-                "report": report,
-                "incomplete": incomplete,
-                "shown": n,
-                "delivery": delivery,
-                "continuation": continuation,
-                "omitted_line": omitted_line,
-                "snippets": compact.then_some("omitted"),
-                "follow_up": compact.then_some("read"),
-                "tree": "live",
-            }),
-            &rows,
-            format,
-        )
+        let mut metadata = serde_json::json!({
+            "scope": page.scope,
+            "total_matches": (page.scope == "complete").then_some(page.observed),
+            "observed_matches": (page.scope != "complete").then_some(page.observed),
+            "files_searched": page.files,
+            "report": report,
+            "incomplete": incomplete,
+            "shown": n,
+            "delivery": delivery,
+            "continuation": continuation,
+            "omitted_line": omitted_line,
+            "snippets": compact.then_some("omitted"),
+            "follow_up": compact.then_some("read"),
+            "tree": "live",
+        });
+        if let Some(codec) = page.codec {
+            metadata["encoding"] = serde_json::json!(codec.codec.name());
+            metadata["encoding_source"] = serde_json::json!(codec.source);
+            metadata["encoding_warning"] = serde_json::json!(codec.warning());
+        }
+        render_rows("search", metadata, &rows, format)
     };
     fit_rows(page.len(), budget, page.first_provisional(), |n| {
         render(n, false)

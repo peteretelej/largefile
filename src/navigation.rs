@@ -36,7 +36,11 @@ pub struct Enclosing {
     pub context_lines: Option<u64>,
     #[serde(skip_serializing)]
     pub continuation: Option<String>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "DeclaredEncoding::deserialize_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub encoding: Option<DeclaredEncoding>,
 }
 
@@ -48,7 +52,11 @@ pub struct Overview {
     pub changed_lines: Vec<Range>,
     #[serde(skip_serializing)]
     pub continuation: Option<String>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "DeclaredEncoding::deserialize_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub encoding: Option<DeclaredEncoding>,
 }
 
@@ -393,26 +401,45 @@ impl Document {
         })
     }
 
-    fn symbols(
-        &self,
-        ext: &str,
-        enabled: bool,
-        work: &Work<'_>,
-    ) -> Result<Vec<Symbol>, &'static str> {
-        if matches!(ext, "md" | "markdown") {
+    fn parse(&self, ext: &str, enabled: bool, work: &Work<'_>) -> Result<Parsed, &'static str> {
+        let parse = |text: &str, total| {
+            if matches!(ext, "md" | "markdown") {
+                if self.over_limit {
+                    return Err("size_limit");
+                }
+                return markdown(text, total, work);
+            }
+            let language = syntax::grammar(ext).ok_or("unsupported_language")?;
+            if !enabled {
+                return Err("disabled");
+            }
             if self.over_limit {
                 return Err("size_limit");
             }
-            return markdown(&self.text, self.total, work);
+            syntax::outline(text, &self.text, ext, language, work)
+        };
+        // These grammars treat bare CR as a line break. Project parser rows
+        // back onto the LF lines used for source selection and change marks.
+        if !matches!(ext, "py" | "md" | "markdown" | "js" | "jsx" | "ts" | "tsx")
+            || self.over_limit
+            || !self.text.contains('\r')
+        {
+            return Ok(Parsed {
+                symbols: parse(&self.text, self.total)?,
+                extra: Vec::new(),
+            });
         }
-        let language = syntax::grammar(ext).ok_or("unsupported_language")?;
-        if !enabled {
-            return Err("disabled");
-        }
-        if self.over_limit {
-            return Err("size_limit");
-        }
-        syntax::outline(&self.text, ext, language, work)
+        let extra: Vec<_> = self
+            .text
+            .split_inclusive(['\r', '\n'])
+            .enumerate()
+            .filter_map(|(i, part)| part.ends_with('\r').then_some(i as u64 + 1))
+            .collect();
+        let text = self.text.replace('\r', "\n");
+        Ok(Parsed {
+            symbols: parse(&text, text.lines().count() as u64)?,
+            extra,
+        })
     }
 
     fn fallback(&self, ext: &str, limit: usize) -> Vec<Symbol> {
@@ -459,6 +486,47 @@ pub fn enclosing_index<'a>(
     index
 }
 
+struct Parsed {
+    symbols: Vec<Symbol>,
+    extra: Vec<u64>,
+}
+
+impl Parsed {
+    fn source_line(&self, row: u64) -> u64 {
+        row - self.extra.partition_point(|&end| end < row) as u64
+    }
+
+    fn project(&mut self) {
+        if self.extra.is_empty() {
+            return;
+        }
+        let mut symbols = std::mem::take(&mut self.symbols);
+        for symbol in &mut symbols {
+            symbol.first = self.source_line(symbol.first);
+            symbol.last = self.source_line(symbol.last);
+        }
+        self.symbols = symbols;
+        self.extra.clear();
+    }
+
+    fn into_symbols(mut self) -> Vec<Symbol> {
+        self.project();
+        self.symbols
+    }
+
+    fn select_row(&mut self, doc: &Document, target: &Target<'_>) -> Option<u64> {
+        // A literal can distinguish siblings sharing one source line.
+        if let Some(pattern) = target.pattern
+            && !self.extra.is_empty()
+        {
+            let at = doc.text.find(pattern)?;
+            return Some(doc.text[..at].matches(['\r', '\n']).count() as u64 + 1);
+        }
+        self.project();
+        Some(doc.hit.unwrap_or(target.line))
+    }
+}
+
 fn enclosing(items: &[Symbol], line: u64, depth: u64) -> Option<&Symbol> {
     let index = enclosing_index(
         items.iter().map(|s| (s.kind, s.first, s.last, s.parent)),
@@ -497,7 +565,9 @@ pub fn extract(
             }
             other => other?,
         };
-        let symbols = doc.symbols(ext, config.enable_tree_sitter, work);
+        let symbols = doc
+            .parse(ext, config.enable_tree_sitter, work)
+            .map(Parsed::into_symbols);
         if let Err(reason) = symbols
             && (reason == "parse_interrupted" || work.check().is_err())
         {
@@ -635,13 +705,12 @@ impl Target<'_> {
         &self,
         doc: &Document,
         ext: &str,
-        result: Result<Vec<Symbol>, &'static str>,
+        mut result: Result<Parsed, &'static str>,
     ) -> Selection {
         let line = doc.hit.unwrap_or(self.line);
-        if let Some(symbol) = result
-            .as_ref()
-            .ok()
-            .and_then(|s| enclosing(s, line, self.depth))
+        if let Ok(parsed) = &mut result
+            && let Some(row) = parsed.select_row(doc, self)
+            && let Some(symbol) = enclosing(&parsed.symbols, row, self.depth)
         {
             let mode = self.mode;
             let title = if let Some(level) = symbol.kind.strip_prefix('h') {
@@ -656,8 +725,8 @@ impl Target<'_> {
                 symbol.label.clone()
             };
             Selection {
-                first: symbol.first,
-                last: symbol.last,
+                first: parsed.source_line(symbol.first),
+                last: parsed.source_line(symbol.last),
                 mode,
                 symbol: Some(title),
                 fallback: None,
@@ -824,7 +893,7 @@ fn run_inner(
                 }
                 source.verify(false)?;
                 if pattern.is_some() {
-                    return Err(read::NO_MATCH.into());
+                    return Err(read::no_match(resolved));
                 }
                 return Err(format!(
                     "Line {line} is beyond end of file ({} lines)",
@@ -832,7 +901,7 @@ fn run_inner(
                 ));
             }
         }
-        let result = doc.symbols(&ext, config.enable_tree_sitter, work);
+        let result = doc.parse(&ext, config.enable_tree_sitter, work);
         work.check()?;
         let id = (query, source.id, resolved.codec.name(), resolved.source);
         let page = if let Some(target) = target {
@@ -861,9 +930,7 @@ fn run_inner(
                 "scope={} encoding={} content_hash={hash} total_lines={total}",
                 facts.scope, facts.encoding
             );
-            if let Some(warning) = facts.encoding_warning {
-                status.push_str(&format!(" encoding_warning={warning}"));
-            }
+            resolved.append_provenance(&mut status);
             if let Some(line) = facts.match_line {
                 status.push_str(&format!(" match_line={line}"));
                 if facts.offset_ignored {
@@ -913,9 +980,7 @@ fn run_inner(
                 doc.scan.hash,
                 doc.total
             );
-            if let Some(warning) = resolved.warning() {
-                status.push_str(&format!(" encoding_warning={warning}"));
-            }
+            resolved.append_provenance(&mut status);
             if source.fingerprint(work, 0, source.end)? != doc.scan {
                 return Err(file::CHANGED.into());
             }
@@ -923,10 +988,10 @@ fn run_inner(
             let mut fallback_limit = None;
             let outline_status;
             let items = match result {
-                Ok(items) => {
+                Ok(parsed) => {
                     outline_status = "ok";
                     status.push_str(" outline_status=ok");
-                    items
+                    parsed.into_symbols()
                 }
                 Err(reason) => {
                     let state = if reason == "unsupported_language" {

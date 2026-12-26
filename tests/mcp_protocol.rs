@@ -536,7 +536,7 @@ fn test_impossible_envelope_refusal() {
 }
 
 #[test]
-fn test_mcp_rejects_encoding_argument_and_keeps_headers_unchanged() {
+fn test_mcp_encoding_is_strict_and_read_only() {
     let ws = TestWorkspace::new();
     let path = ws.write_text("sample.py", "def greet():\n    return 'hi'\n");
     let mut session = McpSession::spawn(&ws);
@@ -546,9 +546,12 @@ fn test_mcp_rejects_encoding_argument_and_keeps_headers_unchanged() {
         let props = tool["inputSchema"]["properties"]
             .as_object()
             .expect("tool properties");
-        assert!(
-            !props.contains_key("encoding"),
-            "MCP tool {name} must not expose an encoding parameter"
+        assert_eq!(
+            props.contains_key("encoding"),
+            matches!(
+                name,
+                "read_content" | "get_overview" | "read_enclosing" | "search" | "search_content"
+            )
         );
     }
 
@@ -574,25 +577,27 @@ fn test_mcp_rejects_encoding_argument_and_keeps_headers_unchanged() {
             json!({"absolute_file_path": path, "pattern": "greet", "encoding": "utf-8"}),
         ),
     ] {
-        let msg = session.call_tool_invalid_params(tool, args);
-        assert!(!msg.is_empty(), "{tool} must reject unknown encoding field");
+        let reply = session.call_tool(tool, args.clone());
+        assert_eq!(reply.field("encoding_source"), "declared");
+        assert_eq!(reply.field("encoding"), "UTF-8");
+        for value in [
+            json!(""),
+            json!("utf8 "),
+            json!("unknown"),
+            json!(null),
+            json!(1),
+        ] {
+            let mut invalid = args.clone();
+            invalid["encoding"] = value;
+            session.call_tool_invalid_params(tool, invalid);
+        }
     }
 
-    for (tool, args) in [
-        ("read_content", json!({"absolute_file_path": path})),
-        ("get_overview", json!({"absolute_file_path": path})),
-        (
-            "read_enclosing",
-            json!({"absolute_file_path": path, "line": 2}),
-        ),
-    ] {
-        let reply = session.call_tool(tool, args);
-        assert!(
-            !reply.header.contains("encoding_source="),
-            "MCP {tool} status header must not emit encoding_source: {}",
-            reply.header
-        );
-    }
+    session.call_tool_invalid_params("edit_content", json!({"absolute_file_path":path, "changes":[{"search":"hi","replace":"bye"}],"encoding":"utf8","preview":true}));
+    session.call_tool_invalid_params(
+        "revert_edit",
+        json!({"absolute_file_path":path,"encoding":"utf8"}),
+    );
 
     session.close_and_wait();
 }

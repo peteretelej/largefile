@@ -402,6 +402,7 @@ impl Source {
         let mut pos = start;
         let mut raw = vec![0; BLOCK];
         let mut text = String::new();
+        let mut pending_cr = false;
         let mut hash = Sha256::new();
         while pos < self.end {
             work.check()?;
@@ -416,6 +417,9 @@ impl Source {
             pos += buf.len() as u64;
             let last = pos == self.end;
             text.clear();
+            if pending_cr {
+                text.push('\r');
+            }
             if let Some(decoder) = &mut decoder {
                 decode(decoder, bytes, last, &mut text)?;
             } else if matches!(codec, Codec::Utf7) {
@@ -430,6 +434,11 @@ impl Source {
                     };
                     text.push(char::from_u32(cp).ok_or(INVALID)?);
                 }
+            }
+            // Keep CRLF in one fragment without changing the raw edit view.
+            pending_cr = !last && text.ends_with('\r');
+            if pending_cr {
+                text.pop();
             }
             if !visit(&text)? {
                 break;
@@ -493,6 +502,15 @@ impl Serialize for DeclaredEncoding {
 }
 
 impl DeclaredEncoding {
+    pub fn deserialize_option<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Self>, D::Error> {
+        let label = String::deserialize(deserializer)?;
+        Self::parse(&label)
+            .map(Some)
+            .map_err(serde::de::Error::custom)
+    }
+
     pub fn parse(label: &str) -> Result<Self, String> {
         let invalid = || format!("Unsupported or invalid encoding {label:?}");
         if label.is_empty()
@@ -563,6 +581,15 @@ pub struct ResolvedCodec {
 }
 
 impl ResolvedCodec {
+    pub fn append_provenance(self, status: &mut String) {
+        if let Some(warning) = self.warning() {
+            status.push_str(&format!(" encoding_warning={warning}"));
+        }
+        if self.source == EncodingSource::Declared {
+            status.push_str(" encoding_source=declared");
+        }
+    }
+
     pub fn warning(self) -> Option<&'static str> {
         (self.source != EncodingSource::Declared && self.codec.ambiguous())
             .then_some("inferred-read-only")

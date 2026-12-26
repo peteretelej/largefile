@@ -168,7 +168,7 @@ fn diff(text: &str, spans: &[Span], work: &Work<'_>) -> Result<String, String> {
     let (mut line, mut pos) = (1, 0);
     for span in spans {
         work.check()?;
-        line += endings(&text[pos..span.range.start]).count();
+        line += text[pos..span.range.start].matches('\n').count();
         pos = span.range.start;
         let before = fold(&text[span.range.clone()])?;
         let after = fold(&span.replacement)?;

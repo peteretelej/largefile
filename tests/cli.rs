@@ -105,7 +105,7 @@ fn json(output: &Output, code: i32) -> Value {
         assert!(!output.stderr.is_empty());
     }
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["response_version"], 1);
+    assert_eq!(value["response_version"], 2);
     value
 }
 
@@ -206,12 +206,13 @@ fn discovery_help_and_usage() {
         info["result"]["writable_snapshot_formats"],
         serde_json::json!([2])
     );
-    assert_eq!(info["result"]["extractor_compatibility"], "outline-3");
+    assert_eq!(info["result"]["extractor_compatibility"], "outline-4");
     assert_eq!(
         info["result"]["compatible_extractors"],
-        serde_json::json!(["outline-3"])
+        serde_json::json!(["outline-4"])
     );
     let expected_explicit = serde_json::json!({
+        "legacy_decoder": "encoding_rs",
         "flag": "--encoding",
         "commands": ["read", "overview", "enclosing", "search"],
         "search_scope": "single_file",
@@ -285,8 +286,8 @@ fn discovery_help_and_usage() {
                 .contains("commands=info,read,list,find,search,overview,enclosing,edit,revert")
             && text_info.contains("readable_snapshot_formats=[2]")
             && text_info.contains("writable_snapshot_formats=[2]")
-            && text_info.contains("compatible_extractors=[\"outline-3\"]")
-            && text_info.contains("extractor_compatibility=outline-3"),
+            && text_info.contains("compatible_extractors=[\"outline-4\"]")
+            && text_info.contains("extractor_compatibility=outline-4"),
         "{text_info}"
     );
 }
@@ -769,7 +770,7 @@ fn cli_navigation_selection_and_fallbacks() {
     );
     let rows = markdown["result"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0]["last"], 6);
+    assert_eq!(rows[0]["last"], 5);
     assert_eq!(rows[1]["name"], "Child");
     assert_eq!(rows[1]["parent"], 0);
     assert!(rows[2]["name"].is_null());
@@ -1539,9 +1540,9 @@ fn verified_read_paths_line_endings_and_literals() {
         0,
     );
     let body = &result["result"];
-    assert_eq!(body["text"], "two\nthree\n");
+    assert_eq!(body["text"], "two\rthree\nfour\n");
     assert_eq!(body["content_hash"], sha256_hex(raw));
-    assert_eq!(body["total_lines"], 8);
+    assert_eq!(body["total_lines"], 7);
     assert_eq!(body["span"], serde_json::json!([2, 3]));
     assert_eq!(body["start_line"], 2);
     assert_eq!(body["end_line"], 3);
@@ -1564,8 +1565,8 @@ fn verified_read_paths_line_endings_and_literals() {
         ),
         0,
     );
-    assert_eq!(result["result"]["match_line"], 7);
-    assert_eq!(result["result"]["start_line"], 2);
+    assert_eq!(result["result"]["match_line"], 6);
+    assert_eq!(result["result"]["start_line"], 1);
     let result = json(
         &invoke(
             &ws,
@@ -1575,7 +1576,7 @@ fn verified_read_paths_line_endings_and_literals() {
         0,
     );
     assert_eq!(result["result"]["text"], "last");
-    assert_eq!(result["result"]["start_line"], 8);
+    assert_eq!(result["result"]["start_line"], 7);
     ws.write_text("-leading", "dash");
     let result = json(&invoke(&ws, &["cli", "read", "--", "-leading"], None), 0);
     assert_eq!(result["result"]["text"], "dash");
@@ -1856,6 +1857,73 @@ fn write_manifest(ws: &TestWorkspace, files: &[&str]) {
         "files.json",
         &serde_json::json!({"revision":"rev-1","files":files}).to_string(),
     );
+}
+
+#[test]
+fn parser_rows_preserve_literal_selection_and_source_names() {
+    let ws = TestWorkspace::new();
+    let run = |args: &[&str]| json(&invoke(&ws, args, None), 0)["result"].take();
+    ws.write_text("keys.js", "const obj = { [\r'key']() {} };\n");
+    write_manifest(&ws, &["keys.js"]);
+    let name = "[\r'key']";
+    let overview = run(&["cli", "overview", "keys.js"]);
+    assert_eq!(overview["rows"][0]["name"], name);
+    let live = run(&lookup_args(&["--name", name]));
+    assert_eq!(live["rows"][0]["name"], name);
+    run(&index_args("saved"));
+    let saved = run(&["cli", "lookup", "--file", "saved", "--name", name]);
+    assert_eq!(live["rows"], saved["rows"]);
+
+    let text = "# One\r# Two\nbody\n";
+    ws.write_text("sections.md", text);
+    let read = run(&[
+        "cli",
+        "read",
+        "sections.md",
+        "--mode",
+        "semantic",
+        "--pattern",
+        "# Two",
+    ]);
+    assert_eq!(read["match_line"], 1);
+    assert_eq!(read["enclosing_symbol"], "# Two");
+    assert_eq!(read["text"], text);
+}
+
+#[test]
+fn git_line_selection_survives_saved_lookup() {
+    let ws = TestWorkspace::new();
+    let raw = "def bare():\r    x = 1\n    return 2\n";
+    ws.write_text("sample.py", raw);
+    write_manifest(&ws, &["sample.py"]);
+    let run = |args: &[&str]| json(&invoke(&ws, args, None), 0)["result"].take();
+    let search = run(&["cli", "search", "--literal", "return 2", "sample.py"]);
+    assert_eq!(search["rows"][0]["line"], 2);
+    assert_eq!(search["rows"][0]["column"], 5);
+    let read = run(&["cli", "read", "sample.py", "--offset", "2", "--limit", "1"]);
+    assert_eq!(read["text"], "    return 2\n");
+    let overview = run(&["cli", "overview", "sample.py", "--changed-lines", "[[2,2]]"]);
+    assert_eq!(overview["rows"][0]["change"], "modified");
+    let enclosing = run(&["cli", "enclosing", "sample.py", "--line", "2"]);
+    assert_eq!(enclosing["text"], raw);
+    assert_eq!(enclosing["enclosing_symbol"], "def bare()");
+    let query = ["--path", "sample.py", "--line", "2"];
+    let live = run(&lookup_args(&query));
+    assert_eq!(live["rows"][0]["name"], "bare");
+    assert_eq!(live["rows"][0]["last"], 2);
+    run(&index_args("saved"));
+    let saved = run(&[
+        "cli",
+        "lookup",
+        "--file",
+        "saved",
+        "--path",
+        "sample.py",
+        "--line",
+        "2",
+    ]);
+    assert_eq!(saved["rows"], live["rows"]);
+    assert_eq!(saved["snapshot_id"], live["snapshot_id"]);
 }
 
 #[test]
@@ -2538,7 +2606,7 @@ fn lookup_live_exact_selection_and_disabled_parser() {
     assert_eq!(disabled["result"]["parsed"], 1);
     assert_eq!(disabled["result"]["omission_counts"]["parser_disabled"], 4);
     assert_eq!(disabled["result"]["rows"][0]["parent"]["name"], "Parent");
-    assert_eq!(disabled["result"]["rows"][0]["last"], 5);
+    assert_eq!(disabled["result"]["rows"][0]["last"], 4);
     assert_ne!(
         disabled["result"]["snapshot_id"],
         result["result"]["snapshot_id"]
@@ -3813,7 +3881,11 @@ fn cli_manifest_mixed_encodings_lookup_index_and_omissions() {
     // Without manifest encodings, short_sjis.md is inferred as windows-1252 and misses `日本語`.
     write_manifest(&ws, &["short_sjis.md"]);
     let auto_sjis = json(&invoke(&ws, &lookup_args(&["--name", "日本語"]), None), 0);
-    assert_eq!(auto_sjis["result"]["match_status"], "no_match");
+    assert_eq!(auto_sjis["result"]["match_status"], "unknown");
+    assert_eq!(
+        auto_sjis["result"]["encoding_warning"],
+        "inferred-read-only"
+    );
     let auto_line = json(
         &invoke(
             &ws,
@@ -3864,7 +3936,7 @@ fn cli_manifest_mixed_encodings_lookup_index_and_omissions() {
     assert_eq!(receipt["result"]["snapshot_format"], 2);
     assert_eq!(
         receipt["result"]["policy"]["extractor_compatibility"],
-        "outline-3"
+        "outline-4"
     );
     assert_eq!(receipt["result"]["parsed"], 3);
     assert_eq!(receipt["result"]["omitted"], 3);
@@ -4647,7 +4719,7 @@ fn cli_acceptance_block_boundary_streaming_clipping_and_mutation() {
     assert!(pages >= 2, "expected clipped paging, got {pages} page");
     assert_eq!(reassembled, expected_long);
 
-    // 4. CRLF / lone CR / LF folding, unterminated final line, and empty file.
+    // 4. CRLF folding, embedded CR, unterminated final line, and empty file.
     let mixed_eol = b"\x93\xfa\r\n\x96\x7b\r\x8c\xea\n\x93\xfa";
     ws.write_bytes("mixed_eol.sjis", mixed_eol);
     let eol = json(
@@ -4658,8 +4730,8 @@ fn cli_acceptance_block_boundary_streaming_clipping_and_mutation() {
         ),
         0,
     );
-    assert_eq!(eol["result"]["total_lines"], 4);
-    assert_eq!(eol["result"]["text"], "日\n本\n語\n日");
+    assert_eq!(eol["result"]["total_lines"], 3);
+    assert_eq!(eol["result"]["text"], "日\n本\r語\n日");
     assert_eq!(eol["result"]["content_hash"], sha256_hex(mixed_eol));
     assert_eq!(eol["result"]["encoding_source"], "declared");
 
@@ -4877,7 +4949,17 @@ fn cli_acceptance_same_bytes_cross_operation_and_old_new_named_sets() {
         ),
         0,
     );
-    assert_eq!(srch_auto["result"]["total_matches"], 0);
+    assert_eq!(srch_auto["result"]["scope"], "incomplete");
+    assert!(srch_auto["result"]["total_matches"].is_null());
+    assert_eq!(srch_auto["result"]["observed_matches"], 0);
+    assert_eq!(
+        srch_auto["result"]["encoding_warning"],
+        "inferred-read-only"
+    );
+    assert_eq!(
+        srch_auto["result"]["report"]["issue"][0],
+        "inferred_encoding"
+    );
 
     // Live + saved lookup/index for declared Shift_JIS vs automatic windows-1252 on same bytes.
     ws.write_text(
@@ -5000,6 +5082,31 @@ fn cli_acceptance_same_bytes_cross_operation_and_old_new_named_sets() {
     );
     assert_eq!(saved_decl["result"]["rows"], live_decl["result"]["rows"]);
 
+    for args in [
+        &[
+            "cli",
+            "lookup",
+            "--file",
+            "auto.outline",
+            "--name",
+            "日本語",
+        ][..],
+        &[
+            "cli",
+            "lookup",
+            "--root",
+            ".",
+            "--manifest",
+            "auto.json",
+            "--name",
+            "日本語",
+        ],
+    ] {
+        let result = json(&invoke(&ws, args, None), 0);
+        assert_eq!(result["result"]["match_status"], "unknown");
+        assert_eq!(result["result"]["scope"], "incomplete");
+        assert!(result["result"]["total_matches"].is_null());
+    }
     let saved_auto = json(
         &invoke(
             &ws,

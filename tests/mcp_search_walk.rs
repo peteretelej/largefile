@@ -373,7 +373,7 @@ fn test_search_coverage_streaming_and_provisional_recovery() {
     let path = ws.write_text("文.txt", &text);
     let args = json!({"paths":[path], "pattern":"a.*", "mode":"literal", "max_results":1});
     let first = server.call_tool("search", args.clone());
-    assert_eq!(first.field("total_matches"), "3");
+    assert_eq!(first.field("total_matches"), "2");
     assert!(first.body.contains("🍏A.*") && first.body.contains("before"));
     assert!(first.body.contains("2:32760"));
     let bare = server.call_tool("search", with(&args, json!({"context_lines":0})));

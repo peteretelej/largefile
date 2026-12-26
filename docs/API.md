@@ -27,6 +27,16 @@ The first line contains status fields. Quoted paths and labels can include space
 
 A clipped read puts `delivery=clipped` on a separate line between the status and body. Join only the bodies, preserving whitespace. A page may end inside a line. `next_byte` counts UTF-8 bytes in the normalized slice, independent of on-disk encoding. A client may impose additional display limits.
 
+## Source lines and encodings
+
+Version 3 counts lines at decoded LF characters. CRLF displays as LF. A lone CR stays in the text and counts as one character in a search column. Use these coordinates for reads, search, enclosing definitions and `changed_lines`. For example, `a\rb\nc` has two lines and `c` starts line 2. Discard saved continuations and recompute ranges from earlier versions.
+
+These line numbers match Git when the same file bytes and LF boundaries are used. Check both sides of a change separately. Text conversion filters and encodings such as UTF-16 can change the relationship between raw bytes and decoded lines. A leading byte order mark is omitted from the text. A mark alone yields zero decoded lines. Hashes always cover the original bytes.
+
+Use an optional `encoding` string on `read_content`, `get_overview`, `read_enclosing` and single-file `search` or `search_content`. For example, pass `"encoding":"shift_jis"` when the source uses that mapping. Declare it again on each page and each subsequent tool call. The result reports the effective `encoding` and `encoding_source=declared`. A declaration controls decoding for that request only. Invalid labels, conflicting marks, binary signatures and malformed input fail. Use verified tail reads for ISO-2022-JP.
+
+See [decoder mappings and limitations](CLI.md#explicit-source-encodings). A successful decode cannot establish the intended encoding. When automatic detection returns `encoding_warning=inferred-read-only`, verify the mapping with the producer before relying on the text. A literal miss under that inference has incomplete scope. Neither write tool accepts an encoding override.
+
 ## read_content
 
 Supply `absolute_file_path`. Use a positive `offset` (default 1) and `limit` (default 100). A direct read needs no prior overview.
@@ -73,6 +83,10 @@ For example, `total_matches=7` and `shown=4` indicate seven matching lines in a 
 
 ### Recover from incomplete coverage
 
+For `issue=ambiguous_nul`, the search skipped a file whose NUL bytes could indicate unmarked text or binary data. Retry with a known `encoding` if it is text.
+
+For `issue=inferred_encoding`, repeat the search on the named file with a known `encoding`. Hits reflect the guessed decoding. Even zero observed matches cannot establish absence. Directory searches continue through other files and report the first issue.
+
 `observed_matches=4` with incomplete coverage cannot establish a total. A timeout can restart the current file. Verified cursors check the file and query, but the directory tree remains live. Do not add resumed counts to previously reported totals.
 
 If a file changes during verification, `issue=changed` indicates incomplete coverage. If a line exceeds the regex limit, `evidence=provisional` marks observations from completed lines of the interrupted file. `checked_lines` gives their range or `none`. The file contributes to `observed_matches` but stays out of `files_searched`. Use a literal search or read from `restart_line` to inspect the unchecked portion.
@@ -97,7 +111,7 @@ Supply `absolute_dir_path` and a filename glob `pattern` (1 to 8,192 characters)
 
 Supply `absolute_file_path` and a nonempty `changes` array of objects with `search` and `replace` strings. Each search must be nonempty and occur exactly once in the original file. No overlaps or cascading changes. Use an empty replacement for deletion. Identical search and replacement strings, unchanged output, unsupported conversions, ambiguous matches and stale preconditions fail the batch.
 
-Use LF to match the normalized read view. A search containing CR must match the original line endings exactly. LF in a replacement adapts to local endings. If joining fragments would merge two line breaks, the edit fails. Include more surrounding text in the change and preview again.
+Preview headers use the same LF line numbers as source reads. Edit matching treats LF as a local line ending, including bare CR. A search containing CR must match the original line endings exactly. When the read view contains both bare CR and folded CRLF, use exact original endings or a smaller unambiguous match. LF in a replacement adapts to local endings. If joining fragments would merge two line breaks, the edit fails. Include more surrounding text in the change and preview again.
 
 Set `preview=true` for a dry run. Compare the diff and use the original `content_hash` as `expected_hash` (64 lowercase hex characters) on apply. `proposed_hash` describes the prospective bytes. Omitting preview applies immediately. A commit returns `committed=true`, `backup_id` and the new raw hash, even if the diff is clipped.
 

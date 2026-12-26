@@ -3,6 +3,13 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
+## 3.0.0 (2026-12-26)
+
+- Source locations now count LF boundaries. CRLF displays as LF, and a lone CR stays in the line. This changes line numbers for files with bare CR across reads, search, navigation, edit previews and saved declaration lookups.
+- Restart paged requests and rebuild saved outlines. The CLI uses response version 2 and extractor `outline-4` with snapshot format 2.
+- Pass `encoding` to MCP reads, navigation and single-file search. The same strict source decoders serve both interfaces. Edit and restore still reject encoding overrides.
+- Search and declaration lookup report incomplete evidence for inferred encodings. A missing literal under a guessed decoding no longer establishes absence. Search also flags skipped files with ambiguous NUL bytes.
+
 ## 2.1.1 (2026-12-26)
 
 - Pass `--encoding NAME` on CLI `read`, `overview`, `enclosing`, and single-file `search` to decode source files deterministically when the encoding is known, while keeping automatic detection as the default and leaving MCP schemas, MCP responses, and `edit`/`revert` unchanged.

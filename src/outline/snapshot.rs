@@ -367,6 +367,7 @@ mod tests {
         for (format, extractor, timeout) in [
             (1, COMPATIBILITY, 1),
             (3, COMPATIBILITY, 1),
+            (FORMAT, "outline-3", 1),
             (FORMAT, "outline-2", 1),
             (FORMAT, "outline-1", 1),
             (FORMAT, "unsupported", 1),

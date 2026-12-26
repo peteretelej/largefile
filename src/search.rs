@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     config::Config,
-    file::{self, DeclaredEncoding, INVALID, Source},
+    file::{self, DeclaredEncoding, INVALID, ResolvedCodec, Source},
     read::{Lines, Literal},
     server::Work,
     walk::{self, Entry, Report, Walk},
@@ -61,20 +61,20 @@ pub struct Query {
     locations_only: bool,
     #[serde(skip_serializing)]
     continuation: Option<String>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "DeclaredEncoding::deserialize_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     encoding: Option<DeclaredEncoding>,
-}
-
-impl Query {
-    pub fn set_encoding(&mut self, encoding: Option<DeclaredEncoding>) {
-        self.encoding = encoding;
-    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LegacyQuery {
     absolute_file_path: PathBuf,
+    #[serde(default, deserialize_with = "DeclaredEncoding::deserialize_option")]
+    encoding: Option<DeclaredEncoding>,
     pattern: String,
     #[serde(default)]
     regex: bool,
@@ -123,7 +123,7 @@ impl TryFrom<LegacyQuery> for Query {
             count_only: q.count_only,
             locations_only: q.locations_only,
             continuation: q.continuation,
-            encoding: None,
+            encoding: q.encoding,
         })
     }
 }
@@ -235,6 +235,7 @@ pub struct Page {
     pub report: Report,
     pub scope: &'static str,
     pub incomplete: Option<Stop>,
+    pub codec: Option<ResolvedCodec>,
 }
 
 impl Page {
@@ -557,7 +558,7 @@ impl Matcher<'_> {
         start: u64,
         limit: usize,
         budget: usize,
-    ) -> Result<(Matches, Coverage), String> {
+    ) -> Result<(Matches, Coverage, ResolvedCodec), String> {
         let mut source = Source::discovered(&entry.path)?;
         for resolved in source.resolve_codecs(self.query.encoding)? {
             let codec = resolved.codec;
@@ -602,7 +603,7 @@ impl Matcher<'_> {
             source.verify(false)?;
             self.work.check()?;
             if interrupted {
-                return Ok((matches, Coverage::LineLimit(checked + 1)));
+                return Ok((matches, Coverage::LineLimit(checked + 1), resolved));
             }
             let mut identity = Sha256::new().chain_update(scan.hash);
             for n in source.id {
@@ -611,7 +612,7 @@ impl Matcher<'_> {
             identity.update(resolved.codec.name().as_bytes());
             identity.update([0]);
             identity.update(resolved.source.as_str().as_bytes());
-            return Ok((matches, Coverage::Complete(digest(identity))));
+            return Ok((matches, Coverage::Complete(digest(identity)), resolved));
         }
         Err(INVALID.into())
     }
@@ -789,7 +790,7 @@ pub fn run_checked(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, S
                 slots,
                 config.output_bytes.saturating_sub(page.bytes),
             );
-            let (matches, coverage) = match scan {
+            let (matches, coverage, resolved) = match scan {
                 Ok(data) => data,
                 Err(reason) if reason != file::CHANGED && work.check().is_err() => {
                     let (message, mut facts) = stop("timeout");
@@ -804,8 +805,11 @@ pub fn run_checked(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, S
                 Err(_) if cursor.1 != 0 => return Err(STALE.into()),
                 Err(reason) if q.encoding.is_some() => return Err(reason),
                 Err(reason) => {
-                    if matches!(reason.as_str(), file::BINARY | file::AMBIGUOUS) {
+                    if reason == file::BINARY {
                         report.binary(&entry.path);
+                    } else if reason == file::AMBIGUOUS {
+                        report.skipped += 1;
+                        report.issue(&entry.path, "ambiguous_nul");
                     } else if reason == file::DENIED {
                         report.denied += 1;
                         report.issue(&entry.path, "denied");
@@ -822,6 +826,12 @@ pub fn run_checked(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, S
                     return Ok(true);
                 }
             };
+            if single {
+                page.codec = Some(resolved);
+            }
+            if resolved.warning().is_some() {
+                report.issue(&entry.path, "inferred_encoding");
+            }
             let identity = match coverage {
                 Coverage::Complete(id) => Some(id),
                 Coverage::LineLimit(line) => {
@@ -893,6 +903,13 @@ pub fn run_checked(q: Query, work: &Work<'_>, config: &Config) -> Result<Page, S
         page.files,
         report.summary()
     );
+    if let Some(resolved) = page.codec
+        && (q.encoding.is_some() || resolved.warning().is_some())
+    {
+        page.status
+            .push_str(&format!(" encoding={}", resolved.codec.name()));
+        resolved.append_provenance(&mut page.status);
+    }
     if let Some(stop) = &page.stop {
         page.status.push(' ');
         page.status.push_str(stop);
@@ -1031,7 +1048,7 @@ mod tests {
         let work = Work::for_test(&|| false);
         let mut args = json!({"paths":[dir.path()],"pattern":"🌎.*","mode":"literal","max_results":1,
             "include_hidden":true,"respect_gitignore":false,"locations_only":true});
-        for (expected, observed) in [("2:1", 2), ("3:1", 1), ("1:1", 1)] {
+        for (expected, observed) in [("1:7", 2), ("2:1", 1), ("1:1", 1)] {
             let page = run(
                 serde_json::from_value(args.clone()).unwrap(),
                 &work,

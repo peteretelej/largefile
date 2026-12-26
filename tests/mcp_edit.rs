@@ -63,6 +63,26 @@ fn assert_backups(ws: &TestWorkspace, ids: &[&str]) {
 }
 
 #[test]
+fn preview_uses_source_line_numbers() {
+    let ws = TestWorkspace::new();
+    let original = b"def bare():\r    x = 1\n    return 2\n";
+    let path = ws.write_bytes("sample.py", original);
+    let mut session = McpSession::spawn(&ws);
+    let preview = session.call_tool(
+        "edit_content",
+        json!({"absolute_file_path": path, "preview": true,
+            "changes": [{"search": "return 2", "replace": "return 3"}]}),
+    );
+    assert!(
+        preview.body.starts_with("@@ line 2 @@\n"),
+        "{}",
+        preview.body
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    session.close_and_wait();
+}
+
+#[test]
 fn test_edit_exact_batch_and_validation() {
     let ws = TestWorkspace::new();
     let original = b"value = 123456789\r\nababa\none\rtwo\r\nend";
