@@ -10,7 +10,7 @@ use tempfile::NamedTempFile;
 use super::{COMPATIBILITY, Manifest, Member, Omission, Policy, SnapshotDigest, Summary, prepare};
 use crate::{config::Config, file, navigation};
 
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 const MAX_RECORD: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -150,11 +150,11 @@ fn validate_member(member: &Member, header: &Header) -> Result<(), String> {
     }
     if let Some(identity) = &member.identity {
         if !is_hash(&identity.content_hash)
-            || !(matches!(
-                identity.encoding.as_str(),
-                "UTF-32LE" | "UTF-32BE" | "UTF-7"
-            ) || encoding_rs::Encoding::for_label(identity.encoding.as_bytes())
-                .is_some_and(|encoding| encoding.name() == identity.encoding))
+            || !file::valid_provenance(
+                &identity.encoding,
+                identity.encoding_source,
+                identity.encoding_warning.as_deref(),
+            )
         {
             return Err("Invalid snapshot identity".into());
         }
@@ -312,6 +312,7 @@ mod tests {
         let manifest = Manifest {
             revision: "pin".into(),
             files: vec![],
+            encodings: std::collections::BTreeMap::new(),
         };
         let result = publish(temp.path(), manifest, &dest, &Config::from_env(), |_| {
             std::fs::write(&dest, b"other publisher").unwrap();
@@ -339,6 +340,8 @@ mod tests {
                 raw_size: 10,
                 total_lines: 2,
                 encoding: "UTF-8".into(),
+                encoding_source: file::EncodingSource::Detected,
+                encoding_warning: None,
             }),
             symbols: vec![],
         };
@@ -362,7 +365,9 @@ mod tests {
         assert!(validate_member(&member, &header).is_err());
         header.policy.tree_sitter = true;
         for (format, extractor, timeout) in [
-            (2, COMPATIBILITY, 1),
+            (1, COMPATIBILITY, 1),
+            (3, COMPATIBILITY, 1),
+            (FORMAT, "outline-2", 1),
             (FORMAT, "outline-1", 1),
             (FORMAT, "unsupported", 1),
             (FORMAT, COMPATIBILITY, 0),
@@ -389,6 +394,95 @@ mod tests {
             write_record(&mut stream, &mut hash, &summary).unwrap();
             stream.extend(record(&hex(hash)).unwrap());
             assert!(inspect_reader(Cursor::new(stream), None, |_| Ok(())).is_err());
+        }
+    }
+
+    #[test]
+    fn validate_member_enforces_canonical_encoding_and_provenance() {
+        use file::EncodingSource::{Bom, Declared, Detected, Inferred};
+
+        let mut header = Header {
+            format: FORMAT,
+            revision: "pin".into(),
+            policy: Policy::from_config(&Config::from_env()),
+            requested: 1,
+        };
+        header.policy.tree_sitter = true;
+        let check = |encoding: &str, source: file::EncodingSource, warning: Option<&str>| {
+            let member = Member {
+                path: "sample.rs".into(),
+                extension: "rs".into(),
+                omission: None,
+                identity: Some(super::super::Identity {
+                    content_hash: "0".repeat(64),
+                    raw_size: 10,
+                    total_lines: 2,
+                    encoding: encoding.into(),
+                    encoding_source: source,
+                    encoding_warning: warning.map(str::to_owned),
+                }),
+                symbols: vec![],
+            };
+            validate_member(&member, &header)
+        };
+
+        for (encoding, source, warning) in [
+            ("UTF-8", Declared, None),
+            ("UTF-8", Bom, None),
+            ("UTF-8", Detected, None),
+            ("UTF-16LE", Bom, None),
+            ("UTF-16BE", Bom, None),
+            ("UTF-32LE", Bom, None),
+            ("UTF-32BE", Bom, None),
+            ("UTF-7", Bom, None),
+            ("UTF-32LE", Declared, None),
+            ("UTF-32BE", Declared, None),
+            ("UTF-7", Declared, None),
+            ("ISO-2022-JP", Declared, None),
+            ("Shift_JIS", Declared, None),
+            ("windows-1252", Declared, None),
+            ("Shift_JIS", Detected, Some("inferred-read-only")),
+            ("UTF-16LE", Detected, Some("inferred-read-only")),
+            ("UTF-16BE", Detected, Some("inferred-read-only")),
+            ("windows-1252", Inferred, Some("inferred-read-only")),
+        ] {
+            assert!(
+                check(encoding, source, warning).is_ok(),
+                "expected valid ({encoding}, {source:?}, {warning:?})"
+            );
+        }
+
+        for (encoding, source, warning) in [
+            // Non-canonical aliases, whitespace, deceptive/unsupported names
+            ("cp1252", Declared, None),
+            ("utf-8", Declared, None),
+            (" UTF-8", Declared, None),
+            ("iso-8859-1", Declared, None),
+            ("replacement", Declared, None),
+            ("x-user-defined", Declared, None),
+            // Contradictory or unproducible provenance combinations
+            ("UTF-8", Declared, Some("inferred-read-only")),
+            ("Shift_JIS", Declared, Some("inferred-read-only")),
+            ("UTF-8", Bom, Some("inferred-read-only")),
+            ("Shift_JIS", Bom, None),
+            ("windows-1252", Bom, None),
+            ("UTF-8", Detected, Some("inferred-read-only")),
+            ("Shift_JIS", Detected, None),
+            ("Shift_JIS", Detected, Some("other")),
+            ("windows-1252", Detected, Some("inferred-read-only")),
+            ("ISO-2022-JP", Detected, Some("inferred-read-only")),
+            ("UTF-32LE", Detected, Some("inferred-read-only")),
+            ("UTF-32BE", Detected, Some("inferred-read-only")),
+            ("UTF-7", Detected, Some("inferred-read-only")),
+            ("UTF-8", Inferred, Some("inferred-read-only")),
+            ("Shift_JIS", Inferred, Some("inferred-read-only")),
+            ("windows-1252", Inferred, None),
+            ("windows-1252", Inferred, Some("other")),
+        ] {
+            assert!(
+                check(encoding, source, warning).is_err(),
+                "expected invalid ({encoding}, {source:?}, {warning:?})"
+            );
         }
     }
 }

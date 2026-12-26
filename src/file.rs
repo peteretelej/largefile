@@ -569,6 +569,40 @@ impl ResolvedCodec {
     }
 }
 
+pub fn is_canonical_encoding(name: &str) -> bool {
+    DeclaredEncoding::parse(name).is_ok_and(|encoding| encoding.name() == name)
+}
+
+pub fn valid_provenance(encoding: &str, source: EncodingSource, warning: Option<&str>) -> bool {
+    if !is_canonical_encoding(encoding) {
+        return false;
+    }
+    match source {
+        EncodingSource::Declared => warning.is_none(),
+        EncodingSource::Bom => {
+            warning.is_none()
+                && matches!(
+                    encoding,
+                    "UTF-8" | "UTF-16LE" | "UTF-16BE" | "UTF-32LE" | "UTF-32BE" | "UTF-7"
+                )
+        }
+        EncodingSource::Detected => {
+            if encoding == "UTF-8" {
+                warning.is_none()
+            } else {
+                warning == Some("inferred-read-only")
+                    && !matches!(
+                        encoding,
+                        "windows-1252" | "UTF-32LE" | "UTF-32BE" | "UTF-7" | "ISO-2022-JP"
+                    )
+            }
+        }
+        EncodingSource::Inferred => {
+            encoding == "windows-1252" && warning == Some("inferred-read-only")
+        }
+    }
+}
+
 fn bom_signature(bytes: &[u8]) -> Option<(DeclaredEncoding, Codec)> {
     match bytes {
         [0xff, 0xfe, 0, 0, ..] => Some((DeclaredEncoding::Utf32Le, Codec::Utf32Le(4))),

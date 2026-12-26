@@ -18,7 +18,7 @@ use crate::{
     walk,
 };
 
-pub const COMPATIBILITY: &str = "outline-2";
+pub const COMPATIBILITY: &str = "outline-3";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -82,11 +82,45 @@ fn windows_component(part: &str) -> bool {
         })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub revision: String,
     pub files: Vec<String>,
+    pub encodings: BTreeMap<String, file::DeclaredEncoding>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawManifest {
+    revision: String,
+    files: Vec<String>,
+    #[serde(default, deserialize_with = "unique_encodings")]
+    encodings: BTreeMap<String, String>,
+}
+
+fn unique_encodings<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    struct EncodingsVisitor;
+
+    impl<'de> de::Visitor<'de> for EncodingsVisitor {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an encodings map")
+        }
+
+        fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut encodings = BTreeMap::new();
+            while let Some((key, value)) = map.next_entry::<String, String>()? {
+                if encodings.insert(key.clone(), value).is_some() {
+                    return Err(de::Error::custom(format!("duplicate encoding key `{key}`")));
+                }
+            }
+            Ok(encodings)
+        }
+    }
+
+    deserializer.deserialize_map(EncodingsVisitor)
 }
 
 // A derived struct also accepts a positional array. Require a map and
@@ -94,14 +128,14 @@ pub struct Manifest {
 struct ManifestObject;
 
 impl<'de> de::Visitor<'de> for ManifestObject {
-    type Value = Manifest;
+    type Value = RawManifest;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("a manifest object")
     }
 
-    fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> Result<Manifest, M::Error> {
-        Manifest::deserialize(de::value::MapAccessDeserializer::new(map))
+    fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> Result<RawManifest, M::Error> {
+        RawManifest::deserialize(de::value::MapAccessDeserializer::new(map))
     }
 }
 
@@ -109,21 +143,34 @@ impl Manifest {
     pub fn read(path: &Path) -> Result<Self, String> {
         let file = file::regular(path, true).map_err(file::access)?;
         let mut input = serde_json::Deserializer::from_reader(io::BufReader::new(file));
-        let mut manifest = input
+        let mut raw = input
             .deserialize_map(ManifestObject)
             .and_then(|manifest| input.end().map(|()| manifest))
             .map_err(|error| format!("Invalid manifest: {error}"))?;
-        if manifest.revision.is_empty() {
+        if raw.revision.is_empty() {
             return Err("Manifest revision must be nonempty".into());
         }
-        for key in &manifest.files {
+        for key in &raw.files {
             PathConvention::native().validate(key)?;
         }
-        manifest.files.sort_unstable();
-        if manifest.files.windows(2).any(|pair| pair[0] == pair[1]) {
+        raw.files.sort_unstable();
+        if raw.files.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err("Duplicate manifest key".into());
         }
-        Ok(manifest)
+        let mut encodings = BTreeMap::new();
+        for (key, label) in raw.encodings {
+            PathConvention::native().validate(&key)?;
+            if raw.files.binary_search(&key).is_err() {
+                return Err(format!("Manifest encoding key is not in files: {key:?}"));
+            }
+            let parsed = file::DeclaredEncoding::parse(&label)?;
+            encodings.insert(key, parsed);
+        }
+        Ok(Self {
+            revision: raw.revision,
+            files: raw.files,
+            encodings,
+        })
     }
 }
 
@@ -180,6 +227,7 @@ impl Omission {
             file::BINARY => Self::Binary,
             file::AMBIGUOUS => Self::Ambiguous,
             file::INVALID => Self::Undecodable,
+            reason if reason.starts_with(file::BOM_CONFLICT_PREFIX) => Self::Undecodable,
             file::CHANGED => Self::Changed,
             "unsupported_language" => Self::UnsupportedLanguage,
             "disabled" => Self::ParserDisabled,
@@ -200,6 +248,8 @@ pub struct Identity {
     pub raw_size: u64,
     pub total_lines: u64,
     pub encoding: String,
+    pub encoding_source: file::EncodingSource,
+    pub encoding_warning: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -340,6 +390,7 @@ fn io_omission(error: io::Error) -> Omission {
 fn observe(
     root: &Root,
     key: String,
+    declared: Option<file::DeclaredEncoding>,
     config: &Config,
     work: &Work<'_>,
     seen: &mut HashSet<[u64; 3]>,
@@ -372,12 +423,15 @@ fn observe(
                 if source.id != path.id {
                     return Err(file::CHANGED.into());
                 }
-                let facts = navigation::extract(&mut source, &member.extension, work, config)?;
+                let facts =
+                    navigation::extract(&mut source, &member.extension, declared, work, config)?;
                 member.identity = Some(Identity {
                     content_hash: facts.content_hash,
                     raw_size: source.end,
                     total_lines: facts.total_lines,
                     encoding: facts.encoding.into(),
+                    encoding_source: facts.encoding_source,
+                    encoding_warning: facts.encoding_warning.map(str::to_owned),
                 });
                 match facts.symbols {
                     Ok(symbols) => {
@@ -482,8 +536,9 @@ pub fn prepare(
     let mut parsed = 0;
     let mut omission_counts = BTreeMap::new();
     for key in manifest.files {
+        let declared = manifest.encodings.get(&key).copied();
         let work = Work::cli(config, b"");
-        let member = observe(&root, key, config, &work, &mut seen)?;
+        let member = observe(&root, key, declared, config, &work, &mut seen)?;
         hash.add(&member)?;
         if let Some(reason) = member.omission {
             *omission_counts.entry(reason).or_insert(0) += 1;
@@ -626,6 +681,7 @@ mod tests {
         let interrupted = observe(
             &root,
             "sample.rs".into(),
+            None,
             &config,
             &Work::for_test(&|| true),
             &mut HashSet::new(),
@@ -643,6 +699,7 @@ mod tests {
         let parse_interrupted = observe(
             &root,
             "sample.rs".into(),
+            None,
             &config,
             &Work::for_test(&stop_in_parser),
             &mut HashSet::new(),
@@ -663,6 +720,7 @@ mod tests {
         let changed = observe(
             &root,
             "sample.rs".into(),
+            None,
             &config,
             &Work::for_test(&change_during_scan),
             &mut HashSet::new(),

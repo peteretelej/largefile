@@ -476,18 +476,21 @@ pub struct Extraction {
     pub content_hash: String,
     pub total_lines: u64,
     pub encoding: &'static str,
+    pub encoding_source: EncodingSource,
+    pub encoding_warning: Option<&'static str>,
     pub symbols: Result<Vec<Symbol>, &'static str>,
 }
 
 pub fn extract(
     source: &mut Source,
     ext: &str,
+    declared: Option<DeclaredEncoding>,
     work: &Work<'_>,
     config: &Config,
 ) -> Result<Extraction, String> {
     work.check()?;
-    for codec in source.codecs()? {
-        let doc = match Document::scan(source, codec, None, config.max_line_length, work) {
+    for resolved in source.resolve_codecs(declared)? {
+        let doc = match Document::scan(source, resolved.codec, None, config.max_line_length, work) {
             Err(error) if error == file::INVALID => {
                 source.verify(false)?;
                 continue;
@@ -508,7 +511,9 @@ pub fn extract(
         return Ok(Extraction {
             content_hash: doc.scan.hash,
             total_lines: doc.total,
-            encoding: codec.name(),
+            encoding: resolved.codec.name(),
+            encoding_source: resolved.source,
+            encoding_warning: resolved.warning(),
             symbols,
         });
     }

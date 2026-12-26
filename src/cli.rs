@@ -114,6 +114,15 @@ struct FailureDetail<'a> {
 }
 
 #[derive(Serialize)]
+struct ExplicitEncodingInfo {
+    flag: &'static str,
+    commands: Vec<&'static str>,
+    search_scope: &'static str,
+    manifest_field: &'static str,
+    manifest_commands: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
 struct Info {
     package_version: &'static str,
     commands: Vec<&'static str>,
@@ -122,6 +131,7 @@ struct Info {
     extractor_compatibility: Option<&'static str>,
     compatible_extractors: Vec<&'static str>,
     extractor_policy: outline::Policy,
+    explicit_encoding: ExplicitEncodingInfo,
 }
 
 #[derive(Serialize)]
@@ -824,11 +834,20 @@ fn info(format: Format, config: &Config) -> Result<Vec<u8>, String> {
         extractor_compatibility: Some(outline::COMPATIBILITY),
         compatible_extractors: vec![outline::COMPATIBILITY],
         extractor_policy: outline::Policy::from_config(config),
+        explicit_encoding: ExplicitEncodingInfo {
+            flag: "--encoding",
+            commands: vec!["read", "overview", "enclosing", "search"],
+            search_scope: "single_file",
+            manifest_field: "encodings",
+            manifest_commands: vec!["lookup", "index"],
+        },
     };
     if format == Format::Text {
         let policy =
             serde_json::to_string(&result.extractor_policy).map_err(|error| error.to_string())?;
-        Ok(format!("largefile-mcp {}\nresponse_version={} commands={} readable_snapshot_formats=[{}] writable_snapshot_formats=[{}] compatible_extractors=[\"{}\"] extractor_compatibility={} extractor_policy={}\n", result.package_version, VERSION, result.commands.join(","), outline::snapshot::FORMAT, outline::snapshot::FORMAT, outline::COMPATIBILITY, outline::COMPATIBILITY, policy).into_bytes())
+        let explicit_encoding =
+            serde_json::to_string(&result.explicit_encoding).map_err(|error| error.to_string())?;
+        Ok(format!("largefile-mcp {}\nresponse_version={} commands={} readable_snapshot_formats=[{}] writable_snapshot_formats=[{}] compatible_extractors=[\"{}\"] extractor_compatibility={} extractor_policy={} explicit_encoding={}\n", result.package_version, VERSION, result.commands.join(","), outline::snapshot::FORMAT, outline::snapshot::FORMAT, outline::COMPATIBILITY, outline::COMPATIBILITY, policy, explicit_encoding).into_bytes())
     } else {
         encode(&Response {
             response_version: VERSION,
@@ -1201,7 +1220,7 @@ fn lookup_page(lookup: Lookup, format: Format, config: &Config) -> PageResult {
                     .validate(path)
                     .map_err(CliError::Usage)?;
             }
-            (summary, true, "saved-lookup-1")
+            (summary, true, "saved-lookup-2")
         }
     };
     let total = page.total;
@@ -1251,7 +1270,7 @@ fn inspect_page(
     let metadata = outline_metadata(&summary, true)?;
     page.finish(
         "info",
-        "saved-omissions-1",
+        "saved-omissions-2",
         format,
         &summary,
         &omissions,

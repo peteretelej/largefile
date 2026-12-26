@@ -200,8 +200,25 @@ fn discovery_help_and_usage() {
     assert_eq!(info["result"]["package_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         info["result"]["readable_snapshot_formats"],
-        serde_json::json!([1])
+        serde_json::json!([2])
     );
+    assert_eq!(
+        info["result"]["writable_snapshot_formats"],
+        serde_json::json!([2])
+    );
+    assert_eq!(info["result"]["extractor_compatibility"], "outline-3");
+    assert_eq!(
+        info["result"]["compatible_extractors"],
+        serde_json::json!(["outline-3"])
+    );
+    let expected_explicit = serde_json::json!({
+        "flag": "--encoding",
+        "commands": ["read", "overview", "enclosing", "search"],
+        "search_scope": "single_file",
+        "manifest_field": "encodings",
+        "manifest_commands": ["lookup", "index"],
+    });
+    assert_eq!(info["result"]["explicit_encoding"], expected_explicit);
     let commands = info["result"]["commands"].as_array().unwrap();
     assert_eq!(
         commands,
@@ -253,11 +270,24 @@ fn discovery_help_and_usage() {
         assert!(out.stdout.is_empty() && !out.stderr.is_empty());
     }
     let out = invoke(&ws, &["cli", "info", "--text"], None);
+    let text_info = String::from_utf8(out.stdout).unwrap();
+    let explicit_json = text_info
+        .split_once("explicit_encoding=")
+        .map(|(_, rest)| rest.trim_end())
+        .unwrap_or_else(|| panic!("missing explicit_encoding in text info: {text_info}"));
+    assert_eq!(
+        serde_json::from_str::<Value>(explicit_json).unwrap(),
+        expected_explicit
+    );
     assert!(
         out.status.success()
-            && String::from_utf8(out.stdout)
-                .unwrap()
+            && text_info
                 .contains("commands=info,read,list,find,search,overview,enclosing,edit,revert")
+            && text_info.contains("readable_snapshot_formats=[2]")
+            && text_info.contains("writable_snapshot_formats=[2]")
+            && text_info.contains("compatible_extractors=[\"outline-3\"]")
+            && text_info.contains("extractor_compatibility=outline-3"),
+        "{text_info}"
     );
 }
 
@@ -3680,4 +3710,568 @@ fn cli_continuations_reject_cross_codec_and_provenance_switches() {
         ),
         1,
     );
+}
+
+#[test]
+fn cli_manifest_encodings_validation_and_fail_fast() {
+    let ws = TestWorkspace::new();
+    ws.write_text("a.rs", "fn a() {}\n");
+
+    // Manifest without `encodings` remains valid on both lookup and index.
+    write_manifest(&ws, &["a.rs"]);
+    let live = json(&invoke(&ws, &lookup_args(&["--name", "a"]), None), 0);
+    assert_eq!(live["result"]["rows"][0]["encoding"], "UTF-8");
+    assert_eq!(live["result"]["rows"][0]["encoding_source"], "detected");
+    assert!(live["result"]["rows"][0]["encoding_warning"].is_null());
+    let _ = json(&invoke(&ws, &index_args("ok.outline"), None), 0);
+    assert!(ws.path("ok.outline").exists());
+
+    // Invalid `encodings` variants fail fast with exit 1 and leave `--out` uncreated.
+    let invalid_manifests = [
+        (
+            "unknown-label",
+            r#"{"revision":"rev-1","files":["a.rs"],"encodings":{"a.rs":"not-an-encoding"}}"#,
+        ),
+        (
+            "deceptive-iso-8859-1",
+            r#"{"revision":"rev-1","files":["a.rs"],"encodings":{"a.rs":"iso-8859-1"}}"#,
+        ),
+        (
+            "replacement-label",
+            r#"{"revision":"rev-1","files":["a.rs"],"encodings":{"a.rs":"replacement"}}"#,
+        ),
+        (
+            "x-user-defined-label",
+            r#"{"revision":"rev-1","files":["a.rs"],"encodings":{"a.rs":"x-user-defined"}}"#,
+        ),
+        (
+            "whitespace-label",
+            r#"{"revision":"rev-1","files":["a.rs"],"encodings":{"a.rs":" utf-8 "}}"#,
+        ),
+        (
+            "key-not-in-files",
+            r#"{"revision":"rev-1","files":["a.rs"],"encodings":{"other.rs":"utf-8"}}"#,
+        ),
+        (
+            "invalid-path-key",
+            r#"{"revision":"rev-1","files":["a.rs"],"encodings":{"../a.rs":"utf-8"}}"#,
+        ),
+        (
+            "duplicate-encoding-key",
+            r#"{"revision":"rev-1","files":["a.rs"],"encodings":{"a.rs":"utf-8","a.rs":"shift_jis"}}"#,
+        ),
+        (
+            "duplicate-top-level-encodings",
+            r#"{"revision":"rev-1","files":["a.rs"],"encodings":{},"encodings":{}}"#,
+        ),
+        (
+            "null-encodings",
+            r#"{"revision":"rev-1","files":["a.rs"],"encodings":null}"#,
+        ),
+        (
+            "array-encodings",
+            r#"{"revision":"rev-1","files":["a.rs"],"encodings":[]}"#,
+        ),
+    ];
+
+    for (case, raw_json) in invalid_manifests {
+        ws.write_text("files.json", raw_json);
+        let dest = format!("should-not-exist-{case}.outline");
+        let idx = json(&invoke(&ws, &index_args(&dest), None), 1);
+        assert!(
+            idx["failure"]["message"].is_string(),
+            "{case}: expected failure message"
+        );
+        assert!(
+            !ws.path(&dest).exists(),
+            "{case}: --out must remain uncreated on manifest validation error"
+        );
+        let _ = json(&invoke(&ws, &lookup_args(&["--name", "a"]), None), 1);
+    }
+}
+
+#[test]
+fn cli_manifest_mixed_encodings_lookup_index_and_omissions() {
+    let ws = TestWorkspace::new();
+    let utf8_bytes = b"fn greet() {}\n";
+    let latin_bytes = b"// caf\xe9\nfn latin_fn() {}\n";
+    // Short Shift-JIS markdown heading `# 日本語\n`: 5 non-ASCII bytes (< 8), so automatic
+    // detection falls back to windows-1252 and garbles the heading, whereas declared Shift_JIS
+    // decodes the heading cleanly.
+    let sjis_bytes = b"# \x93\xfa\x96\x7b\x8c\xea\n\nBody text.\n";
+    let bad_utf8_bytes = b"fn bad() { /* \x80\x81 */ }\n";
+    let bom_conflict_bytes = b"\xef\xbb\xbffn bom() {}\n";
+    let binary_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+
+    ws.write_bytes("utf8.rs", utf8_bytes);
+    ws.write_bytes("latin.rs", latin_bytes);
+    ws.write_bytes("short_sjis.md", sjis_bytes);
+    ws.write_bytes("bad_utf8.rs", bad_utf8_bytes);
+    ws.write_bytes("bom_conflict.rs", bom_conflict_bytes);
+    ws.write_bytes("binary.rs", binary_bytes);
+
+    // Without manifest encodings, short_sjis.md is inferred as windows-1252 and misses `日本語`.
+    write_manifest(&ws, &["short_sjis.md"]);
+    let auto_sjis = json(&invoke(&ws, &lookup_args(&["--name", "日本語"]), None), 0);
+    assert_eq!(auto_sjis["result"]["match_status"], "no_match");
+    let auto_line = json(
+        &invoke(
+            &ws,
+            &lookup_args(&["--path", "short_sjis.md", "--line", "1"]),
+            None,
+        ),
+        0,
+    );
+    assert_eq!(
+        auto_line["result"]["path_identity"]["encoding"],
+        "windows-1252"
+    );
+    assert_eq!(
+        auto_line["result"]["path_identity"]["encoding_source"],
+        "inferred"
+    );
+    assert_eq!(
+        auto_line["result"]["path_identity"]["encoding_warning"],
+        "inferred-read-only"
+    );
+
+    // Full mixed-encoding manifest.
+    ws.write_text(
+        "files.json",
+        &serde_json::json!({
+            "revision": "mixed-1",
+            "files": [
+                "utf8.rs",
+                "latin.rs",
+                "short_sjis.md",
+                "bad_utf8.rs",
+                "bom_conflict.rs",
+                "binary.rs"
+            ],
+            "encodings": {
+                "latin.rs": "cp1252",
+                "short_sjis.md": "shift_jis",
+                "bad_utf8.rs": "utf-8",
+                "bom_conflict.rs": "shift_jis",
+                "binary.rs": "utf-8"
+            }
+        })
+        .to_string(),
+    );
+
+    let receipt = json(&invoke(&ws, &index_args("mixed.outline"), None), 0);
+    let snapshot_id = receipt["result"]["snapshot_id"].as_str().unwrap();
+    assert_eq!(receipt["result"]["snapshot_format"], 2);
+    assert_eq!(
+        receipt["result"]["policy"]["extractor_compatibility"],
+        "outline-3"
+    );
+    assert_eq!(receipt["result"]["parsed"], 3);
+    assert_eq!(receipt["result"]["omitted"], 3);
+    assert_eq!(receipt["result"]["omission_counts"]["undecodable"], 2);
+    assert_eq!(receipt["result"]["omission_counts"]["binary"], 1);
+
+    let saved_info = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "info",
+                "--file",
+                "mixed.outline",
+                "--expect-id",
+                snapshot_id,
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(saved_info["result"], receipt["result"]);
+
+    let omissions = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "info",
+                "--file",
+                "mixed.outline",
+                "--expect-id",
+                snapshot_id,
+                "--omissions",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(
+        omissions["result"]["rows"],
+        serde_json::json!([
+            {"path": "bad_utf8.rs", "reason": "undecodable"},
+            {"path": "binary.rs", "reason": "binary"},
+            {"path": "bom_conflict.rs", "reason": "undecodable"}
+        ])
+    );
+
+    // Check parsed members on both live and saved lookup (JSON and --text).
+    let parsed_cases = [
+        (
+            "utf8.rs",
+            "greet",
+            sha256_hex(utf8_bytes),
+            "UTF-8",
+            "detected",
+        ),
+        (
+            "latin.rs",
+            "latin_fn",
+            sha256_hex(latin_bytes),
+            "windows-1252",
+            "declared",
+        ),
+        (
+            "short_sjis.md",
+            "日本語",
+            sha256_hex(sjis_bytes),
+            "Shift_JIS",
+            "declared",
+        ),
+    ];
+    for (path, name, expected_hash, expected_encoding, expected_source) in parsed_cases {
+        let live = json(&invoke(&ws, &lookup_args(&["--name", name]), None), 0);
+        assert_eq!(live["result"]["snapshot_id"], snapshot_id);
+        let saved = json(
+            &invoke(
+                &ws,
+                &[
+                    "cli",
+                    "lookup",
+                    "--file",
+                    "mixed.outline",
+                    "--expect-id",
+                    snapshot_id,
+                    "--name",
+                    name,
+                ],
+                None,
+            ),
+            0,
+        );
+        assert_eq!(saved["result"]["rows"], live["result"]["rows"]);
+        let row = &saved["result"]["rows"][0];
+        assert_eq!(row["path"], path);
+        assert_eq!(row["name"], name);
+        assert_eq!(row["content_hash"], expected_hash);
+        assert_eq!(row["encoding"], expected_encoding);
+        assert_eq!(row["encoding_source"], expected_source);
+        assert!(row["encoding_warning"].is_null());
+
+        let text_out = invoke(
+            &ws,
+            &[
+                "cli",
+                "lookup",
+                "--file",
+                "mixed.outline",
+                "--expect-id",
+                snapshot_id,
+                "--name",
+                name,
+                "--text",
+            ],
+            None,
+        );
+        assert!(text_out.status.success());
+        let text = String::from_utf8(text_out.stdout).unwrap();
+        let text_row: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(text_row, *row);
+    }
+
+    // Check omitted members record exact omission reason and path_identity=null.
+    for (path, expected_omission) in [
+        ("bad_utf8.rs", "undecodable"),
+        ("bom_conflict.rs", "undecodable"),
+        ("binary.rs", "binary"),
+    ] {
+        for args in [
+            lookup_args(&["--path", path, "--line", "1"]),
+            vec![
+                "cli",
+                "lookup",
+                "--file",
+                "mixed.outline",
+                "--expect-id",
+                snapshot_id,
+                "--path",
+                path,
+                "--line",
+                "1",
+            ],
+        ] {
+            let res = json(&invoke(&ws, &args, None), 0);
+            assert_eq!(res["result"]["path_status"], "omitted", "{path}");
+            assert_eq!(res["result"]["path_omission"], expected_omission, "{path}");
+            assert!(res["result"]["path_identity"].is_null(), "{path}");
+        }
+    }
+}
+
+#[test]
+fn cli_snapshot_id_and_continuations_distinguish_codec_and_provenance() {
+    let ws = TestWorkspace::new();
+    let mut doc = b"// \x93\xfa\x96\x7b\x8c\xea\n".to_vec();
+    for _ in 0..10 {
+        doc.extend_from_slice(b"fn hit() {}\n");
+    }
+    ws.write_bytes("doc.rs", &doc);
+
+    // 1. Same bytes without encodings (inferred windows-1252) vs declared windows-1252 vs declared Shift_JIS.
+    ws.write_text(
+        "auto.json",
+        &serde_json::json!({"revision":"rev-1","files":["doc.rs"]}).to_string(),
+    );
+    ws.write_text(
+        "win1252.json",
+        &serde_json::json!({"revision":"rev-1","files":["doc.rs"],"encodings":{"doc.rs":"windows-1252"}})
+            .to_string(),
+    );
+    ws.write_text(
+        "sjis.json",
+        &serde_json::json!({"revision":"rev-1","files":["doc.rs"],"encodings":{"doc.rs":"shift_jis"}})
+            .to_string(),
+    );
+
+    let auto_idx = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "index",
+                "--root",
+                ".",
+                "--manifest",
+                "auto.json",
+                "--out",
+                "auto.outline",
+            ],
+            None,
+        ),
+        0,
+    );
+    let win_idx = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "index",
+                "--root",
+                ".",
+                "--manifest",
+                "win1252.json",
+                "--out",
+                "win1252.outline",
+            ],
+            None,
+        ),
+        0,
+    );
+    let sjis_idx = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "index",
+                "--root",
+                ".",
+                "--manifest",
+                "sjis.json",
+                "--out",
+                "sjis.outline",
+            ],
+            None,
+        ),
+        0,
+    );
+
+    let auto_id = auto_idx["result"]["snapshot_id"].as_str().unwrap();
+    let win_id = win_idx["result"]["snapshot_id"].as_str().unwrap();
+    let sjis_id = sjis_idx["result"]["snapshot_id"].as_str().unwrap();
+    assert_ne!(auto_id, win_id);
+    assert_ne!(auto_id, sjis_id);
+    assert_ne!(win_id, sjis_id);
+
+    // Clipped saved lookup continuation from win1252.outline succeeds on win1252.outline
+    // and is rejected on auto.outline and sjis.outline.
+    let page1 = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "lookup",
+                "--file",
+                "win1252.outline",
+                "--name",
+                "hit",
+            ],
+            Some(1400),
+        ),
+        0,
+    );
+    let saved_token = page1["result"]["continuation"]
+        .as_str()
+        .expect("clipped saved lookup continuation");
+    let _ = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "lookup",
+                "--file",
+                "win1252.outline",
+                "--name",
+                "hit",
+                "--continuation",
+                saved_token,
+            ],
+            Some(1400),
+        ),
+        0,
+    );
+    for other in ["auto.outline", "sjis.outline"] {
+        let _ = json(
+            &invoke(
+                &ws,
+                &[
+                    "cli",
+                    "lookup",
+                    "--file",
+                    other,
+                    "--name",
+                    "hit",
+                    "--continuation",
+                    saved_token,
+                ],
+                Some(1400),
+            ),
+            1,
+        );
+    }
+
+    // Same cross-encoding/provenance continuation rejection for live lookup.
+    let live_p1 = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "lookup",
+                "--root",
+                ".",
+                "--manifest",
+                "sjis.json",
+                "--name",
+                "hit",
+            ],
+            Some(1400),
+        ),
+        0,
+    );
+    let live_token = live_p1["result"]["continuation"]
+        .as_str()
+        .expect("clipped live lookup continuation");
+    let _ = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "lookup",
+                "--root",
+                ".",
+                "--manifest",
+                "sjis.json",
+                "--name",
+                "hit",
+                "--continuation",
+                live_token,
+            ],
+            Some(1400),
+        ),
+        0,
+    );
+    for other_manifest in ["auto.json", "win1252.json"] {
+        let _ = json(
+            &invoke(
+                &ws,
+                &[
+                    "cli",
+                    "lookup",
+                    "--root",
+                    ".",
+                    "--manifest",
+                    other_manifest,
+                    "--name",
+                    "hit",
+                    "--continuation",
+                    live_token,
+                ],
+                Some(1400),
+            ),
+            1,
+        );
+    }
+}
+
+#[test]
+fn cli_rejects_legacy_format1_and_outline2_snapshots() {
+    let ws = TestWorkspace::new();
+    let convention = if cfg!(windows) { "windows" } else { "posix" };
+    let build_snapshot = |format: u32, extractor: &str| -> Vec<u8> {
+        let policy = format!(
+            r#"{{"extractor_compatibility":{extractor:?},"path_convention":{convention:?},"tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":30}}"#
+        );
+        let header = format!(
+            "{{\"format\":{format},\"revision\":\"rev-1\",\"policy\":{policy},\"requested\":0}}\n"
+        );
+        let logical_id = sha256_hex(format!("[\"rev-1\",{policy},0]").as_bytes());
+        let summary = format!(
+            "{{\"snapshot_id\":\"{logical_id}\",\"revision\":\"rev-1\",\"policy\":{policy},\"requested\":0,\"parsed\":0,\"omitted\":0,\"omission_counts\":{{}}}}\n"
+        );
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(header.as_bytes());
+        bytes.extend_from_slice(summary.as_bytes());
+        let physical = sha256_hex(&bytes);
+        bytes.extend_from_slice(format!("\"{physical}\"\n").as_bytes());
+        bytes
+    };
+
+    ws.write_bytes("legacy_v1.outline", &build_snapshot(1, "outline-2"));
+    ws.write_bytes("legacy_ext.outline", &build_snapshot(2, "outline-2"));
+
+    for (file, expected_msg) in [
+        ("legacy_v1.outline", "Unsupported snapshot format"),
+        ("legacy_ext.outline", "Unsupported snapshot extractor"),
+    ] {
+        let info_err = json(&invoke(&ws, &["cli", "info", "--file", file], None), 1);
+        assert!(
+            info_err["failure"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(expected_msg),
+            "{file}: {info_err}"
+        );
+        let lookup_err = json(
+            &invoke(
+                &ws,
+                &["cli", "lookup", "--file", file, "--name", "foo"],
+                None,
+            ),
+            1,
+        );
+        assert!(
+            lookup_err["failure"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(expected_msg),
+            "{file}: {lookup_err}"
+        );
+    }
 }
