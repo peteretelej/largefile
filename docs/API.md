@@ -29,7 +29,7 @@ A clipped read puts `delivery=clipped` on a separate line between the status and
 
 ## Source lines and encodings
 
-Version 3 counts lines at decoded LF characters. CRLF displays as LF. A lone CR stays in the text and counts as one character in a search column. Use these coordinates for reads, search, enclosing definitions and `changed_lines`. For example, `a\rb\nc` has two lines and `c` starts line 2. Discard saved continuations and recompute ranges from earlier versions.
+Source lines are counted at decoded LF characters. CRLF displays as LF. A lone CR stays in the text and counts as one character in a search column. Use these coordinates for reads, search, enclosing definitions and `changed_lines`. For example, `a\rb\nc` has two lines and `c` starts line 2. Discard saved continuations and recompute ranges from earlier versions.
 
 These line numbers match Git when the same file bytes and LF boundaries are used. Check both sides of a change separately. Text conversion filters and encodings such as UTF-16 can change the relationship between raw bytes and decoded lines. A leading byte order mark is omitted from the text. A mark alone yields zero decoded lines. Hashes always cover the original bytes.
 

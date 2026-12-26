@@ -17,7 +17,7 @@ use crate::{
     walk,
 };
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 1;
 const COMMANDS: &[(&str, &str)] = &[
     (
         "info",
@@ -1650,7 +1650,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
         }
         Invocation::Operation(Command::Search(query), format) => {
             let domain = format!(
-                "largefile-cli:{VERSION}:search:{}",
+                "largefile-cli:lf:{VERSION}:search:{}",
                 if format == Format::Json {
                     "json"
                 } else {
@@ -1671,7 +1671,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
         }
         Invocation::Operation(Command::Read(query), format) => {
             let domain = format!(
-                "largefile-cli:{VERSION}:read:{}",
+                "largefile-cli:lf:{VERSION}:read:{}",
                 if format == Format::Json {
                     "json"
                 } else {
@@ -1705,7 +1705,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
                 "enclosing"
             };
             let domain = format!(
-                "largefile-cli:{VERSION}:{command}:{}",
+                "largefile-cli:lf:{VERSION}:{command}:{}",
                 if format == Format::Json {
                     "json"
                 } else {

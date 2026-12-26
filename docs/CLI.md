@@ -9,12 +9,12 @@ largefile-mcp cli info
 ```
 
 ```json
-{"response_version":2,"command":"info","result":{"package_version":"3.0.0","commands":["info","read","list","find","search","overview","enclosing","edit","revert","lookup","index"],"readable_snapshot_formats":[2],"writable_snapshot_formats":[2],"extractor_compatibility":"outline-4","compatible_extractors":["outline-4"],"extractor_policy":{"extractor_compatibility":"outline-4","path_convention":"windows","tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":5},"explicit_encoding":{"legacy_decoder":"encoding_rs","flag":"--encoding","commands":["read","overview","enclosing","search"],"search_scope":"single_file","manifest_field":"encodings","manifest_commands":["lookup","index"]}}}
+{"response_version":1,"command":"info","result":{"package_version":"2.1.1","commands":["info","read","list","find","search","overview","enclosing","edit","revert","lookup","index"],"readable_snapshot_formats":[2],"writable_snapshot_formats":[2],"extractor_compatibility":"outline-4","compatible_extractors":["outline-4"],"extractor_policy":{"extractor_compatibility":"outline-4","path_convention":"windows","tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":5},"explicit_encoding":{"legacy_decoder":"encoding_rs","flag":"--encoding","commands":["read","overview","enclosing","search"],"search_scope":"single_file","manifest_field":"encodings","manifest_commands":["lookup","index"]}}}
 ```
 
 `response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. `extractor_compatibility` identifies the extraction semantics and `extractor_policy` reports the effective local settings. Snapshot storage format numbers and compatible extractor identifiers describe what saved data can be written and read independently of the current live settings. `explicit_encoding` advertises explicit source encoding support: the single-file CLI `flag` (`--encoding`), supported `commands` (`read`, `overview`, `enclosing`, `search`), `search_scope` (`single_file`), and the optional manifest `manifest_field` (`encodings`) accepted by `manifest_commands` (`lookup`, `index`).
 
-The `outline-4` extractor and storage format 2 record per-member encoding provenance (`encoding_source` and `encoding_warning`) in member identity and `snapshot_id`. Version 3.0 changes line coordinates. Rebuild earlier snapshots, including `outline-3` files, from the original sources. Restart requests without old continuation tokens.
+The `outline-4` extractor and storage format 2 record per-member encoding provenance (`encoding_source` and `encoding_warning`) in member identity and `snapshot_id`. The extractor now counts LF boundaries for source locations. Rebuild earlier snapshots, including `outline-3` files, from the original sources. Restart requests without old continuation tokens.
 
 ## Look up declarations in a named file set
 
@@ -39,7 +39,7 @@ largefile-mcp cli lookup --root . --manifest files.json --path fixture.ts --line
 The first command on a Windows checkout with the default extraction settings returns:
 
 ```json
-{"response_version":2,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{},"omitted":0,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-4","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":1,"revision":"example","scope":"complete","shown":1,"snapshot_id":"f4731f0ecc1b1f377ca7663ae4fe3515a083868d923d98bc7216c9bace9b31f6","total_matches":1,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","encoding_source":"detected","encoding_warning":null,"first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{},"omitted":0,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-4","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":1,"revision":"example","scope":"complete","shown":1,"snapshot_id":"f4731f0ecc1b1f377ca7663ae4fe3515a083868d923d98bc7216c9bace9b31f6","total_matches":1,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","encoding_source":"detected","encoding_warning":null,"first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
 ```
 
 For a second example, include a missing member and query an absent declaration.
@@ -53,7 +53,7 @@ largefile-mcp cli lookup --root . --manifest files.json --name missing
 ```
 
 ```json
-{"response_version":2,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"unknown","observed_matches":0,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-4","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":0,"snapshot_id":"c7f7ce9f3245c2da05fef9565f2650dba59071b634d471a3a0c3c77171f4536c","total_matches":null,"rows":[]}}
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"unknown","observed_matches":0,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-4","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":0,"snapshot_id":"c7f7ce9f3245c2da05fef9565f2650dba59071b634d471a3a0c3c77171f4536c","total_matches":null,"rows":[]}}
 ```
 
 - Supply either an exact case-sensitive `--name` with an optional `--path`, or `--path` and a positive `--line`. Named declarations include prototypes. Line selection returns the innermost containing definition or Markdown section using source order for competing siblings. Every result includes the immediate parent when present, including anonymous parents.
@@ -96,7 +96,7 @@ largefile-mcp cli read "$workdir/fixture.ts" --offset 45 --limit 12
 For the Windows fixture and policy in the preceding live example, the preparation command returns the following receipt.
 
 ```json
-{"response_version":2,"command":"index","result":{"omission_counts":{"missing":1},"omitted":1,"parsed":1,"policy":{"extractor_compatibility":"outline-4","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","snapshot_format":2,"snapshot_id":"c7f7ce9f3245c2da05fef9565f2650dba59071b634d471a3a0c3c77171f4536c"}}
+{"response_version":1,"command":"index","result":{"omission_counts":{"missing":1},"omitted":1,"parsed":1,"policy":{"extractor_compatibility":"outline-4","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","snapshot_format":2,"snapshot_id":"c7f7ce9f3245c2da05fef9565f2650dba59071b634d471a3a0c3c77171f4536c"}}
 ```
 
 Inspection returns the same summary with command `info`. With `--omissions`, it also returns `rows` containing `{"path":"missing.rs","reason":"missing"}`, along with `shown`, `delivery`, and `continuation`. If delivery is clipped, pass the token to the same inspection command and preserve the format.
@@ -104,7 +104,7 @@ Inspection returns the same summary with command `info`. With `--omissions`, it 
 Saved lookup returns the same result fields as live lookup, plus `snapshot_format`. The producer's path convention applies to `--path`, even for an empty snapshot. An invalid query path is a usage error (exit 2). A damaged snapshot is an operational failure (exit 1). Here is the result for the saved name query.
 
 ```json
-{"response_version":2,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-4","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":1,"snapshot_format":2,"snapshot_id":"c7f7ce9f3245c2da05fef9565f2650dba59071b634d471a3a0c3c77171f4536c","total_matches":null,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","encoding_source":"detected","encoding_warning":null,"first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-4","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":1,"snapshot_format":2,"snapshot_id":"c7f7ce9f3245c2da05fef9565f2650dba59071b634d471a3a0c3c77171f4536c","total_matches":null,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","encoding_source":"detected","encoding_warning":null,"first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
 ```
 
 The line query for line 58 selects the enclosing anonymous range 39-60. After preparation exits, both queries and inspection depend only on the saved file. Pass the received ID on every invocation. Saved lookup and omission continuations are separate from each other and from live lookup, and bind the query, response version, storage format, output format, snapshot ID and position.
@@ -151,7 +151,7 @@ largefile-mcp cli read tests/test_data/typescript/vscode-extension.ts --offset 4
 ```
 
 ```json
-{"response_version":2,"command":"read","result":{"encoding":"UTF-8","encoding_source":"detected","encoding_warning":null,"scope":"complete","content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","total_lines":611,"observed_end":33108,"validation":"verified","match_line":null,"offset_ignored":false,"span":[45,45],"mode":"lines","enclosing_symbol":null,"fallback":null,"slice":"complete","delivery":"complete","start_line":45,"end_line":45,"next_byte":null,"continuation":null,"text":"\t\t\tfunction wrap(symbol: languages.DocumentSymbol): types.SymbolInformationAndDocumentSymbol {\n"}}
+{"response_version":1,"command":"read","result":{"encoding":"UTF-8","encoding_source":"detected","encoding_warning":null,"scope":"complete","content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","total_lines":611,"observed_end":33108,"validation":"verified","match_line":null,"offset_ignored":false,"span":[45,45],"mode":"lines","enclosing_symbol":null,"fallback":null,"slice":"complete","delivery":"complete","start_line":45,"end_line":45,"next_byte":null,"continuation":null,"text":"\t\t\tfunction wrap(symbol: languages.DocumentSymbol): types.SymbolInformationAndDocumentSymbol {\n"}}
 ```
 
 The actual raw hash and size depend on the checkout's bytes. The read response includes these fields:
@@ -237,13 +237,13 @@ Supply one of `--literal PATTERN` and `--regex PATTERN` with one or more ordered
 The first command above returns this JSON:
 
 ```json
-{"response_version":2,"command":"search","result":{"continuation":null,"delivery":"complete","encoding":"UTF-8","encoding_source":"detected","encoding_warning":null,"files_searched":1,"follow_up":null,"incomplete":null,"observed_matches":null,"omitted_line":null,"report":{"absent":0,"binary":0,"denied":0,"excluded":0,"first_binary":null,"first_excluded":null,"first_link":null,"issue":null,"links":0,"overlaps":0,"skipped":0,"unchecked":null,"visited":1},"rows":[{"column":13,"line":45,"path":"vscode-extension.ts","provisional":false,"root":1},{"column":44,"line":54,"path":"vscode-extension.ts","provisional":false,"root":1},{"column":21,"line":58,"path":"vscode-extension.ts","provisional":false,"root":1}],"scope":"complete","shown":3,"snippets":null,"total_matches":3,"tree":"live"}}
+{"response_version":1,"command":"search","result":{"continuation":null,"delivery":"complete","encoding":"UTF-8","encoding_source":"detected","encoding_warning":null,"files_searched":1,"follow_up":null,"incomplete":null,"observed_matches":null,"omitted_line":null,"report":{"absent":0,"binary":0,"denied":0,"excluded":0,"first_binary":null,"first_excluded":null,"first_link":null,"issue":null,"links":0,"overlaps":0,"skipped":0,"unchecked":null,"visited":1},"rows":[{"column":13,"line":45,"path":"vscode-extension.ts","provisional":false,"root":1},{"column":44,"line":54,"path":"vscode-extension.ts","provisional":false,"root":1},{"column":21,"line":58,"path":"vscode-extension.ts","provisional":false,"root":1}],"scope":"complete","shown":3,"snippets":null,"total_matches":3,"tree":"live"}}
 ```
 
 With `--text`, the same search writes a status line and one JSON object per delivered row:
 
 ```text
-response_version=2 command=search delivery="complete" encoding="UTF-8" encoding_source="detected" files_searched=1 report={"absent":0,"binary":0,"denied":0,"excluded":0,"first_binary":null,"first_excluded":null,"first_link":null,"issue":null,"links":0,"overlaps":0,"skipped":0,"unchecked":null,"visited":1} scope="complete" shown=3 total_matches=3 tree="live"
+response_version=1 command=search delivery="complete" encoding="UTF-8" encoding_source="detected" files_searched=1 report={"absent":0,"binary":0,"denied":0,"excluded":0,"first_binary":null,"first_excluded":null,"first_link":null,"issue":null,"links":0,"overlaps":0,"skipped":0,"unchecked":null,"visited":1} scope="complete" shown=3 total_matches=3 tree="live"
 {"column":13,"line":45,"path":"vscode-extension.ts","provisional":false,"root":1}
 {"column":44,"line":54,"path":"vscode-extension.ts","provisional":false,"root":1}
 {"column":21,"line":58,"path":"vscode-extension.ts","provisional":false,"root":1}
@@ -284,7 +284,7 @@ After an edit, set `backup_id` to the returned full native backup ID and `after_
 For example, applying `before` to `after` can return this receipt (the backup ID depends on the target and time):
 
 ```json
-{"response_version":2,"command":"edit","result":{"backup_id":"lf2.<path-digest>.<timestamp>.<before-hash>","committed":true,"content_hash":"<after-hash>","delivery":"complete","diff":"@@ line 1 @@\n-before\n+after\n","preview":false,"proposed_hash":null,"retention":"complete","sync":"complete"}}
+{"response_version":1,"command":"edit","result":{"backup_id":"lf2.<path-digest>.<timestamp>.<before-hash>","committed":true,"content_hash":"<after-hash>","delivery":"complete","diff":"@@ line 1 @@\n-before\n+after\n","preview":false,"proposed_hash":null,"retention":"complete","sync":"complete"}}
 ```
 
 `--text` emits the same metadata as JSON-valued status fields followed by the diff and a framing newline. `delivery=clipped` means some or all of the diff exceeded the output budget. A write is refused before replacement when any mandatory success or committed-error receipt cannot fit. If replacement occurred but syncing failed, the result has `committed=true`, `sync=failed` and `retention=skipped`. Incomplete backup retention has `committed=true`, `sync=complete` and `retention=incomplete`. Both exit with status 1 and carry the resulting raw hash and displaced-bytes backup ID. An operational failure before replacement instead has a `failure` record when the budget permits.

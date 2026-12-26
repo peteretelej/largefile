@@ -105,7 +105,7 @@ fn json(output: &Output, code: i32) -> Value {
         assert!(!output.stderr.is_empty());
     }
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["response_version"], 2);
+    assert_eq!(value["response_version"], 1);
     value
 }
 
