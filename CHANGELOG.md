@@ -3,6 +3,12 @@
 Notable changes to the Largefile MCP Server are documented here. For versions
 0.1.0-0.3.0, see the [GitHub release notes](https://github.com/peteretelej/largefile/releases).
 
+## 2.1.1 (2026-12-26)
+
+- Pass `--encoding NAME` on CLI `read`, `overview`, `enclosing`, and single-file `search` to decode source files deterministically when the encoding is known, while keeping automatic detection as the default and leaving MCP schemas, MCP responses, and `edit`/`revert` unchanged.
+- Report `encoding_source` (`declared`, `bom`, `detected`, or `inferred`) alongside canonical `encoding` and `encoding_warning`, bind declared encodings into continuations, and fail explicitly on unknown or misleading aliases, conflicting byte order marks, and strict decode errors.
+- Support optional per-member `encodings` in `lookup` and `index` manifests, record encoding provenance in saved outlines (snapshot format 2, extractor `outline-3`), and advertise explicit-encoding capabilities in `cli info`.
+
 ## 2.1.0 (2026-12-23)
 
 - Run `largefile-mcp cli` to read, search, list, find, navigate, edit and restore files from scripts and command-line clients. Running without arguments still starts the MCP server.
