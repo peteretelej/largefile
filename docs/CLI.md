@@ -9,19 +9,25 @@ largefile-mcp cli info
 ```
 
 ```json
-{"response_version":1,"command":"info","result":{"package_version":"2.1.0","commands":["info","read","list","find","search","overview","enclosing","edit","revert","lookup","index"],"readable_snapshot_formats":[1],"writable_snapshot_formats":[1],"extractor_compatibility":"outline-2","compatible_extractors":["outline-2"],"extractor_policy":{"extractor_compatibility":"outline-2","path_convention":"windows","tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":5}}}
+{"response_version":1,"command":"info","result":{"package_version":"2.1.0","commands":["info","read","list","find","search","overview","enclosing","edit","revert","lookup","index"],"readable_snapshot_formats":[2],"writable_snapshot_formats":[2],"extractor_compatibility":"outline-3","compatible_extractors":["outline-3"],"extractor_policy":{"extractor_compatibility":"outline-3","path_convention":"windows","tree_sitter":true,"max_syntax_bytes":2097152,"max_symbols":50000,"file_timeout_seconds":5},"explicit_encoding":{"flag":"--encoding","commands":["read","overview","enclosing","search"],"search_scope":"single_file","manifest_field":"encodings","manifest_commands":["lookup","index"]}}}
 ```
 
-`response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. `extractor_compatibility` identifies the extraction semantics and `extractor_policy` reports the effective local settings. Snapshot storage format numbers and compatible extractor identifiers describe what saved data can be written and read independently of the current live settings.
+`response_version` is an integer identifying the machine-readable response contract. `package_version` is the native application's version string. Check the list of supported command names and the response version before depending on a command's JSON. `extractor_compatibility` identifies the extraction semantics and `extractor_policy` reports the effective local settings. Snapshot storage format numbers and compatible extractor identifiers describe what saved data can be written and read independently of the current live settings. `explicit_encoding` advertises explicit source encoding support: the single-file CLI `flag` (`--encoding`), supported `commands` (`read`, `overview`, `enclosing`, `search`), `search_scope` (`single_file`), and the optional manifest `manifest_field` (`encodings`) accepted by `manifest_commands` (`lookup`, `index`).
 
-The `outline-2` extractor recognizes multiple prototypes in a single declaration. Rebuild any `outline-1` development snapshots from their original source sets before using this reader. The storage format remains version 1.
+The `outline-3` extractor and storage format 2 record per-member encoding provenance (`encoding_source` and `encoding_warning`) in member identity and `snapshot_id`. Older `outline-2` or format-1 snapshots fail closed and must be rebuilt from their original source sets before using this reader.
 
 ## Look up declarations in a named file set
 
-Create `files.json` as a JSON object with exactly two fields. Supply a nonempty string for `revision` and an array of exact root-relative UTF-8 paths for `files`. Both `lookup` and `index` reject duplicate fields and positional arrays. The following example uses a copy of the TypeScript test fixture.
+Create `files.json` as a JSON object with required `revision` and `files` fields and an optional `encodings` field. Supply a nonempty string for `revision` and an array of exact root-relative UTF-8 paths for `files`. When present, `encodings` is a JSON object mapping exact root-relative member keys from `files` to explicit encoding labels (see [Explicit source encodings](#explicit-source-encodings)). Both `lookup` and `index` reject duplicate top-level or member keys, unknown or out-of-set encoding keys, invalid encoding labels, non-object `encodings`, and positional arrays; manifest validation fails with exit 1 and leaves `--out` uncreated. The following example uses a copy of the TypeScript test fixture.
 
 ```json
 {"revision":"example","files":["fixture.ts"]}
+```
+
+To declare encodings for specific members of a mixed-encoding set while leaving others on automatic detection, include `encodings`:
+
+```json
+{"revision":"example","files":["fixture.ts","legacy.rs"],"encodings":{"legacy.rs":"shift_jis"}}
 ```
 
 ```bash
@@ -33,7 +39,7 @@ largefile-mcp cli lookup --root . --manifest files.json --path fixture.ts --line
 The first command on a Windows checkout with the default extraction settings returns:
 
 ```json
-{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{},"omitted":0,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-2","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":1,"revision":"example","scope":"complete","shown":1,"snapshot_id":"14aab2cd8b616ba0877631af021f53bf06a6f6205d3e17a39992abcaf83bc42d","total_matches":1,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{},"omitted":0,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-3","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":1,"revision":"example","scope":"complete","shown":1,"snapshot_id":"74230a78cf1a341530fd83f8648d4514133c4bd3c3b6f172338ded1c63f756d4","total_matches":1,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","encoding_source":"detected","encoding_warning":null,"first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
 ```
 
 For a second example, include a missing member and query an absent declaration.
@@ -47,15 +53,15 @@ largefile-mcp cli lookup --root . --manifest files.json --name missing
 ```
 
 ```json
-{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"unknown","observed_matches":0,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-2","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":0,"snapshot_id":"5563754ad559dbcf3f6c4dfe548a538f5a2e71a4f2cc1883f44ca66a6e62d784","total_matches":null,"rows":[]}}
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"unknown","observed_matches":0,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-3","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":0,"snapshot_id":"174809a5dc7e830a4994326f1e9709b40592c5b9cd0d3b46ec5a262243da2a6b","total_matches":null,"rows":[]}}
 ```
 
 - Supply either an exact case-sensitive `--name` with an optional `--path`, or `--path` and a positive `--line`. Named declarations include prototypes. Line selection returns the innermost containing definition or Markdown section using source order for competing siblings. Every result includes the immediate parent when present, including anonymous parents.
 - The manifest can have an empty file array. Member keys use forward slashes, with no empty, dot or parent components, drive prefixes or absolute paths. On Windows keys also reject backslashes and native filename aliases such as trailing dots, alternate data streams and device names. POSIX internal backslashes are literal filename characters. Duplicate keys and opened physical aliases fail the operation. Paths are sorted by exact UTF-8 bytes, followed by source order within each file.
-- The root is a stable directory supplied by the caller. Explicit hidden and ignored files are eligible. On Unix, a readable file can be named through directories with search permission alone. Links, reparse points, nonregular entries and inaccessible or unparseable files are omitted. The revision is a caller label. Source files are observed sequentially, without verifying a repository pin or producing an atomic view of concurrent writes.
-- A verified result uses raw byte size and SHA-256, decoded encoding and one-based inclusive lines. LF, CRLF and lone CR each count as one line break. An unterminated final line counts, while an empty file has zero lines. With a path query, `path_status` reports parsed, omitted or out_of_set. `path_identity` contains the verified identity when available, and `path_omission` reports the specific omission. A line beyond the last line in a parsed file fails the operation.
+- The root is a stable directory supplied by the caller. Explicit hidden and ignored files are eligible. On Unix, a readable file can be named through directories with search permission alone. Links, reparse points, nonregular entries and inaccessible or unparseable files are omitted. Per-member decode failures or conflicting BOMs under a declared encoding record `undecodable` omissions, and binary magic signatures record `binary` omissions. The revision is a caller label. Source files are observed sequentially, without verifying a repository pin or producing an atomic view of concurrent writes.
+- A verified result uses raw byte size and SHA-256, decoded encoding, `encoding_source`, `encoding_warning`, and one-based inclusive lines. LF, CRLF and lone CR each count as one line break. An unterminated final line counts, while an empty file has zero lines. With a path query, `path_status` reports parsed, omitted or out_of_set. `path_identity` contains the verified identity when available, and `path_omission` reports the specific omission. A line beyond the last line in a parsed file fails the operation.
 - The scope is complete only when every member was parsed, including recognized empty syntax. Examine `omitted` and `omission_counts` even when delivery is complete. A zero-match result with incomplete scope and no selected path is unknown. A no-match result for a parsed path is evidence for that path. An omitted or out-of-set path has unavailable evidence.
-- Each live invocation recomputes source-set identity from the revision, sorted keys, verified metadata, semantic outcomes and exact syntax facts using the recorded policy. Changes to line normalization, decoder, grammar, extraction or effective limits require compatible policy or a new extraction compatibility identifier. Changes to output format or budget do not change `snapshot_id`.
+- Each live invocation recomputes source-set identity from the revision, sorted keys, verified metadata (including decoded encoding, `encoding_source` and `encoding_warning`), semantic outcomes and exact syntax facts using the recorded policy. Changes to line normalization, decoder, declared encoding, grammar, extraction or effective limits require compatible policy or a new extraction compatibility identifier. Changes to output format or budget do not change `snapshot_id`.
 - For clipped results, repeat the query and output format with the unchanged `--continuation`. Each live page re-observes the set and verifies the cursor against `snapshot_id`. If one complete row cannot fit, raise the byte budget. `--text` renders status followed by JSON rows.
 
 Before relying on a result on any page, compare its `content_hash` with a verified read of its exact path and requested range. For the first example:
@@ -90,7 +96,7 @@ largefile-mcp cli read "$workdir/fixture.ts" --offset 45 --limit 12
 For the Windows fixture and policy in the preceding live example, the preparation command returns the following receipt.
 
 ```json
-{"response_version":1,"command":"index","result":{"omission_counts":{"missing":1},"omitted":1,"parsed":1,"policy":{"extractor_compatibility":"outline-2","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","snapshot_format":1,"snapshot_id":"5563754ad559dbcf3f6c4dfe548a538f5a2e71a4f2cc1883f44ca66a6e62d784"}}
+{"response_version":1,"command":"index","result":{"omission_counts":{"missing":1},"omitted":1,"parsed":1,"policy":{"extractor_compatibility":"outline-3","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","snapshot_format":2,"snapshot_id":"174809a5dc7e830a4994326f1e9709b40592c5b9cd0d3b46ec5a262243da2a6b"}}
 ```
 
 Inspection returns the same summary with command `info`. With `--omissions`, it also returns `rows` containing `{"path":"missing.rs","reason":"missing"}`, along with `shown`, `delivery`, and `continuation`. If delivery is clipped, pass the token to the same inspection command and preserve the format.
@@ -98,7 +104,7 @@ Inspection returns the same summary with command `info`. With `--omissions`, it 
 Saved lookup returns the same result fields as live lookup, plus `snapshot_format`. The producer's path convention applies to `--path`, even for an empty snapshot. An invalid query path is a usage error (exit 2). A damaged snapshot is an operational failure (exit 1). Here is the result for the saved name query.
 
 ```json
-{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-2","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":1,"snapshot_format":1,"snapshot_id":"5563754ad559dbcf3f6c4dfe548a538f5a2e71a4f2cc1883f44ca66a6e62d784","total_matches":null,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
+{"response_version":1,"command":"lookup","result":{"continuation":null,"delivery":"complete","match_status":"matched","observed_matches":1,"omission_counts":{"missing":1},"omitted":1,"parsed":1,"path":null,"path_identity":null,"path_omission":null,"path_status":null,"policy":{"extractor_compatibility":"outline-3","file_timeout_seconds":5,"max_symbols":50000,"max_syntax_bytes":2097152,"path_convention":"windows","tree_sitter":true},"requested":2,"revision":"example","scope":"incomplete","shown":1,"snapshot_format":2,"snapshot_id":"174809a5dc7e830a4994326f1e9709b40592c5b9cd0d3b46ec5a262243da2a6b","total_matches":null,"rows":[{"content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","encoding":"UTF-8","encoding_source":"detected","encoding_warning":null,"first":45,"kind":"function","last":56,"name":"wrap","parent":{"first":39,"kind":"anonymous","last":60,"name":null},"path":"fixture.ts","raw_size":33108,"total_lines":611}]}}
 ```
 
 The line query for line 58 selects the enclosing anonymous range 39-60. After preparation exits, both queries and inspection depend only on the saved file. Pass the received ID on every invocation. Saved lookup and omission continuations are separate from each other and from live lookup, and bind the query, response version, storage format, output format, snapshot ID and position.
@@ -119,6 +125,7 @@ Before relying on this interface in another workflow, verify the exact authorize
 largefile-mcp cli read src/main.rs --offset 45 --limit 12
 largefile-mcp cli read src/main.rs --pattern 'fn main' --limit 10
 largefile-mcp cli read src/main.rs --mode semantic --pattern 'fn main'
+largefile-mcp cli read legacy.txt --encoding shift_jis --limit 20
 largefile-mcp cli read application.log --mode tail --limit 50 --fast --text
 ```
 
@@ -126,14 +133,15 @@ largefile-mcp cli read application.log --mode tail --limit 50 --fast --text
 
 | Option | Effect |
 | --- | --- |
+| `--encoding NAME` | Strict explicit source encoding with no automatic fallback (see [Explicit source encodings](#explicit-source-encodings)) |
 | `--offset N` | Positive one-based line number (default 1) |
 | `--limit N` | Positive maximum lines (default 100) |
 | `--mode lines` | Default, read from the offset or a literal match |
 | `--mode head` / `--mode tail` | First or last lines, ignoring offset |
 | `--mode semantic` | Definition or Markdown section enclosing a line or literal match, or a centered window of up to 21 lines. Ignores limit |
 | `--pattern TEXT` | Nonempty, case-sensitive single-line literal in lines or semantic mode. Overrides offset. Lines mode includes up to five lead-in lines within the limit |
-| `--fast` | Only in head or tail mode. Limits verification to a local window and observed end |
-| `--continuation TOKEN` | Repeat the same command and output format, resuming the normalized text slice |
+| `--fast` | Only in head or tail mode. Limits verification to a local window and observed end. Rejects stateful `ISO-2022-JP` in tail mode |
+| `--continuation TOKEN` | Repeat the same command, encoding and output format, resuming the normalized text slice |
 | `--text` | Human-readable status and body instead of JSON |
 
 For example, reading a single line of the TypeScript test fixture from a Windows checkout with CRLF line endings:
@@ -143,7 +151,7 @@ largefile-mcp cli read tests/test_data/typescript/vscode-extension.ts --offset 4
 ```
 
 ```json
-{"response_version":1,"command":"read","result":{"encoding":"UTF-8","encoding_warning":null,"scope":"complete","content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","total_lines":611,"observed_end":33108,"validation":"verified","match_line":null,"offset_ignored":false,"span":[45,45],"mode":"lines","enclosing_symbol":null,"fallback":null,"slice":"complete","delivery":"complete","start_line":45,"end_line":45,"next_byte":null,"continuation":null,"text":"\t\t\tfunction wrap(symbol: languages.DocumentSymbol): types.SymbolInformationAndDocumentSymbol {\n"}}
+{"response_version":1,"command":"read","result":{"encoding":"UTF-8","encoding_source":"detected","encoding_warning":null,"scope":"complete","content_hash":"7ac2fede97b1a6a41770b20dbf6ce8c297c862a632b80544130678b741a75012","total_lines":611,"observed_end":33108,"validation":"verified","match_line":null,"offset_ignored":false,"span":[45,45],"mode":"lines","enclosing_symbol":null,"fallback":null,"slice":"complete","delivery":"complete","start_line":45,"end_line":45,"next_byte":null,"continuation":null,"text":"\t\t\tfunction wrap(symbol: languages.DocumentSymbol): types.SymbolInformationAndDocumentSymbol {\n"}}
 ```
 
 The actual raw hash and size depend on the checkout's bytes. The read response includes these fields:
@@ -151,7 +159,7 @@ The actual raw hash and size depend on the checkout's bytes. The read response i
 | Field | Type and interpretation |
 | --- | --- |
 | `scope` | `complete` for a verified scan, `window` for a fast read |
-| `encoding`, `encoding_warning` | String encoding name and optional warning string for inferred read-only encodings |
+| `encoding`, `encoding_source`, `encoding_warning` | Canonical encoding name, provenance (`declared`, `bom`, `detected` or `inferred`), and optional `inferred-read-only` warning |
 | `content_hash`, `total_lines` | Hex SHA-256 of the entire raw file and integer line count, or null for fast reads |
 | `observed_end`, `validation` | Raw observed byte length and `verified` or `local-only`. Fast validation can miss distant changes |
 | `mode`, `enclosing_symbol`, `fallback` | Effective mode string (including `context_window`), optional symbol name and optional fallback reason |
@@ -164,6 +172,15 @@ The actual raw hash and size depend on the checkout's bytes. The read response i
 
 CRLF, lone CR and LF each end one line. An unterminated final line counts once and a terminal newline does not create a fictitious extra line.
 
+## Explicit source encodings
+
+Read-only CLI commands accept an explicit source encoding via `--encoding NAME` (`read`, `overview`, `enclosing`, single-file `search`) or per-member manifest `encodings` (`lookup`, `index`). Explicit encodings bypass automatic detection and fallback while keeping raw byte size and raw SHA-256 unchanged.
+
+- **Accepted labels:** ASCII case-insensitive canonical names and faithful aliases for supported codecs, including `utf-8`/`utf8`, `windows-1252`/`cp1252`/`x-cp1252`, `shift_jis`/`shift-jis`/`sjis`/`cp932`/`ms932`/`windows-31j`/`x-sjis`/`ms_kanji`/`csshiftjis`, `utf-16le`, `utf-16be`, `utf-32le`, `utf-32be`, `utf-7`, and other genuine `encoding_rs` codecs.
+- **Fail-closed rejections:** Unknown names, empty or whitespace/control-padded labels, deceptive WHATWG aliases (`ascii`, `latin1`, `iso-8859-1`, `iso-8859-9`, `latin5`, `iso-8859-11`, `tis-620`, bare `utf-16`, `ucs-2`, `unicode`, `utf-32`), and dummy or private-use codecs (`replacement`, `x-user-defined`) are usage errors (exit 2 on CLI flags; exit 1 during manifest validation). Binary magic signatures, conflicting BOMs, and invalid or incomplete byte sequences fail closed without emitting replacement characters (exit 1 on single-file commands; `binary` or `undecodable` omissions in manifests). A matching BOM is stripped from decoded text while keeping the raw byte length and raw SHA-256 intact.
+- **Provenance (`encoding_source`) and warnings (`encoding_warning`):** `encoding_source` is `declared` when supplied via `--encoding` or manifest `encodings` (`encoding_warning: null`), `bom` when selected from an automatic BOM (`encoding_warning: null`), `detected` for automatic UTF-8 (`encoding_warning: null`) or high-confidence charset detection (`encoding_warning: "inferred-read-only"`), `inferred` for automatic `windows-1252` fallback (`encoding_warning: "inferred-read-only"`), or `null` on automatic binary-sample `overview` responses.
+- **Command boundaries:** `read --mode tail --fast` rejects stateful `ISO-2022-JP` (exit 2). `search --encoding` accepts a single regular file only (multi-path operands exit 2; directories exit 1). `overview --encoding` fails closed instead of returning a binary sample. `edit` and `revert` do not accept `--encoding` and keep inferred files read-only. Continuations bind declared encoding and provenance; changing encoding or switching between declared and automatic decoding invalidates the cursor.
+
 ## Navigate source
 
 ```bash
@@ -172,15 +189,15 @@ largefile-mcp cli enclosing tests/test_data/typescript/vscode-extension.ts --lin
 largefile-mcp cli enclosing tests/test_data/typescript/vscode-extension.ts --line 52 --depth 2
 ```
 
-`overview` takes a file and accepts `--changed-lines JSON`, an array of ordered, positive, inclusive ranges such as `[[5,9],[14,14,"added"]]`. The optional kind is `added`, `modified` (default) or `removed`. It returns metadata and source-ordered `rows`. Each row has `index` (zero-based index within the entire outline), `kind`, `name` (full exact selected source spelling or null), `label` (short display label), `first` and `last` (one-based inclusive line numbers), `parent` (immediate enclosing row index or null), and `change` (marked kind or null).
+`overview` takes a file and accepts `--encoding NAME` and `--changed-lines JSON`, an array of ordered, positive, inclusive ranges such as `[[5,9],[14,14,"added"]]`. The optional kind is `added`, `modified` (default) or `removed`. It returns metadata and source-ordered `rows`. Each row has `index` (zero-based index within the entire outline), `kind`, `name` (full exact selected source spelling or null), `label` (short display label), `first` and `last` (one-based inclusive line numbers), `parent` (immediate enclosing row index or null), and `change` (marked kind or null).
 
-The result includes `scope`, `validation`, `content_hash` (raw byte SHA-256), `encoding`, `encoding_warning`, `file_size` in bytes, `total_lines`, `max_length` and `threshold` in characters, `has_long_lines`, `long_lines`, `search_hints`, `symbols` and `changed_symbols` (including anonymous containers). A binary sample has `scope=sample`, a `binary_hint`, and null hash, encoding warning and line counts.
+The result includes `scope`, `validation`, `content_hash` (raw byte SHA-256), `encoding`, `encoding_source`, `encoding_warning`, `file_size` in bytes, `total_lines`, `max_length` and `threshold` in characters, `has_long_lines`, `long_lines`, `search_hints`, `symbols` and `changed_symbols` (including anonymous containers). A binary sample has `scope=sample`, a `binary_hint`, and null hash, `encoding_source`, encoding warning and line counts. Passing `--encoding` to `overview` fails closed on binary signatures, conflicting BOMs and decode errors rather than returning a binary sample.
 
 `outline_status=ok` identifies recognized syntax or Markdown headings. `unsupported_language` and `parse_failed` include a `fallback` reason such as `unsupported_language`, `disabled`, `syntax_error`, `size_limit` or `symbol_limit` when text fallback was used. Fallback rows have kind `text`, no names, and only cover the reported `fallback_line_limit`. Imports, anonymous and synthetic containers also lack lookup names. Prototypes retain their own kind and name and are excluded from enclosure. A C or C++ declaration such as `int first(void), (*callback)(void), second(void);` yields `first` and `second` in source order with the same declaration span. The function pointer variable is excluded. Syntactic declaration names and literal text matches are source facts. Neither establishes resolved references.
 
-`enclosing` accepts a positive `--line N`, `--depth N` (default 1, enclosing parent depth) and `--context-lines N` (default 40 for fallback). It returns the same fields as `read`, with command `enclosing`. In the TypeScript fixture above, line 52 selects `function wrap()` at span `[45,56]`; depth 2 selects span `[39,60]`. Line 58 also selects `[39,60]`. A context window has `mode=context_window` and a fallback reason. `read --mode semantic` retains its independent 21-line fallback.
+`enclosing` accepts `--encoding NAME`, a positive `--line N`, `--depth N` (default 1, enclosing parent depth) and `--context-lines N` (default 40 for fallback). It returns the same fields as `read`, with command `enclosing`. In the TypeScript fixture above, line 52 selects `function wrap()` at span `[45,56]`; depth 2 selects span `[39,60]`. Line 58 also selects `[39,60]`. A context window has `mode=context_window` and a fallback reason. `read --mode semantic` retains its independent 21-line fallback.
 
-Both commands accept `--continuation TOKEN` and `--text`. The CLI measures the actual serialized response. Overview delivers whole rows and continues with the first undelivered index; a row that cannot fit requires an increased budget. Enclosing resumes normalized text at the returned UTF-8 byte position, which may fall within a line. Repeat all selection arguments and the same output format. Changed source or changed selection invalidates the continuation.
+Both commands accept `--continuation TOKEN` and `--text`. The CLI measures the actual serialized response. Overview delivers whole rows and continues with the first undelivered index; a row that cannot fit requires an increased budget. Enclosing resumes normalized text at the returned UTF-8 byte position, which may fall within a line. Repeat all selection arguments, any `--encoding` and the same output format. Changed source, changed encoding or provenance, or changed selection invalidates the continuation.
 
 ## Discover files
 
@@ -202,7 +219,7 @@ largefile-mcp cli search --regex 'fn [a-z_]+' src tests --include-pattern '*.rs'
 largefile-mcp cli search --literal TODO src --count-only
 ```
 
-Supply one of `--literal PATTERN` and `--regex PATTERN` with one or more ordered path operands. Options are `--case-sensitive`, `--invert`, `--include-pattern GLOB`, `--context-lines N` (0 to 50), `--max-results N` (1 to 500), `--locations-only`, `--count-only`, `--include-hidden`, `--respect-gitignore true|false` and `--continuation TOKEN`. The defaults match [MCP search](API.md#search), including two context lines and 20 results for one file, zero context and the configured result limit for multiple paths. Count and location modes are mutually exclusive. Regex search uses a deadline and a 256 KiB decoded line limit. Literal search has no search deadline.
+Supply one of `--literal PATTERN` and `--regex PATTERN` with one or more ordered path operands. Options are `--encoding NAME`, `--case-sensitive`, `--invert`, `--include-pattern GLOB`, `--context-lines N` (0 to 50), `--max-results N` (1 to 500), `--locations-only`, `--count-only`, `--include-hidden`, `--respect-gitignore true|false` and `--continuation TOKEN`. `--encoding` accepts a single regular file only (multiple path operands exit 2; directories exit 1) and fails closed with exit 1 on binary signatures, conflicting BOMs, or decode errors. The defaults match [MCP search](API.md#search), including two context lines and 20 results for one file, zero context and the configured result limit for multiple paths. Count and location modes are mutually exclusive. Regex search uses a deadline and a 256 KiB decoded line limit. Literal search has no search deadline.
 
 The first command above returns this JSON:
 
@@ -243,7 +260,7 @@ largefile-mcp cli edit notes.txt --changes changes.json --apply --expected-hash 
 largefile-mcp cli revert notes.txt --backup-id "$backup_id" --apply --expected-hash "$after_hash"
 ```
 
-Edit defaults to preview. The first command returns the original raw SHA-256 in `content_hash`, the prospective raw SHA-256 in `proposed_hash`, a diff and `committed=false`. It leaves the target and backup store untouched. The changes file must contain 1 to `LARGEFILE_MAX_BATCH_CHANGES` (default 50) objects, each with exactly two string fields `search` and `replace`. Matching and encoding safeguards are shared with [MCP edit](API.md#edit_content). A verified live `read` can also supply the original hash.
+Edit defaults to preview. The first command returns the original raw SHA-256 in `content_hash`, the prospective raw SHA-256 in `proposed_hash`, a diff and `committed=false`. It leaves the target and backup store untouched. The changes file must contain 1 to `LARGEFILE_MAX_BATCH_CHANGES` (default 50) objects, each with exactly two string fields `search` and `replace`. Matching and encoding safeguards are shared with [MCP edit](API.md#edit_content). Neither `edit` nor `revert` accepts `--encoding`, and files with inferred encodings remain read-only. A verified live `read` can also supply the original hash.
 
 For the second command, set `before_hash` to the verified original hash. Edit and revert both require explicit `--apply` and a 64-character lowercase hex `--expected-hash` for any write. An expected hash alone leaves edit in preview mode. If an editor saves different bytes after preview or read, the write fails. Read the target again and review the changes before trying again.
 
@@ -271,7 +288,7 @@ JSON commands write one compact UTF-8 object and a newline to stdout. A successf
 
 On Windows, all filesystem arguments, including `--root`, `--manifest`, `--out` and `--file`, accept ordinary relative paths and fully qualified drive or UNC paths, including their verbatim forms (`\\?\C:\…` and `\\?\UNC\server\share\…`). Device paths (`\\.\…`) and other unsupported namespaces are usage errors (exit 2) before any file operation.
 
-Filesystem checks happen during execution. Passing a regular file to `list` or `find`, or failing to open or read `--changes`, returns 1 with a failure record when it fits. A stale continuation also returns 1. Invalid search expressions, empty or overlong `--include-pattern` globs (allowed length 1 to 8,192 characters) and invalid changes JSON return 2. A failed changes-file read or validation leaves the target and backup store untouched.
+Filesystem checks happen during execution. Passing a regular file to `list` or `find`, passing a directory to `search --encoding`, or failing to open or read `--changes`, returns 1 with a failure record when it fits. A stale continuation also returns 1. Invalid search expressions, empty or overlong `--include-pattern` globs (allowed length 1 to 8,192 characters) and invalid changes JSON return 2. A failed changes-file read or validation leaves the target and backup store untouched.
 
 Diagnostics go to stderr. Usage errors and responses that cannot fit mandatory fields or forward progress leave stdout empty.
 
@@ -279,4 +296,4 @@ On Windows the CLI checks for a missing or invalid stdout handle before running 
 
 Use the same [configuration variables](configuration.md#reply-size) as the MCP server. A valid `LARGEFILE_MAX_OUTPUT_TOKENS` takes precedence over `LARGEFILE_MAX_OUTPUT_BYTES`, with the default 8,000 bytes. The complete serialized CLI response, including the newline and JSON escaping, must fit the effective budget. Help and version are separate human-facing output. The existing search timeout applies to reads.
 
-When `continuation` is present, repeat the read with the same effective arguments and output format, adding `--continuation TOKEN`. Append only each decoded `text` or raw text body (excluding the framing newline), with no trimming or inserted separators. Check `content_hash` on every verified page. Fast windows do not provide a whole-file hash. A stale token requires restarting the request. CLI tokens cannot resume MCP requests or switch between JSON and text.
+When `continuation` is present, repeat the read with the same effective arguments (including any `--encoding`) and output format, adding `--continuation TOKEN`. Append only each decoded `text` or raw text body (excluding the framing newline), with no trimming or inserted separators. Check `content_hash` on every verified page. Fast windows do not provide a whole-file hash. A stale token requires restarting the request. CLI tokens bind declared encoding and provenance, and cannot resume MCP requests or switch between JSON and text.

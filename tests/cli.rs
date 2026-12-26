@@ -4275,3 +4275,1064 @@ fn cli_rejects_legacy_format1_and_outline2_snapshots() {
         );
     }
 }
+
+fn encode_utf32be(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() * 4);
+    for ch in text.chars() {
+        out.extend_from_slice(&(ch as u32).to_be_bytes());
+    }
+    out
+}
+
+#[test]
+fn cli_acceptance_six_mixed_encoding_fixtures() {
+    let ws = TestWorkspace::new();
+
+    const OLD_BYTES: &[u8] = b"old\n";
+    const OLD_SHA: &str = "01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee";
+    const NEW_A_BYTES: &[u8] = b"caf\xc3\xa9\n";
+    const NEW_A_SHA: &str = "7b49b9e063bd91a4f9252b413261f5557b9c570aa61516989499f64a62dbcdd6";
+    const NEW_B_BYTES: &[u8] = b"\x93price \x80\x94\n";
+    const NEW_B_SHA: &str = "008e21868cec09b29af18da50792f8f928bdf72dcae680e366a1002bd8ecc484";
+    const NEW_C_BYTES: &[u8] = b"\x93\xfa\x96\x7b\x8c\xea\n";
+    const NEW_C_SHA: &str = "09c6c0869c6ace4e25a384825744cd9004c0a1d706d036ace11671cfea9a010f";
+
+    let fixtures = [
+        (
+            "old/a.txt",
+            OLD_BYTES,
+            OLD_SHA,
+            "utf-8",
+            "UTF-8",
+            "old\n",
+            "detected",
+            None,
+        ),
+        (
+            "old/b.txt",
+            OLD_BYTES,
+            OLD_SHA,
+            "utf-8",
+            "UTF-8",
+            "old\n",
+            "detected",
+            None,
+        ),
+        (
+            "old/c.txt",
+            OLD_BYTES,
+            OLD_SHA,
+            "utf-8",
+            "UTF-8",
+            "old\n",
+            "detected",
+            None,
+        ),
+        (
+            "new/a.txt",
+            NEW_A_BYTES,
+            NEW_A_SHA,
+            "utf-8",
+            "UTF-8",
+            "café\n",
+            "detected",
+            None,
+        ),
+        (
+            "new/b.txt",
+            NEW_B_BYTES,
+            NEW_B_SHA,
+            "windows-1252",
+            "windows-1252",
+            "“price €”\n",
+            "inferred",
+            Some("inferred-read-only"),
+        ),
+        (
+            "new/c.txt",
+            NEW_C_BYTES,
+            NEW_C_SHA,
+            "shift_jis",
+            "Shift_JIS",
+            "日本語\n",
+            "inferred",
+            Some("inferred-read-only"),
+        ),
+    ];
+
+    for (
+        path,
+        bytes,
+        expected_sha,
+        flag_enc,
+        canonical_enc,
+        expected_text,
+        auto_source,
+        auto_warn,
+    ) in fixtures
+    {
+        assert_eq!(sha256_hex(bytes), expected_sha, "{path}");
+        ws.write_bytes(path, bytes);
+
+        let declared = json(
+            &invoke(&ws, &["cli", "read", path, "--encoding", flag_enc], None),
+            0,
+        );
+        assert_eq!(declared["result"]["text"], expected_text, "{path}");
+        assert_eq!(declared["result"]["content_hash"], expected_sha, "{path}");
+        assert_eq!(declared["result"]["encoding"], canonical_enc, "{path}");
+        assert_eq!(declared["result"]["encoding_source"], "declared", "{path}");
+        assert!(declared["result"]["encoding_warning"].is_null(), "{path}");
+
+        let auto = json(&invoke(&ws, &["cli", "read", path], None), 0);
+        assert_eq!(auto["result"]["content_hash"], expected_sha, "{path}");
+        assert_eq!(auto["result"]["encoding_source"], auto_source, "{path}");
+        match auto_warn {
+            Some(warn) => {
+                assert_eq!(auto["result"]["encoding"], "windows-1252", "{path}");
+                assert_eq!(auto["result"]["encoding_warning"], warn, "{path}");
+            }
+            None => {
+                assert_eq!(auto["result"]["encoding"], "UTF-8", "{path}");
+                assert!(auto["result"]["encoding_warning"].is_null(), "{path}");
+                assert_eq!(auto["result"]["text"], expected_text, "{path}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cli_acceptance_label_bom_binary_and_decode_seams() {
+    let ws = TestWorkspace::new();
+    ws.write_text("plain.txt", "hello\n");
+
+    // Representative exit-2 usage rejections: unknown, whitespace, deceptive, dummy/private-use.
+    for bad in [
+        "not-an-encoding",
+        " utf-8",
+        "latin1",
+        "utf-16",
+        "replacement",
+        "x-user-defined",
+    ] {
+        let out = invoke(&ws, &["cli", "read", "plain.txt", "--encoding", bad], None);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+        assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "{bad:?}");
+    }
+
+    // Faithful aliases cp1252 and cp932.
+    let win_bytes = b"\x93price \x80\x94\n";
+    let sjis_bytes = b"\x93\xfa\x96\x7b\x8c\xea\n";
+    ws.write_bytes("win.txt", win_bytes);
+    ws.write_bytes("sjis.txt", sjis_bytes);
+
+    let win = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "win.txt", "--encoding", "cp1252"],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(win["result"]["encoding"], "windows-1252");
+    assert_eq!(win["result"]["encoding_source"], "declared");
+    assert!(win["result"]["encoding_warning"].is_null());
+    assert_eq!(win["result"]["text"], "“price €”\n");
+    assert_eq!(win["result"]["content_hash"], sha256_hex(win_bytes));
+
+    let sjis = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "sjis.txt", "--encoding", "cp932"],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(sjis["result"]["encoding"], "Shift_JIS");
+    assert_eq!(sjis["result"]["encoding_source"], "declared");
+    assert!(sjis["result"]["encoding_warning"].is_null());
+    assert_eq!(sjis["result"]["text"], "日本語\n");
+    assert_eq!(sjis["result"]["content_hash"], sha256_hex(sjis_bytes));
+
+    // Matching BOM stripping preserves raw byte hash while omitting BOM from text.
+    let utf8_bom = b"\xef\xbb\xbfcaf\xc3\xa9\n";
+    ws.write_bytes("utf8_bom.txt", utf8_bom);
+    let u8_res = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "utf8_bom.txt", "--encoding", "utf-8"],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(u8_res["result"]["text"], "café\n");
+    assert_eq!(u8_res["result"]["content_hash"], sha256_hex(utf8_bom));
+    assert_eq!(u8_res["result"]["encoding_source"], "declared");
+
+    let mut utf32le_bom = vec![0xff, 0xfe, 0x00, 0x00];
+    utf32le_bom.extend_from_slice(&encode_utf32le("ok\n"));
+    ws.write_bytes("utf32le_bom.txt", &utf32le_bom);
+    let u32_bom_res = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "utf32le_bom.txt", "--encoding", "utf-32le"],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(u32_bom_res["result"]["text"], "ok\n");
+    assert_eq!(
+        u32_bom_res["result"]["content_hash"],
+        sha256_hex(&utf32le_bom)
+    );
+    assert_eq!(u32_bom_res["result"]["encoding_source"], "declared");
+
+    // BOM-less UTF-32LE and UTF-32BE decode every character without stripping the first code point.
+    let utf32le_raw = encode_utf32le("日本語\n");
+    let utf32be_raw = encode_utf32be("日本語\n");
+    ws.write_bytes("u32le.txt", &utf32le_raw);
+    ws.write_bytes("u32be.txt", &utf32be_raw);
+    for (file, enc, canonical, raw) in [
+        ("u32le.txt", "utf-32le", "UTF-32LE", utf32le_raw.as_slice()),
+        ("u32be.txt", "utf-32be", "UTF-32BE", utf32be_raw.as_slice()),
+    ] {
+        let res = json(
+            &invoke(&ws, &["cli", "read", file, "--encoding", enc], None),
+            0,
+        );
+        assert_eq!(res["result"]["encoding"], canonical);
+        assert_eq!(res["result"]["encoding_source"], "declared");
+        assert!(res["result"]["encoding_warning"].is_null());
+        assert_eq!(res["result"]["text"], "日本語\n");
+        assert_eq!(res["result"]["content_hash"], sha256_hex(raw));
+    }
+
+    // Exit-1 strict decode errors, binary signatures, and conflicting BOMs without U+FFFD.
+    ws.write_bytes("trunc_sjis.txt", b"\x93");
+    ws.write_bytes("bad_utf8.txt", b"ok\xff\n");
+    ws.write_bytes("image.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
+    ws.write_bytes("utf16be_bom.txt", b"\xfe\xff\x00a\x00\n");
+
+    for (file, enc, expected_msg) in [
+        (
+            "trunc_sjis.txt",
+            "shift_jis",
+            "Invalid or incomplete encoded text",
+        ),
+        (
+            "bad_utf8.txt",
+            "utf-8",
+            "Invalid or incomplete encoded text",
+        ),
+        ("image.png", "utf-8", "Binary signature"),
+        ("utf16be_bom.txt", "utf-16le", "Byte order mark conflicts"),
+    ] {
+        let out = invoke(&ws, &["cli", "read", file, "--encoding", enc], None);
+        let stdout_str = String::from_utf8(out.stdout.clone()).unwrap();
+        assert!(!stdout_str.contains('\u{fffd}'), "{file}: {stdout_str}");
+        let err = json(&out, 1);
+        assert!(
+            err["failure"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(expected_msg),
+            "{file} {enc}: {err}"
+        );
+    }
+}
+
+#[test]
+fn cli_acceptance_block_boundary_streaming_clipping_and_mutation() {
+    let ws = TestWorkspace::new();
+    const BLOCK: usize = 32 * 1024;
+
+    // 1. Shift-JIS 2-byte character (\x93\xfa = '日') straddling 32 KiB BLOCK boundary.
+    // Line 1 is 32766 'a' + '\n' (32767 bytes); byte 32767 is \x93 and byte 32768 is \xfa.
+    let mut sjis_boundary = vec![b'a'; BLOCK - 2];
+    sjis_boundary.push(b'\n');
+    sjis_boundary.extend_from_slice(b"\x93\xfa\x96\x7b\x8c\xea\n");
+    ws.write_bytes("sjis_block.txt", &sjis_boundary);
+
+    let sjis_line2 = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "read",
+                "sjis_block.txt",
+                "--encoding",
+                "shift_jis",
+                "--offset",
+                "2",
+                "--limit",
+                "1",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(sjis_line2["result"]["total_lines"], 2);
+    assert_eq!(sjis_line2["result"]["text"], "日本語\n");
+    assert_eq!(
+        sjis_line2["result"]["content_hash"],
+        sha256_hex(&sjis_boundary)
+    );
+    assert_eq!(sjis_line2["result"]["encoding"], "Shift_JIS");
+    assert_eq!(sjis_line2["result"]["encoding_source"], "declared");
+
+    // 2. UTF-8 3-byte character ('日' = \xe6\x97\xa5) straddling 32 KiB BLOCK boundary.
+    let mut utf8_boundary = vec![b'a'; BLOCK - 2];
+    utf8_boundary.push(b'\n');
+    utf8_boundary.extend_from_slice("日本語\n".as_bytes());
+    ws.write_bytes("utf8_block.txt", &utf8_boundary);
+
+    let utf8_line2 = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "read",
+                "utf8_block.txt",
+                "--encoding",
+                "utf-8",
+                "--offset",
+                "2",
+                "--limit",
+                "1",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(utf8_line2["result"]["total_lines"], 2);
+    assert_eq!(utf8_line2["result"]["text"], "日本語\n");
+    assert_eq!(
+        utf8_line2["result"]["content_hash"],
+        sha256_hex(&utf8_boundary)
+    );
+    assert_eq!(utf8_line2["result"]["encoding_source"], "declared");
+
+    // 3. Single long Shift-JIS line clipped across pages and reassembled via continuation.
+    let unit_sjis = b"\x93\xfa\x96\x7b\x8c\xea";
+    let mut long_sjis = Vec::with_capacity(unit_sjis.len() * 300 + 1);
+    for _ in 0..300 {
+        long_sjis.extend_from_slice(unit_sjis);
+    }
+    long_sjis.push(b'\n');
+    let expected_long = format!("{}\n", "日本語".repeat(300));
+    let long_hash = sha256_hex(&long_sjis);
+    ws.write_bytes("long_sjis.txt", &long_sjis);
+
+    let mut reassembled = String::new();
+    let mut token: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let mut args = vec!["cli", "read", "long_sjis.txt", "--encoding", "shift_jis"];
+        if let Some(ref cur) = token {
+            args.extend(["--continuation", cur.as_str()]);
+        }
+        let page = json(&invoke(&ws, &args, Some(700)), 0);
+        pages += 1;
+        assert_eq!(page["result"]["encoding"], "Shift_JIS");
+        assert_eq!(page["result"]["encoding_source"], "declared");
+        assert_eq!(page["result"]["content_hash"], long_hash);
+        assert_eq!(page["result"]["total_lines"], 1);
+        reassembled.push_str(page["result"]["text"].as_str().unwrap());
+        token = page["result"]["continuation"].as_str().map(str::to_owned);
+        if token.is_none() {
+            break;
+        }
+        assert!(pages < 50, "continuation loop did not terminate");
+    }
+    assert!(pages >= 2, "expected clipped paging, got {pages} page");
+    assert_eq!(reassembled, expected_long);
+
+    // 4. CRLF / lone CR / LF folding, unterminated final line, and empty file.
+    let mixed_eol = b"\x93\xfa\r\n\x96\x7b\r\x8c\xea\n\x93\xfa";
+    ws.write_bytes("mixed_eol.sjis", mixed_eol);
+    let eol = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "mixed_eol.sjis", "--encoding", "shift_jis"],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(eol["result"]["total_lines"], 4);
+    assert_eq!(eol["result"]["text"], "日\n本\n語\n日");
+    assert_eq!(eol["result"]["content_hash"], sha256_hex(mixed_eol));
+    assert_eq!(eol["result"]["encoding_source"], "declared");
+
+    ws.write_bytes("empty.sjis", b"");
+    let empty = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "empty.sjis", "--encoding", "shift_jis"],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(empty["result"]["total_lines"], 0);
+    assert_eq!(empty["result"]["text"], "");
+    assert_eq!(empty["result"]["encoding"], "Shift_JIS");
+    assert_eq!(empty["result"]["encoding_source"], "declared");
+    assert!(empty["result"]["encoding_warning"].is_null());
+
+    // 5. Mid-read file mutation invalidates declared continuation token.
+    let first_page = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "long_sjis.txt", "--encoding", "shift_jis"],
+            Some(700),
+        ),
+        0,
+    );
+    let stale_token = first_page["result"]["continuation"]
+        .as_str()
+        .expect("expected continuation token");
+    let mut mutated = long_sjis.clone();
+    mutated[0] = b'X';
+    mutated[1] = b'Y';
+    ws.write_bytes("long_sjis.txt", &mutated);
+    let invalidated = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "read",
+                "long_sjis.txt",
+                "--encoding",
+                "shift_jis",
+                "--continuation",
+                stale_token,
+            ],
+            Some(700),
+        ),
+        1,
+    );
+    assert!(
+        invalidated["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid or stale continuation"),
+        "{invalidated}"
+    );
+}
+
+#[test]
+fn cli_acceptance_same_bytes_cross_operation_and_old_new_named_sets() {
+    let ws = TestWorkspace::new();
+
+    // 6 non-ASCII bytes (< 8): automatic detection infers windows-1252 while declared Shift_JIS
+    // decodes `# 日本語`. Every operation must report the exact same raw SHA-256.
+    let mut doc = b"# \x93\xfa\x96\x7b\x8c\xea\n\n".to_vec();
+    for i in 1..=25 {
+        doc.extend_from_slice(format!("body line {i:02} payload text\n").as_bytes());
+    }
+    let expected_hash = sha256_hex(&doc);
+    ws.write_bytes("doc.md", &doc);
+
+    // 1. Declared Shift_JIS across read modes, enclosing, overview, single-file search,
+    // live lookup, and saved index/info/lookup.
+    for read_args in [
+        &[
+            "cli",
+            "read",
+            "doc.md",
+            "--encoding",
+            "shift_jis",
+            "--offset",
+            "1",
+            "--limit",
+            "3",
+        ][..],
+        &[
+            "cli",
+            "read",
+            "doc.md",
+            "--encoding",
+            "shift_jis",
+            "--mode",
+            "head",
+            "--limit",
+            "3",
+        ],
+        &[
+            "cli",
+            "read",
+            "doc.md",
+            "--encoding",
+            "shift_jis",
+            "--mode",
+            "tail",
+            "--limit",
+            "3",
+        ],
+        &[
+            "cli",
+            "read",
+            "doc.md",
+            "--encoding",
+            "shift_jis",
+            "--mode",
+            "semantic",
+            "--pattern",
+            "日本語",
+        ],
+        &[
+            "cli",
+            "read",
+            "doc.md",
+            "--encoding",
+            "shift_jis",
+            "--pattern",
+            "日本語",
+            "--limit",
+            "3",
+        ],
+    ] {
+        let res = json(&invoke(&ws, read_args, None), 0);
+        assert_eq!(
+            res["result"]["content_hash"], expected_hash,
+            "{read_args:?}"
+        );
+        assert_eq!(res["result"]["encoding"], "Shift_JIS", "{read_args:?}");
+        assert_eq!(
+            res["result"]["encoding_source"], "declared",
+            "{read_args:?}"
+        );
+        assert!(res["result"]["encoding_warning"].is_null(), "{read_args:?}");
+    }
+
+    let enc = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "enclosing",
+                "doc.md",
+                "--line",
+                "3",
+                "--encoding",
+                "shift_jis",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(enc["result"]["content_hash"], expected_hash);
+    assert_eq!(enc["result"]["encoding"], "Shift_JIS");
+    assert_eq!(enc["result"]["encoding_source"], "declared");
+    assert!(
+        enc["result"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("# 日本語\n")
+    );
+
+    let ov_decl = json(
+        &invoke(
+            &ws,
+            &["cli", "overview", "doc.md", "--encoding", "shift_jis"],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(ov_decl["result"]["content_hash"], expected_hash);
+    assert_eq!(ov_decl["result"]["encoding"], "Shift_JIS");
+    assert_eq!(ov_decl["result"]["encoding_source"], "declared");
+    assert_eq!(ov_decl["result"]["rows"][0]["name"], "日本語");
+
+    let ov_auto = json(&invoke(&ws, &["cli", "overview", "doc.md"], None), 0);
+    assert_eq!(ov_auto["result"]["content_hash"], expected_hash);
+    assert_eq!(ov_auto["result"]["encoding"], "windows-1252");
+    assert_eq!(ov_auto["result"]["encoding_source"], "inferred");
+    assert_eq!(ov_auto["result"]["encoding_warning"], "inferred-read-only");
+    assert_ne!(ov_auto["result"]["rows"][0]["name"], "日本語");
+
+    let srch_decl = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "search",
+                "--literal",
+                "日本語",
+                "doc.md",
+                "--encoding",
+                "shift_jis",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(srch_decl["result"]["total_matches"], 1);
+    assert_eq!(srch_decl["result"]["rows"][0]["line"], 1);
+
+    let srch_auto = json(
+        &invoke(
+            &ws,
+            &["cli", "search", "--literal", "日本語", "doc.md"],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(srch_auto["result"]["total_matches"], 0);
+
+    // Live + saved lookup/index for declared Shift_JIS vs automatic windows-1252 on same bytes.
+    ws.write_text(
+        "decl.json",
+        &serde_json::json!({
+            "revision": "same-bytes",
+            "files": ["doc.md"],
+            "encodings": {"doc.md": "shift_jis"}
+        })
+        .to_string(),
+    );
+    ws.write_text(
+        "auto.json",
+        &serde_json::json!({
+            "revision": "same-bytes",
+            "files": ["doc.md"]
+        })
+        .to_string(),
+    );
+
+    let live_decl = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "lookup",
+                "--root",
+                ".",
+                "--manifest",
+                "decl.json",
+                "--name",
+                "日本語",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(
+        live_decl["result"]["rows"][0]["content_hash"],
+        expected_hash
+    );
+    assert_eq!(live_decl["result"]["rows"][0]["encoding"], "Shift_JIS");
+    assert_eq!(
+        live_decl["result"]["rows"][0]["encoding_source"],
+        "declared"
+    );
+
+    let idx_decl = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "index",
+                "--root",
+                ".",
+                "--manifest",
+                "decl.json",
+                "--out",
+                "decl.outline",
+            ],
+            None,
+        ),
+        0,
+    );
+    let idx_auto = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "index",
+                "--root",
+                ".",
+                "--manifest",
+                "auto.json",
+                "--out",
+                "auto.outline",
+            ],
+            None,
+        ),
+        0,
+    );
+    let decl_id = idx_decl["result"]["snapshot_id"].as_str().unwrap();
+    let auto_id = idx_auto["result"]["snapshot_id"].as_str().unwrap();
+    assert_ne!(decl_id, auto_id);
+    assert_eq!(live_decl["result"]["snapshot_id"], decl_id);
+
+    let info_decl = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "info",
+                "--file",
+                "decl.outline",
+                "--expect-id",
+                decl_id,
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(info_decl["result"], idx_decl["result"]);
+
+    let saved_decl = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "lookup",
+                "--file",
+                "decl.outline",
+                "--expect-id",
+                decl_id,
+                "--name",
+                "日本語",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(saved_decl["result"]["rows"], live_decl["result"]["rows"]);
+
+    let saved_auto = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "lookup",
+                "--file",
+                "auto.outline",
+                "--expect-id",
+                auto_id,
+                "--path",
+                "doc.md",
+                "--line",
+                "3",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(
+        saved_auto["result"]["path_identity"]["content_hash"],
+        expected_hash
+    );
+    assert_eq!(
+        saved_auto["result"]["path_identity"]["encoding"],
+        "windows-1252"
+    );
+    assert_eq!(
+        saved_auto["result"]["path_identity"]["encoding_source"],
+        "inferred"
+    );
+    assert_eq!(
+        saved_auto["result"]["path_identity"]["encoding_warning"],
+        "inferred-read-only"
+    );
+
+    // Cross-interpretation continuation rejection on clipped read of the same bytes.
+    let clipped = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "doc.md", "--encoding", "shift_jis"],
+            Some(650),
+        ),
+        0,
+    );
+    let token = clipped["result"]["continuation"]
+        .as_str()
+        .expect("expected clipped read continuation");
+    let _ = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "doc.md", "--continuation", token],
+            Some(650),
+        ),
+        1,
+    );
+
+    // 2. Old/new same-path named-set parity across two roots with utf-8 vs shift_jis.
+    let old_doc = b"# Old\n\nold\n";
+    let new_doc = b"# \x93\xfa\x96\x7b\x8c\xea\n\nbody\n";
+    ws.write_bytes("rev_old/doc.md", old_doc);
+    ws.write_bytes("rev_new/doc.md", new_doc);
+    ws.write_text(
+        "old_manifest.json",
+        &serde_json::json!({
+            "revision": "old",
+            "files": ["doc.md"],
+            "encodings": {"doc.md": "utf-8"}
+        })
+        .to_string(),
+    );
+    ws.write_text(
+        "new_manifest.json",
+        &serde_json::json!({
+            "revision": "new",
+            "files": ["doc.md"],
+            "encodings": {"doc.md": "shift_jis"}
+        })
+        .to_string(),
+    );
+
+    let old_idx = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "index",
+                "--root",
+                "rev_old",
+                "--manifest",
+                "old_manifest.json",
+                "--out",
+                "old.outline",
+            ],
+            None,
+        ),
+        0,
+    );
+    let new_idx = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "index",
+                "--root",
+                "rev_new",
+                "--manifest",
+                "new_manifest.json",
+                "--out",
+                "new.outline",
+            ],
+            None,
+        ),
+        0,
+    );
+    let old_id = old_idx["result"]["snapshot_id"].as_str().unwrap();
+    let new_id = new_idx["result"]["snapshot_id"].as_str().unwrap();
+    assert_ne!(old_id, new_id);
+
+    let old_lookup = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "lookup",
+                "--file",
+                "old.outline",
+                "--expect-id",
+                old_id,
+                "--name",
+                "Old",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(old_lookup["result"]["rows"][0]["path"], "doc.md");
+    assert_eq!(
+        old_lookup["result"]["rows"][0]["content_hash"],
+        sha256_hex(old_doc)
+    );
+    assert_eq!(old_lookup["result"]["rows"][0]["encoding"], "UTF-8");
+    assert_eq!(
+        old_lookup["result"]["rows"][0]["encoding_source"],
+        "declared"
+    );
+    assert!(old_lookup["result"]["rows"][0]["encoding_warning"].is_null());
+
+    let new_lookup = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "lookup",
+                "--file",
+                "new.outline",
+                "--expect-id",
+                new_id,
+                "--name",
+                "日本語",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(new_lookup["result"]["rows"][0]["path"], "doc.md");
+    assert_eq!(
+        new_lookup["result"]["rows"][0]["content_hash"],
+        sha256_hex(new_doc)
+    );
+    assert_eq!(new_lookup["result"]["rows"][0]["encoding"], "Shift_JIS");
+    assert_eq!(
+        new_lookup["result"]["rows"][0]["encoding_source"],
+        "declared"
+    );
+    assert!(new_lookup["result"]["rows"][0]["encoding_warning"].is_null());
+}
+
+#[test]
+fn cli_acceptance_inferred_edit_boundary_and_large_utf8_streaming() {
+    let ws = TestWorkspace::new();
+
+    // 1. Inferred-encoding files without --encoding stay read-only on cli edit:
+    // non-UTF-8 short Shift-JIS is refused without falling back to windows-1252, and
+    // BOM-less UTF-16LE is refused with "Ambiguous encoding is read-only".
+    let sjis_short = b"\x93\xfa\x96\x7b\x8c\xea\n";
+    let sjis_target = ws.write_bytes("inferred.txt", sjis_short);
+    ws.write_text(
+        "changes.json",
+        &serde_json::json!([{"search": "\u{201c}", "replace": "x"}]).to_string(),
+    );
+    let sjis_edit_err = json(
+        &invoke(
+            &ws,
+            &["cli", "edit", "inferred.txt", "--changes", "changes.json"],
+            None,
+        ),
+        1,
+    );
+    assert!(
+        sjis_edit_err["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid or incomplete encoded text"),
+        "{sjis_edit_err}"
+    );
+    assert_eq!(std::fs::read(&sjis_target).unwrap(), sjis_short);
+
+    let utf16_nobom = encode_utf16le("hello without a signature\n");
+    let utf16_target = ws.write_bytes("inferred_u16.txt", &utf16_nobom);
+    ws.write_text(
+        "u16_changes.json",
+        &serde_json::json!([{"search": "hello", "replace": "bye"}]).to_string(),
+    );
+    let utf16_edit_err = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "edit",
+                "inferred_u16.txt",
+                "--changes",
+                "u16_changes.json",
+            ],
+            None,
+        ),
+        1,
+    );
+    assert!(
+        utf16_edit_err["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Ambiguous encoding is read-only"),
+        "{utf16_edit_err}"
+    );
+    assert_eq!(std::fs::read(&utf16_target).unwrap(), utf16_nobom);
+
+    // 2. Large ordinary UTF-8 file (> 256 KiB) streams cleanly through head, tail, fast tail,
+    // and explicit UTF-8 search.
+    let mut large = String::with_capacity(300 * 1024);
+    for i in 1..=4500 {
+        if i == 2250 {
+            large.push_str("line 02250 NEEDLE_MIDDLE payload 0123456789abcdef0123456789abcdef\n");
+        } else {
+            large.push_str(&format!(
+                "line {i:05} ordinary utf8 streaming payload 0123456789abcdef0123456789abcdef\n"
+            ));
+        }
+    }
+    assert!(large.len() > 256 * 1024);
+    let large_hash = sha256_hex(large.as_bytes());
+    ws.write_text("large.txt", &large);
+
+    let head = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "large.txt", "--mode", "head", "--limit", "2"],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(head["result"]["content_hash"], large_hash);
+    assert_eq!(head["result"]["total_lines"], 4500);
+    assert_eq!(head["result"]["encoding"], "UTF-8");
+    assert_eq!(head["result"]["encoding_source"], "detected");
+    assert!(
+        head["result"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("line 00001 ")
+    );
+
+    let tail = json(
+        &invoke(
+            &ws,
+            &["cli", "read", "large.txt", "--mode", "tail", "--limit", "2"],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(tail["result"]["content_hash"], large_hash);
+    assert_eq!(tail["result"]["total_lines"], 4500);
+    assert!(
+        tail["result"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("line 04500 ")
+    );
+
+    let fast_tail = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "read",
+                "large.txt",
+                "--mode",
+                "tail",
+                "--fast",
+                "--limit",
+                "2",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(fast_tail["result"]["scope"], "window");
+    assert_eq!(fast_tail["result"]["encoding"], "UTF-8");
+    assert_eq!(fast_tail["result"]["encoding_source"], "detected");
+    assert!(
+        fast_tail["result"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("line 04500 ")
+    );
+
+    let srch = json(
+        &invoke(
+            &ws,
+            &[
+                "cli",
+                "search",
+                "--literal",
+                "NEEDLE_MIDDLE",
+                "large.txt",
+                "--encoding",
+                "utf-8",
+            ],
+            None,
+        ),
+        0,
+    );
+    assert_eq!(srch["result"]["scope"], "complete");
+    assert_eq!(srch["result"]["total_matches"], 1);
+    assert_eq!(srch["result"]["rows"][0]["line"], 2250);
+}
